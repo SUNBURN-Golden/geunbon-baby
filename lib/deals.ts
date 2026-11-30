@@ -1,3 +1,5 @@
+import { placeholderSellerSql } from './alert-target';
+import { ROUND_LINK, sellerOrdinal, validPublicationProof } from './deal-evidence-sql';
 import type { Deal } from './data';
 import { dealsCopy } from './deals-copy';
 import { activeStart, publicDealEligibility, verifiedActive, verifiedInterval, verifiedEndOnly, verifiedClosed, verifiedUnknown, verifiedStart } from './verified-deal-sql';
@@ -30,6 +32,7 @@ export type DealWithContext = Deal & {
   model_verify_level: string | null;
   seller_joined_id: string | null;
   seller_name: string | null;
+  seller_round_number?: number | null;
   seller_registration_source: string | null;
   seller_withdrawal_source: string | null;
   seller_official_import_source: string | null;
@@ -40,24 +43,65 @@ export const PUBLIC_DEAL_COLUMNS = `id, model_id, seller_id, title, deal_price_k
   origin, source_host, orders_open, COALESCE(source_ended, 0) AS source_ended, brand_label, category_label`;
 
 
+// Placeholder sellers use the listing's attribution and can supply a trust
+// anchor. Their seller-level evidence and round counts stay private.
+const placeholderSeller = placeholderSellerSql('s.id');
+
 // Joined IDs distinguish missing rows from rows whose price is unknown.
-export const dealSelect = (nowMs = Date.now()) => `
-  SELECT d.id, d.model_id, d.seller_id, d.title, d.deal_price_krw AS price, d.deal_price_krw, d.list_price_krw, d.discount_pct,
-         d.price_source_url, d.list_price_source_url, d.price_checked_at, d.source_url, d.image_url,
-         d.verify_level, d.checked, d.starts_at, d.ends_at,
-         d.origin, d.source_host, d.orders_open, COALESCE(d.source_ended, 0) AS source_ended,
-         d.brand_label, d.category_label, s.handle AS seller_handle,
-         m.id AS model_joined_id, m.name AS model_name,
-         m.official_price AS model_official_price, m.checked AS model_checked,
-         m.verify_level AS model_verify_level,
-         s.id AS seller_joined_id, s.name AS seller_name,
-         s.registration_source AS seller_registration_source,
-         s.withdrawal_source AS seller_withdrawal_source,
-         s.official_import_source AS seller_official_import_source
-  FROM deals AS d
+export const dealFields = (asOf: string) => ({
+  id: 'd.id', model_id: 'd.model_id', seller_id: 'd.seller_id', title: 'd.title',
+  price: 'd.deal_price_krw', deal_price_krw: 'd.deal_price_krw', list_price_krw: 'd.list_price_krw',
+  discount_pct: 'd.discount_pct', price_source_url: 'd.price_source_url',
+  list_price_source_url: 'd.list_price_source_url', price_checked_at: 'd.price_checked_at',
+  source_url: 'd.source_url', image_url: 'd.image_url', verify_level: 'd.verify_level', checked: 'd.checked',
+  starts_at: 'd.starts_at', ends_at: 'd.ends_at', origin: 'd.origin', source_host: 'd.source_host',
+  orders_open: 'd.orders_open', source_ended: 'COALESCE(d.source_ended,0)',
+  brand_label: 'd.brand_label', category_label: 'd.category_label',
+  model_joined_id: 'm.id', model_name: 'm.name', model_official_price: 'm.official_price',
+  model_checked: 'm.checked', model_verify_level: 'm.verify_level',
+  seller_joined_id: 's.id',
+  seller_handle: `CASE WHEN NOT ${placeholderSeller} THEN s.handle END`,
+  seller_name: `CASE WHEN ${placeholderSeller} THEN d.published_seller_label ELSE COALESCE(s.name,d.published_seller_label) END`,
+  seller_registration_source: `CASE WHEN ${placeholderSeller} THEN NULL ELSE s.registration_source END`,
+  seller_withdrawal_source: `CASE WHEN ${placeholderSeller} THEN NULL ELSE s.withdrawal_source END`,
+  seller_official_import_source: `CASE WHEN ${placeholderSeller} THEN NULL ELSE s.official_import_source END`,
+  seller_round_number: `CASE WHEN ${placeholderSeller} THEN NULL ELSE NULLIF(${sellerOrdinal(asOf)},0) END`,
+  campaign_id: 'campaign.id',
+  seller_ordinal: `CASE WHEN NOT ${placeholderSeller} AND campaign.id IS NOT NULL THEN (
+    SELECT COUNT(*) FROM accepted_seller_rounds prior WHERE prior.seller_id=campaign.seller_id
+      AND (prior.sort_at,prior.id)<=(campaign.sort_at,campaign.id)) END`,
+  // Return JSON as text in direct reads and inside the home card JSON.
+  official_badges_json: `(SELECT json_group_array(json_object(
+      'digest',a.digest,'brand_id',a.brand_id,'campaign_id',a.campaign_id,'evidence_url',a.evidence_url)
+      ORDER BY a.brand_id,a.digest)
+    FROM official_attestations a
+    JOIN official_approvals approval ON approval.digest=a.digest AND approval.state='approved'
+    JOIN seller_identity_aliases identity ON identity.seller_id=a.seller_id
+      AND identity.source_url=json_extract(a.envelope,'$.envelope.claim.seller_identity_url')
+    WHERE NOT ${placeholderSeller} AND a.seller_id=campaign.seller_id AND a.brand_id=m.brand
+      AND (a.campaign_id IS NULL OR a.campaign_id=campaign.id)) || ''`,
+  offer_json: `(SELECT json_object('id',o.id,'model_id',o.model_id,'configuration_key',o.configuration_key,
+      'scope',o.scope,'amount',d.deal_price_krw,'minimum',(
+        SELECT MIN(p.amount) FROM accepted_offer_prices p WHERE p.model_id=o.model_id
+          AND p.configuration_key=o.configuration_key AND p.scope=o.scope AND p.point_time<=${asOf}))
+    FROM campaign_offers o JOIN offer_price_observations price ON price.offer_id=o.id
+    JOIN campaign_observations support ON support.price_id=price.id AND support.proof_id=d.price_evidence_id
+      AND support.retracted_by IS NULL
+    WHERE o.deal_id=d.id AND o.model_id=d.model_id AND o.line_id IS NULL AND o.campaign_id=campaign.id
+    ORDER BY o.id DESC LIMIT 1) || ''`,
+});
+
+export const dealContextJoins = `
   LEFT JOIN models AS m ON m.id = d.model_id
-  JOIN canonical_sellers AS seller_map ON seller_map.id=d.seller_id
+  JOIN canonical_sellers AS seller_map ON seller_map.id = d.seller_id
   JOIN sellers AS s ON s.id = seller_map.canonical_id
+  LEFT JOIN campaign_deals AS membership ON membership.deal_id = d.id
+  LEFT JOIN accepted_seller_rounds AS campaign ON campaign.id = membership.campaign_id
+  ${ROUND_LINK}`;
+
+export const dealSelect = (nowMs = Date.now()) => `
+  SELECT ${Object.entries(dealFields(`'${new Date(nowMs).toISOString()}'`)).map(([key, expression]) => `${expression} AS ${key}`).join(', ')}
+  FROM deals AS d ${dealContextJoins}
   WHERE ${publicDealEligibility('d', nowMs)}`;
 
 export function priceGap(price: number | null, official: number | null): Gap | null {
@@ -241,9 +285,10 @@ async function candidates(db: D1Database, sql: string, values: (string | number)
 }
 async function hydrate<T extends Deal>(db: D1Database, rows: Candidate[], joined: boolean, nowMs: number): Promise<T[]> {
   if (!rows.length) return [];
-  const hydrated = await enrichCampaigns(db, await publicRows<DealWithContext>(db,
-    `${dealSelect(nowMs)} AND d.id IN (${rows.map(() => '?').join(',')})`, ...rows.map(row => row.id)), nowMs);
-  const result = hydrated.map(deal => {
+  const hydrated = await publicRows<DealContextRow>(db,
+    `${dealSelect(nowMs)} AND d.id IN (${rows.map(() => '?').join(',')})`, ...rows.map(row => row.id));
+  const result = hydrated.map(row => {
+    const deal = decodeDealContext(row, nowMs);
     if (joined) return deal;
     const { id,model_id,seller_id,title,price,deal_price_krw,list_price_krw,discount_pct,price_source_url,list_price_source_url,
       price_checked_at,source_url,image_url,verify_level,checked,starts_at,ends_at,origin,source_host,source_ended,orders_open,
@@ -356,16 +401,35 @@ const matchingDealConfiguration = `EXISTS (SELECT 1 FROM campaign_offers history
   JOIN offer_price_observations price ON price.offer_id=history.id JOIN campaign_observations support ON support.price_id=price.id
   WHERE history.deal_id=deals.id AND history.configuration_key=? AND history.scope=?
   AND support.proof_id=deals.price_evidence_id AND support.retracted_by IS NULL)`;
-export type ModelDealSummary = { model_id: string; active_count: number; lowest_price: number | null };
-export async function modelDealSummaries(db: D1Database, modelIds: readonly string[], nowMs: number, configuration?: HistoryConfiguration): Promise<Map<string, ModelDealSummary>> {
+export type ModelDealSummary = { model_id: string; active_count: number; lowest_price: number | null; confirmed_price?: number | null };
+// `confirmed_price` needs a configuration match recorded in
+// model_official_configurations. No production writer exists yet because
+// catalog evidence cannot distinguish variants, so /models deliberately keeps
+// its 공식가 as plain text until such evidence is available.
+export async function modelDealSummaries(db: D1Database, modelIds: readonly string[], nowMs: number, configuration?: HistoryConfiguration, compareCatalog = false): Promise<Map<string, ModelDealSummary>> {
   const summaries = new Map([...new Set(modelIds)].map(model_id => [model_id, { model_id, active_count: 0, lowest_price: null } as ModelDealSummary]));
   const ids = [...summaries.keys()];
   const time = new Date(nowMs).toISOString();
-  // <= 82 bound values, below D1's 100-parameter limit. One result per model.
+  // At most 84 bindings, below D1's 100-parameter limit. One result per model.
   for (let offset = 0; offset < ids.length; offset += 80) {
     const batch = ids.slice(offset, offset + 80);
-    const rows = await publicRows<ModelDealSummary>(db, `SELECT model_id, COUNT(*) AS active_count, MIN(deal_price_krw) AS lowest_price FROM deals INDEXED BY verified_deal_model_active WHERE ${verifiedActive} AND ${publicDealEligibility('deals', nowMs)} AND model_id IN (${batch.map(() => '?').join(',')}) AND ends_at >= ? AND ${activeStart} <= ?${configuration ? ' AND ' + matchingDealConfiguration : ''} GROUP BY model_id`,
-      ...batch, time, time, ...(configuration ? [configuration.configuration_key,configuration.scope] : []));
+    const active = `SELECT id, model_id, deal_price_krw FROM deals INDEXED BY verified_deal_model_active
+      WHERE ${verifiedActive} AND ${publicDealEligibility('deals', nowMs)}
+      AND model_id IN (${batch.map(() => '?').join(',')}) AND ends_at >= ? AND ${activeStart} <= ?${configuration ? ' AND ' + matchingDealConfiguration : ''}`;
+    const totals = 'SELECT model_id, COUNT(*) AS active_count, MIN(deal_price_krw) AS lowest_price FROM active GROUP BY model_id';
+    const query = `WITH active AS (${active}), totals AS (${totals})
+      SELECT totals.*${compareCatalog ? `, (SELECT picked.deal_price_krw
+        FROM active AS picked JOIN deals d ON d.id=picked.id
+        JOIN models model ON model.id=picked.model_id AND model.verify_level='page_body'
+        JOIN model_official_configurations config ON config.model_id=model.id
+          AND config.source_url=model.source_url AND config.checked=model.checked
+        JOIN deal_price_history h ON h.deal_id=d.id AND h.deal_version=d.version AND h.price_evidence_id=d.price_evidence_id
+          AND h.configuration_key=config.configuration_key
+        WHERE picked.id=(SELECT a.id FROM active a WHERE a.model_id=totals.model_id AND a.deal_price_krw=totals.lowest_price ORDER BY a.id LIMIT 1)
+          AND d.list_price_source_url=model.source_url AND d.list_price_krw=model.official_price
+          AND ${validPublicationProof('h')}) AS confirmed_price` : ''}
+      FROM totals`;
+    const rows = await publicRows<ModelDealSummary>(db, query, ...batch, time, time, ...(configuration ? [configuration.configuration_key, configuration.scope] : []));
     for (const row of rows) summaries.set(row.model_id, row);
   }
   return summaries;
@@ -438,56 +502,33 @@ export const roundHref = (handle: string, round: string) => `${sellerHref(handle
 const roundBrands = `SELECT DISTINCT o.campaign_id,m.brand
   FROM accepted_offer_prices o JOIN models m ON m.id=o.model_id`;
 
-export async function campaignDetail(db: D1Database, id: string, now: number) {
-  const row = await db.prepare(`${dealSelect(now)} AND d.id=?`).bind(id).first<DealWithContext>();
-  return row ? (await enrichCampaigns(db, [row], now))[0] : null;
+export type DealContextRow = Omit<DealWithContext, 'seller_handle' | 'seller_ordinal' | 'campaign_id'> & {
+  seller_handle: string | null;
+  seller_ordinal: number | null;
+  campaign_id: string | null;
+  official_badges_json: string;
+  offer_json: string | null;
+};
+
+export function decodeDealContext(row: DealContextRow, now: number): DealWithContext {
+  const { official_badges_json, offer_json, campaign_id, seller_ordinal, ...deal } = row;
+  const result: DealWithContext = {
+    ...deal,
+    seller_id: deal.seller_joined_id ?? deal.seller_id,
+    campaign_id: campaign_id ?? undefined,
+    seller_ordinal: seller_ordinal ?? undefined,
+    official_badges: JSON.parse(official_badges_json) as OfficialSellerBadge[],
+  };
+  if (offer_json) {
+    const { minimum, ...offer } = JSON.parse(offer_json) as Omit<ComparedOffer, 'record_low'> & { minimum: number | null };
+    result.offer = { ...offer, record_low: isDealPubliclyActive(deal, now) && minimum !== null && offer.amount <= minimum };
+  }
+  return result;
 }
 
-async function enrichCampaigns(db: D1Database, deals: DealWithContext[], now: number) {
-  if (!deals.length) return deals;
-  const ids = deals.map(deal => deal.id);
-  const selected = JSON.stringify(ids);
-  const [contexts, badges, offers] = await Promise.all([
-    publicRows<{ deal_id: string; campaign_id: string; ordinal: number }>(db, `SELECT cd.deal_id,c.id AS campaign_id,
-      (SELECT count(*) FROM accepted_seller_rounds prior WHERE prior.seller_id=c.seller_id
-        AND (prior.sort_at,prior.id)<=(c.sort_at,c.id)) AS ordinal
-      FROM campaign_deals cd JOIN accepted_seller_rounds c ON c.id=cd.campaign_id
-      WHERE cd.deal_id IN (SELECT value FROM json_each(?))`, selected),
-    publicRows<OfficialSellerBadge & { deal_id: string }>(db, `SELECT d.id AS deal_id,a.digest,a.brand_id,a.campaign_id,a.evidence_url
-      FROM deals d JOIN models model ON model.id=d.model_id JOIN campaign_deals cd ON cd.deal_id=d.id
-      JOIN accepted_seller_rounds c ON c.id=cd.campaign_id
-      JOIN official_attestations a ON a.seller_id=c.seller_id AND a.brand_id=model.brand AND (a.campaign_id IS NULL OR a.campaign_id=c.id)
-      JOIN official_approvals approval ON approval.digest=a.digest AND approval.state='approved'
-      JOIN seller_identity_aliases identity ON identity.seller_id=a.seller_id
-        AND identity.source_url=json_extract(a.envelope,'$.envelope.claim.seller_identity_url')
-      WHERE d.id IN (SELECT value FROM json_each(?)) ORDER BY a.brand_id,a.digest`, selected),
-    publicRows<Omit<ComparedOffer,'record_low'> & { deal_id: string; minimum: number }>(db, `SELECT d.id AS deal_id,o.id,
-      o.model_id,o.configuration_key,o.scope,d.deal_price_krw AS amount,
-      (SELECT MIN(p.amount) FROM accepted_offer_prices p WHERE p.model_id=o.model_id
-        AND p.configuration_key=o.configuration_key AND p.scope=o.scope AND p.point_time<=?) AS minimum
-      FROM deals d JOIN campaign_offers o ON o.deal_id=d.id JOIN offer_price_observations price ON price.offer_id=o.id
-      JOIN campaign_observations support ON support.price_id=price.id AND support.proof_id=d.price_evidence_id AND support.retracted_by IS NULL
-      WHERE d.id IN (SELECT value FROM json_each(?)) AND o.model_id=d.model_id AND o.line_id IS NULL
-        AND o.campaign_id=(SELECT campaign_id FROM campaign_deals WHERE deal_id=d.id)
-      GROUP BY d.id,o.id`, new Date(now).toISOString(), selected),
-  ]);
-  const contextById = new Map(contexts.map(c => [c.deal_id,c]));
-  const offerById = new Map(offers.map(({ deal_id, minimum, ...offer }) => [deal_id, { offer, minimum }]));
-  const badgesById = new Map<string, OfficialSellerBadge[]>();
-  for (const badge of badges) {
-    const list = badgesById.get(badge.deal_id) ?? [];
-    list.push(badge);
-    badgesById.set(badge.deal_id,list);
-  }
-  return deals.map(deal => {
-    const context = contextById.get(deal.id);
-    const matched = offerById.get(deal.id);
-    return { ...deal, seller_id: deal.seller_joined_id ?? deal.seller_id,
-      seller_ordinal: context?.ordinal, campaign_id: context?.campaign_id,
-      official_badges: badgesById.get(deal.id) ?? [],
-      ...(matched ? { offer: { ...matched.offer, record_low: isDealPubliclyActive(deal,now) && matched.minimum != null && matched.offer.amount <= matched.minimum } } : {}),
-    };
-  });
+export async function campaignDetail(db: D1Database, id: string, now: number) {
+  const row = await db.prepare(`${dealSelect(now)} AND d.id=?`).bind(id).first<DealContextRow>();
+  return row ? decodeDealContext(row, now) : null;
 }
 
 export type HistoryConfiguration = {
@@ -545,10 +586,11 @@ export async function sellerCampaignPage(db: D1Database, seller: string, params:
     WHERE seller_id=? AND ${picked ? 'id=COALESCE((SELECT merged_into FROM seller_campaigns WHERE id=?),?)' : '(sort_at,id)>(?,?)'}
     ORDER BY sort_at,id LIMIT ?`, seller,...(picked ? [picked,picked] : [key,id]),limit+1);
   const page = rows.slice(0,limit);
-  const dealRows = page.length ? await publicRows<DealWithContext>(db,`${dealSelect(now)} AND d.id IN (
+  const dealRows = page.length ? await publicRows<DealContextRow>(db,`${dealSelect(now)} AND d.id IN (
     SELECT deal_id FROM campaign_deals WHERE campaign_id IN (SELECT value FROM json_each(?))) ORDER BY d.id`, JSON.stringify(page.map(r => r.id))) : [];
   const deals = new Map<string | undefined, DealWithContext[]>();
-  for (const deal of await enrichCampaigns(db,dealRows,now)) {
+  for (const row of dealRows) {
+    const deal = decodeDealContext(row, now);
     const list = deals.get(deal.campaign_id) ?? [];
     list.push(deal);
     deals.set(deal.campaign_id,list);

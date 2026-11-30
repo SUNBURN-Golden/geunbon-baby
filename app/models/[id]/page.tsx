@@ -1,3 +1,5 @@
+import { AlertForm } from '../../_alert-form';
+import { alertStatus, type AlertSearch } from '../../../lib/alert-target';
 import { chronologicalDeals, historyConfigurations, historySelection, modelDealSummaries, modelPriceHistory, selectedHistoryConfiguration, publicDealOptions, validatePublicDealOptions, publicPageParams, PublicDealPaginationError, type DealWithContext } from '../../../lib/deals';
 import { notFound } from 'next/navigation';
 import { environment } from '../../../lib/db';
@@ -9,7 +11,7 @@ import { DealPagination, InvalidDealPage, type DealPageSearch } from '../../deal
 import { ConfigurationSelector } from '../../sellers/_configuration';
 import { PriceHistory } from '../../sellers/_price-history';
 export const dynamic = 'force-dynamic';
-export default async function Detail({ params, searchParams = Promise.resolve({}) }: { params: Promise<{ id: string }>; searchParams?: Promise<DealPageSearch & { configuration?: string | string[]; prices?: string | string[] }> }) {
+export default async function Detail({ params, searchParams = Promise.resolve({}) }: { params: Promise<{ id: string }>; searchParams?: Promise<DealPageSearch & AlertSearch & { configuration?: string | string[]; prices?: string | string[] }> }) {
   // eslint-disable-next-line react-hooks/purity -- Dynamic Server Component captures request time once for all deal statuses.
   const nowMs = Date.now();
   const { id } = await params; const db = environment().DB;
@@ -53,8 +55,7 @@ export default async function Detail({ params, searchParams = Promise.resolve({}
           <p className="eyebrow">01 / GROUP BUY</p>
           <h2>{dealsCopy.groupBuyPrice}</h2>
           <p>{dealsCopy.currentPrice}: {current.active_count ? money(current.lowest_price) : dealsCopy.noActive}</p>
-          {page.data.length ? <DealList deals={page.data} nowMs={nowMs} /> : <p>{options.cursor ? dealsCopy.emptyPosition : dealsCopy.modelEmpty}</p>}
-          <DealPagination path={path} limit={options.limit} nextCursor={page.next_cursor} continued={!!options.cursor} configuration={options.cursorModel} />
+          <AlertForm type="model" id={id} initialStatus={alertStatus(query.alert)} />
         </section>
         <section>
           <p className="eyebrow">02 / OFFICIAL</p>
@@ -68,6 +69,10 @@ export default async function Detail({ params, searchParams = Promise.resolve({}
       </div>
       <ConfigurationSelector path={path} options={configurations} selected={selected} />
       <PriceHistory history={history} nextHref={priceNext} />
+      <section className="model-offers" aria-label={dealsCopy.groupBuyPrice}>
+        {page.data.length ? <DealList deals={page.data} nowMs={nowMs} /> : <p>{options.cursor ? dealsCopy.emptyPosition : dealsCopy.modelEmpty}</p>}
+        <DealPagination path={path} limit={options.limit} nextCursor={page.next_cursor} continued={!!options.cursor} configuration={options.cursorModel} />
+      </section>
     </main>
   );
 }

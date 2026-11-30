@@ -20,6 +20,7 @@ import { digest, PRICE_MODELS } from '../shared/deal-price-evidence';
 import { offerRegionDigest, type VerifiedOffer } from '../shared/verified-offer';
 import { sellersCopy } from '../lib/copy/sellers.ko';
 import { DealCard } from '../app/deals/_components';
+import Home from '../app/page';
 import { PriceHistory } from '../app/sellers/_price-history';
 import SellerPage from '../app/sellers/[handle]/page';
 import ModelPage from '../app/models/[id]/page';
@@ -27,6 +28,7 @@ import { api, execute, migrate } from './helpers/deal-timestamps';
 import { checkedAt, exampleEvidence, mockReading, offerHtml, officialScope, officialUrl } from './helpers/verified-deal-prices';
 import { requestClaim, seal, verifiedFixture } from './helpers/verified-offer';
 import { memoryD1 } from './helpers/sqlite';
+import * as publication from '../lib/deal-publication';
 
 const context = vi.hoisted(() => ({ db: undefined as D1Database | undefined }));
 vi.mock('../lib/db', async original => ({ ...await original<typeof import('../lib/db')>(), environment: () => ({ DB: context.db }) }));
@@ -194,6 +196,9 @@ test.each(['brand_site','brand_account'] as const)('automatically activates %s e
   await expect(manageOfficialSeller(memory.db,{action:'store',packet},canonical(policy))).resolves.toMatchObject({state:'approved'});
   const detail = (await campaignDetail(memory.db,dealId,start))!;
   expect(renderToStaticMarkup(createElement(DealCard,{deal:detail,nowMs:start}))).toContain(`href="${capturedUrl}"`);
+  const home = renderToStaticMarkup(await Home());
+  expect(home).toContain(`href="${capturedUrl}"`);
+  expect(home).toContain(sellersCopy.official);
   await manageOfficialSeller(memory.db,{action:'revoke',digest:packet.digest,request_id:'revoke-fixture',reason:'Evidence was withdrawn by the brand'},canonical(policy));
   await manageOfficialSeller(memory.db,{action:'store',packet},canonical(policy));
   expect((await campaignDetail(memory.db,dealId,start))?.official_badges).toEqual([]);
@@ -205,7 +210,11 @@ test('populated 0018 upgrade replays committed receipts and leaves old SQL contr
     await migrate(old.db,'0018');
     const {offer,id,scope} = await updateOffer(390000,1,0,checkedAt);
     await scopes(old.db,scope);
-    const dealId = await publish(old.db,offer,id);
+    // The 0018 writer committed the offer without a separate publication price record.
+    const hookWrite = vi.spyOn(publication, 'recordPublishedPrice').mockReturnValueOnce(old.db.prepare('SELECT 1'));
+    let dealId: string;
+    try { dealId = await publish(old.db,offer,id); }
+    finally { hookWrite.mockRestore(); }
     const historySnapshot = () => old.db.prepare(`SELECT type,name,sql FROM sqlite_schema
       WHERE tbl_name IN ('deals','deal_revisions','ingested_items','external_candidates','verified_offer_receipts') ORDER BY name`).all();
     const before = await historySnapshot();
@@ -214,6 +223,8 @@ test('populated 0018 upgrade replays committed receipts and leaves old SQL contr
     const after = await historySnapshot();
     expect(after.results).toEqual(expect.arrayContaining(before.results));
     expect(await old.db.prepare('SELECT * FROM verified_offer_receipts').all()).toEqual(committed);
+    await execute(old.db, await readFile(new URL('../migrations/0020_hook_ux.sql', import.meta.url), 'utf8'));
+    expect(await old.db.prepare('SELECT deal_id FROM deal_price_history').first()).toEqual({ deal_id: dealId });
     expect(await campaignDetail(old.db,dealId,start)).toMatchObject({seller_handle:'shop',seller_ordinal:1});
     const url = 'https://www.instagram.com/p/prior-legacy/';
     for (const id of ['old','duplicate']) await old.db.prepare(`INSERT INTO ingested_items(id,source_url,kind,account,text,captured_at)
