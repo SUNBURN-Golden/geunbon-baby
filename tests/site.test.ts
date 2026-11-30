@@ -72,7 +72,7 @@ test('home has the verified-products description and no deleted phrases or empty
   expect(html).toContain('class="deal-card"');
   expect(html).toContain(dealsCopy.disclaimer);
   expect(html).toContain('href="/sellers#trust-seller-1"');
-  expect(siteCopy.heroHeadline).toBe('너는 건강하게만 오렴, 좋은 것을 골라둘게.');
+  expect(siteCopy.heroHeadline).toBe('너는 건강하게만 와 주렴. 좋은 것은 우리가 골라 둘게.');
   expect(html).toContain(`<h1>${siteCopy.heroHeadline}</h1>`);
   expect(html).toContain(siteCopy.heroLead);
   expect(html).toContain('href="/deals"');

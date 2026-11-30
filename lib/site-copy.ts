@@ -5,7 +5,7 @@ export const siteCopy = {
   description: "검증된 육아용품의 공동구매 가격을 알려 드려요.",
   homeLabel: "아가마중 첫 화면으로 가요",
   tagline: "검증된 육아용품의 공동구매 가격을 알려 드려요.",
-  heroHeadline: "너는 건강하게만 오렴, 좋은 것을 골라둘게.",
+  heroHeadline: "너는 건강하게만 와 주렴. 좋은 것은 우리가 골라 둘게.",
   heroLead: "검증된 육아용품의 공동구매 가격을 알려 드려요.",
   manifestoSummary: "고르는 기준을 살펴봐요",
   pricePromise: "공식가격과 공동구매 가격을 함께 보여 드려요.",
