@@ -81,7 +81,10 @@ export function DealCard({ deal, nowMs, clockMs = nowMs }: { deal: DealWithConte
       <DealExternalSource deal={deal} />
       <SellerTrustBadges registration_source={deal.seller_registration_source} withdrawal_source={deal.seller_withdrawal_source} official_import_source={deal.seller_official_import_source} />
       <DealCardLinks deal={deal} />
-      <DealDisclaimer external={deal.origin === 'external_web'} />
+      <details className="copy-details">
+        <summary>{dealsCopy.disclaimerSummary}</summary>
+        <DealDisclaimer external={deal.origin === 'external_web'} />
+      </details>
     </article>
   );
 }

@@ -194,7 +194,7 @@ describe('server rendered deals UI', () => {
     expect(html).toContain(`href="${fixture.source_url}" target="_blank" rel="sponsored noopener noreferrer"`);
     expect(html).toContain('href="/sellers#trust-seller-1"');
     expect(html.match(/class="deal-disclaimer"/g)).toHaveLength(1);
-    expect(html.endsWith(`<p class="deal-disclaimer">${dealsCopy.disclaimer}</p></article>`)).toBe(true);
+    expect(html).toContain(`<details class="copy-details"><summary>${dealsCopy.disclaimerSummary}</summary><p class="deal-disclaimer">${dealsCopy.disclaimer}</p></details></article>`);
     expect(html).not.toContain('id="deal-new-tab"');
     expect(html).not.toContain('/models/');
   });

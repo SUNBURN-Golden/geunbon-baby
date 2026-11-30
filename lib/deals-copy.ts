@@ -35,6 +35,7 @@ export const dealsCopy = {
   primary: '원문에서 보기',
   secondary: "공식가격을 살펴봐요",
   sellerTrust: '판매처 신뢰 정보를 살펴봐요',
+  disclaimerSummary: '구매 전 확인해요',
   disclaimer: publicDealDisclaimer,
   empty: "아직 등록된 공동구매가 없어요",
   missing: "찾으시는 공동구매 정보가 없어요",

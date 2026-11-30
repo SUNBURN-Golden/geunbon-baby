@@ -72,10 +72,46 @@ test('home has the verified-products description and no deleted phrases or empty
   expect(html).toContain('class="deal-card"');
   expect(html).toContain(dealsCopy.disclaimer);
   expect(html).toContain('href="/sellers#trust-seller-1"');
+  expect(siteCopy.heroHeadline).toBe('너는 건강하게만 오렴, 좋은 것을 골라둘게.');
+  expect(html).toContain(`<h1>${siteCopy.heroHeadline}</h1>`);
   expect(html).toContain(siteCopy.heroLead);
-  expect(html).toContain(siteCopy.pricePromise);
   expect(html).toContain('href="/deals"');
   for (const forbidden of ['모르', '모릅', '해외가', '중고', 'class="note"']) expect(html).not.toContain(forbidden);
+});
+
+test('home manifesto keeps its heading visible and its explanation collapsed', async () => {
+  const html = renderToStaticMarkup(await Home());
+  expect(html).toContain(
+    `<h2>많이 고르기보다, 제대로 고르는 일.</h2><details class="copy-details"><summary>${siteCopy.manifestoSummary}</summary>` +
+    '<p>유모차부터 첫 의자까지. 브랜드의 이름보다 아이와 함께할 시간을 먼저 생각합니다.</p>' +
+    `<p>${siteCopy.pricePromise}</p></details>`,
+  );
+});
+
+test('footer folds subscription and transaction explanations and keeps the newsletter action visible', () => {
+  const html = renderToStaticMarkup(createElement(Layout, null, createElement('main')));
+  expect(html).toContain(
+    `<p>${siteCopy.newsletterLead}</p><a class="button" href="/login">${siteCopy.newsletterCta}</a>` +
+    `<details class="copy-details"><summary>${siteCopy.newsletterSummary}</summary><p>${siteCopy.newsletterHow}</p></details>`,
+  );
+  expect(html).toContain(
+    `<details class="copy-details"><summary>${siteCopy.transactionSummary}</summary>` +
+    `<p>${siteCopy.transactionNotice}</p><p>${siteCopy.transactionTerms}</p><small>${siteCopy.priceNotice}</small></details>`,
+  );
+});
+
+test('the header account link and disclosure summaries use at least 44px tap targets', async () => {
+  const html = renderToStaticMarkup(createElement(Layout, null, createElement('main')));
+  expect(html).toContain('<a class="account-link" href="/me">내 계정</a></header>');
+  const css = await readFile(new URL('../app/globals.css', import.meta.url), 'utf8');
+  expect(css).toMatch(/--control-height:\s*44px\s*;/);
+  const account = css.match(/\.account-link\s*\{([^}]*)\}/)?.[1];
+  const summary = css.match(/\.copy-details > summary\s*\{([^}]*)\}/)?.[1];
+  for (const rule of [account, summary]) {
+    expect(rule).toMatch(/min-width:\s*var\(--control-height\)\s*;/);
+    expect(rule).toMatch(/min-height:\s*var\(--control-height\)\s*;/);
+  }
+  expect(account).toMatch(/display:\s*inline-flex\s*;/);
 });
 
 test('layout, metadata and sharing use the 아가마중 brand and new description, retaining wordmark and nav hrefs', () => {

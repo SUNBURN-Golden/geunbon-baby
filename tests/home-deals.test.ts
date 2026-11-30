@@ -75,7 +75,7 @@ test('dynamic home queries D1 and renders only active deals before the hero, usi
     expect(card).toContain('정가보다 20% 싸요');
     expect(card).toContain('rel="sponsored noopener noreferrer"');
     expect(card).not.toContain('/sellers#');
-    expect(card.match(/class="deal-disclaimer"/g)).toHaveLength(1);
+    expect(card).toContain(`<details class="copy-details"><summary>${dealsCopy.disclaimerSummary}</summary><p class="deal-disclaimer">${dealsCopy.disclaimer}</p></details>`);
     // An opening anchor must be closed before another one opens.
     const anchors = card.match(/<a\b[^>]*>|<\/a>/g);
     expect(anchors).toHaveLength(4);
