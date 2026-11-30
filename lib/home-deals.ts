@@ -1,5 +1,5 @@
 import { homeCopy } from './copy/home.ko';
-import { dealFields, dealContextJoins, type DealWithContext } from './deals';
+import { dealFields, dealContextJoins, decodeDealContext, type DealContextRow, type DealWithContext } from './deals';
 import { ROUND_LINK, validPublicationProof } from './deal-evidence-sql';
 import { activeStart, officialProofExpiry, publicDealApprovalExpiry, publicDealEligibility, verifiedActive, verifiedInterval, verifiedStart } from './verified-deal-sql';
 
@@ -186,7 +186,7 @@ export async function homeDeals(db: D1Database, asOf: number, filters: HomeFilte
   if (!result.success || !summaryRow) throw new Error('Home deal query failed');
   const { sections, ...summary } = JSON.parse(summaryRow.payload) as HomeSummary;
   const cards = new Map(result.results.filter(row => row.kind === 'card').map(row => {
-    const card = JSON.parse(row.payload) as DealWithContext;
+    const card = decodeDealContext(JSON.parse(row.payload) as DealContextRow, asOf);
     return [card.id, card] as const;
   }));
   return {

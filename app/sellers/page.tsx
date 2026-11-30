@@ -1,5 +1,8 @@
 import { AlertForm } from '../_alert-form';
 import { alertStatus, isPlaceholderSeller, type AlertSearch } from '../../lib/alert-target';
+import Link from 'next/link';
+import { sellerHref } from '../../lib/deals';
+import { sellersCopy } from '../../lib/copy/sellers.ko';
 import { all, environment } from '../../lib/db';
 import { sellerAnchor, type Seller } from '../../lib/data';
 import { SellerTrustBadges } from './_trust-badges';
@@ -20,6 +23,7 @@ export default async function Sellers({ searchParams = Promise.resolve({}) }: { 
         return (
           <article className="seller" key={seller.id} id={anchor} tabIndex={-1} aria-labelledby={`${anchor}-name`}>
             <h2 id={`${anchor}-name`}>{seller.name}</h2>
+            {seller.handle && <p><Link href={sellerHref(seller.handle)}>{sellersCopy.profileLink}</Link></p>}
             <SellerTrustBadges registration_source={seller.registration_source} withdrawal_source={seller.withdrawal_source} official_import_source={seller.official_import_source} />
             <a href={seller.source_url} target="_blank" rel="noopener noreferrer">판매처 출처 ↗</a>
             {!isPlaceholderSeller(seller.id) && <AlertForm type="seller" id={seller.id} initialStatus={search.alert_seller === seller.id ? alertStatus(search.alert) : undefined} />}

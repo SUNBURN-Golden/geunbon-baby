@@ -133,11 +133,12 @@ test('home compares accepted exact configurations across ended, invalidated and 
   const readHome = (at: number) => homeDeals(db, at, { brand: 'Test brand', category: 'high_chair' });
   const opens = (days: number) => new Date(now - days * 86_400_000).toISOString();
   const later = new Date(now + 86_400_001).toISOString();
+  const sharedRound = { checked: later, seller: 'https://seller.example.com/shopcurrent', round: 'current-event' };
   const fixtures = {
     old: await verifiedFixture(390000,430000,'old', opens(4)),
-    current: await verifiedFixture(390000,430000,'current', opens(2), { checked: later }),
-    dupe: await verifiedFixture(390000,430000,'dupe', opens(1), { checked: later, seller: 'https://seller.example.com/shopcurrent' }),
-    conflict: await verifiedFixture(400000,430000,'conflict', opens(0), { checked: later, seller: 'https://seller.example.com/shopcurrent' }),
+    current: await verifiedFixture(390000,430000,'current', opens(2), sharedRound),
+    dupe: await verifiedFixture(390000,430000,'dupe', opens(1), sharedRound),
+    conflict: await verifiedFixture(400000,430000,'conflict', opens(0), sharedRound),
     kit: await verifiedFixture(360000,430000,'kit', opens(1), { checked: later, configuration: { bundle: '의자 1개, 키트 1개' } }),
     generation: await verifiedFixture(360000,430000,'gen', opens(1), { checked: later, configuration: { generation: '3세대' } }),
     option: await verifiedFixture(360000,430000,'option', opens(1), { checked: later, configuration: { option: 'White' } }),
@@ -197,6 +198,7 @@ test('home compares accepted exact configurations across ended, invalidated and 
     const lows = section(await readHome(instant), 'low');
     expect(lows.map(d => d.id)).toEqual([current, dupe].sort());
     expect(lows.map(d => d.seller_round_number)).toEqual([1, 1]);
+    expect(new Set(lows.map(d => d.campaign_id))).toEqual(new Set(['round:' + current]));
 
     const conflict = await publish(fixtures.conflict);
     await round(conflict, 'current-event', opens(2));

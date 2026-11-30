@@ -1,4 +1,5 @@
 import { normalizeTimestamp } from './deals';
+import { placeholderSellerSql } from './alert-target';
 
 export type DealReview = {
   round_id: string;
@@ -32,7 +33,7 @@ export async function updateDealRound(
   const seller = input.seller_id;
   if (!opening || typeof seller !== 'string' || !seller || !key || key.length > 160 || /[:/\u0000-\u001f\u007f]/.test(key)) return 400;
   const now = new Date().toISOString();
-  const eligible = `${currentDeal} AND d.seller_id=? AND d.seller_id NOT GLOB 'ext-*-unknown'`;
+  const eligible = `${currentDeal} AND d.seller_id=? AND NOT ${placeholderSellerSql('d.seller_id')}`;
   const results = await db.batch([
     db.prepare(`INSERT INTO seller_rounds(id, seller_id, event_key, opened_at, source_url, reviewed_at)
       SELECT ?, d.seller_id, ?, ?, ?, ? FROM deals d

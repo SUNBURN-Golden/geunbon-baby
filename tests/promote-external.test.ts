@@ -56,7 +56,7 @@ describe('promoteExternalCandidate', () => {
     expect(audit?.promoted_by).toBe('test-admin');
   });
 
-  test('promoted listings preserve separate source attribution under a shared placeholder seller', async () => {
+  test('promoted listings preserve separate attribution and unresolved seller identities', async () => {
     await memory.db.prepare("UPDATE external_candidates SET seller_handle=NULL, seller_name='Seller A' WHERE id='cand-1'").run();
     await memory.db.prepare(`INSERT INTO external_candidates (id,source,source_url,title,text,seller_name,captured_at,last_seen_at)
       SELECT 'cand-2',source,'https://09pangpang.com/post/1002',title,text,'Seller B',captured_at,last_seen_at
@@ -67,8 +67,8 @@ describe('promoteExternalCandidate', () => {
     }
     const rows = await memory.db.prepare('SELECT seller_id,published_seller_label FROM deals ORDER BY published_seller_label').all();
     expect(rows.results).toEqual([
-      { seller_id: 'ext-pangpang-unknown', published_seller_label: 'Seller A' },
-      { seller_id: 'ext-pangpang-unknown', published_seller_label: 'Seller B' },
+      { seller_id: 'ext-unresolved-cand-1', published_seller_label: 'Seller A' },
+      { seller_id: 'ext-unresolved-cand-2', published_seller_label: 'Seller B' },
     ]);
   });
 
@@ -163,7 +163,7 @@ test('clearing a stale candidate end also clears date-derived source_ended',asyn
   expect(await memory.db.prepare('SELECT price,starts_at,ends_at,source_ended FROM deals WHERE id=?').bind(result.deal_id).first()).toMatchObject({price:null,starts_at:null,ends_at:null,source_ended:0});
 });
 
-test('0019 backfills only each linked listing’s seller attribution', async () => {
+test('0020 backfills only each linked listing’s seller attribution', async () => {
   const prior = memoryD1();
   const { execute, legacy, migrate } = await import('./helpers/deal-timestamps');
   try {
@@ -175,7 +175,7 @@ test('0019 backfills only each linked listing’s seller attribution', async () 
         VALUES(?,'pangpang',?,'Listing','Source',?,?,'2026-11-20','2026-11-20')`).bind(id, `https://09pangpang.com/${id}`, name, handle).run();
       await prior.db.prepare("UPDATE deals SET external_candidate_id=id, origin='external_web',seller_id='ext-pangpang-unknown' WHERE id=?").bind(id).run();
     }
-    await execute(prior.db, await readFile(new URL('../migrations/0019_hook_ux.sql', import.meta.url), 'utf8'));
+    await execute(prior.db, await readFile(new URL('../migrations/0020_hook_ux.sql', import.meta.url), 'utf8'));
     expect((await prior.db.prepare('SELECT id,published_seller_label FROM deals ORDER BY id').all()).results).toEqual([
       { id: 'handle', published_seller_label: '@known.shop' }, { id: 'name', published_seller_label: 'Individual shop' },
     ]);

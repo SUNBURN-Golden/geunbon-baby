@@ -17,7 +17,7 @@ export async function seal<T extends OfferPayload>(offer: T): Promise<T> {
   return { ...offer, digest: await offerHash(offerDigestFields(body)) };
 }
 export async function verifiedFixture(deal = 390000, list = 430000, sibling = '', starts_at: string | null = null,
-  schedule: { checked?: string; ends?: string; catalog?: Parameters<typeof catalogIdentity>[0]; seller?: string; source?: string; configuration?: Partial<Configuration> } = {}) {
+  schedule: { checked?: string; ends?: string; catalog?: Parameters<typeof catalogIdentity>[0]; seller?: string; source?: string; round?: string; configuration?: Partial<Configuration> } = {}) {
   const checked = schedule.checked ?? checkedAt;
   const url = schedule.source ?? 'https://seller.example.com/round-1';
   const seller = schedule.seller ?? 'https://seller.example.com/shop' + sibling;
@@ -32,6 +32,7 @@ export async function verifiedFixture(deal = 390000, list = 430000, sibling = ''
     }
     if (kind === 'offer') {
       if (schedule.ends) text = text.replace(/^마감일:.*$/m, `마감일: ${schedule.ends}`);
+      if (schedule.round) text += '\n공구 회차: ' + schedule.round;
       if (starts_at) text += '\n공구 시작일: ' + starts_at;
     }
     capture.source = { ...capture.source, text, hash: await digest(text), observed_at: checked };

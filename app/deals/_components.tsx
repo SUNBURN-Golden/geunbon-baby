@@ -2,10 +2,12 @@ import { homeCopy } from '../../lib/copy/home.ko';
 import { sellerTrustHref, type Deal, type DealBundleItem } from '../../lib/data';
 import { DealImage } from './_image';
 import Link from 'next/link';
-import { dealTimingFor, formatDealDate, type DealWithContext, type Timing } from '../../lib/deals';
+import { dealTimingFor, formatDealDate, sellerHref, type DealWithContext, type Timing } from '../../lib/deals';
 import { verifiedDealsCopy } from '../../lib/copy/deals.ko';
 import { DealCountdown } from './_countdown';
 import { dealsCopy } from '../../lib/deals-copy';
+import { sellersCopy } from '../../lib/copy/sellers.ko';
+import { OfficialSellerBadges } from '../sellers/_official';
 import { SellerTrustBadges } from '../sellers/_trust-badges';
 
 export function DealStateChip({ timing, countdown = false }: { timing: Timing; countdown?: boolean }) {
@@ -27,8 +29,9 @@ export function DealComparison({ deal }: { deal: DealWithContext }) {
   const { deal_price_krw, list_price_krw, discount_pct } = deal;
   if (deal_price_krw == null || list_price_krw == null || discount_pct == null || discount_pct <= 0) return null;
   return <div className="deal-price-block">
-    <p className="deal-context">{homeCopy.offerPrice}</p>
+    <p className="deal-context">{deal.offer?.scope === 'bundle_total' ? sellersCopy.bundleTotal : homeCopy.offerPrice}</p>
     <p className="deal-price">{deal_price_krw.toLocaleString('ko-KR')}<span>{dealsCopy.won}</span></p>
+    {deal.offer?.record_low && deal.offer.amount === deal_price_krw && <strong className="seller-record-low">{sellersCopy.lowest}</strong>}
     <p className="deal-context">{verifiedDealsCopy.listPrice} <del>{list_price_krw.toLocaleString('ko-KR')}{dealsCopy.won}</del></p>
     <strong className="deal-discount">{verifiedDealsCopy.discount.replace('{n}', String(discount_pct))}</strong>
   </div>;
@@ -44,10 +47,14 @@ function OfficialPriceLink({ deal }: { deal: DealWithContext }) {
 }
 
 function SellerAttribution({ deal }: { deal: DealWithContext }) {
-  return <span className="deal-seller">
-    {deal.seller_name || dealsCopy.unknownSeller}
-    {deal.seller_round_number != null && <> · {homeCopy.rounds(deal.seller_round_number)}<small>{homeCopy.roundsBasis}</small></>}
-  </span>;
+  const ordinal = deal.seller_round_number ?? deal.seller_ordinal;
+  return <div className="deal-seller deal-seller-context">
+    {deal.seller_handle && deal.seller_name
+      ? <Link href={sellerHref(deal.seller_handle)}>{deal.seller_name}</Link>
+      : deal.seller_name || dealsCopy.unknownSeller}
+    {ordinal != null && <> · {homeCopy.rounds(ordinal)}<small>{homeCopy.roundsBasis}</small></>}
+    <OfficialSellerBadges badges={deal.official_badges} />
+  </div>;
 }
 
 export function DealExternalSource({ deal }: { deal: DealWithContext }) {

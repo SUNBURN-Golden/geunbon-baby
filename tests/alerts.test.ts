@@ -64,7 +64,9 @@ test('bad inputs, malformed and oversized bodies and unknown targets cannot writ
   for (const bad of [
     { ...valid, email: 'bad address' }, { ...valid, email: 'a..b@example.test' },
     { ...valid, email: 'a@-example.test' }, { ...valid, target_type: 'other' }, { ...valid, target_id: '../' },
-    { ...valid, target_type: 'seller', target_id: 'ext-test-unknown' }, '{', ' '.repeat(32 * 1024) + JSON.stringify(valid),
+    { ...valid, target_type: 'seller', target_id: 'ext-test-unknown' },
+    { ...valid, target_type: 'seller', target_id: 'ext-unresolved-fixture' },
+    '{', ' '.repeat(32 * 1024) + JSON.stringify(valid),
   ]) expect((await post(bad)).status).toBe(400);
   expect((await post('email=' + 'x'.repeat(32 * 1024), 'application/x-www-form-urlencoded')).status).toBe(400);
   expect((await post('email=x&email=y&target_type=model&target_id=model-1', 'application/x-www-form-urlencoded')).status).toBe(400);

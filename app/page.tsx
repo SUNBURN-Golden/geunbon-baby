@@ -18,9 +18,9 @@ export default async function Home({ searchParams = Promise.resolve({}) }: { sea
   return (
     <main className="home">
       <section className="home-hero">
-        <h1>{homeCopy.active(inventory.count)}</h1>
+        <h1>{homeCopy.tagline}</h1>
+        <p className="home-count">{homeCopy.active(inventory.count)}</p>
         {inventory.maximum !== null && <p className="home-saving">{homeCopy.maxSaving(inventory.maximum)}</p>}
-        <p className="home-tagline">{homeCopy.tagline}</p>
         {inventory.count === 0 && <Link className="home-catalog" href="/models">{homeCopy.catalog}</Link>}
       </section>
       <HomeQuickFilters inventory={inventory} filters={filters} />

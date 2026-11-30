@@ -70,7 +70,7 @@ const inventory: HomeInventory = {
 };
 const filters = renderToStaticMarkup(createElement(HomeQuickFilters, { inventory, filters: { brand: null, category: null } }));
 const sections = renderToStaticMarkup(createElement(HomeOfferSections, { inventory, asOf: nowMs }));
-const hero = `<section class="home-hero"><h1>${homeCopy.active(inventory.count)}</h1><p class="home-saving">${homeCopy.maxSaving(9)}</p><p class="home-tagline">${homeCopy.tagline}</p></section>`;
+const hero = `<section class="home-hero"><h1>${homeCopy.tagline}</h1><p class="home-count">${homeCopy.active(inventory.count)}</p><p class="home-saving">${homeCopy.maxSaving(9)}</p></section>`;
 corpus.push({ name: 'home-populated-fixture', html: corpus[0].html.replace(/<main\b[\s\S]*?<\/main>/, `<main class="home">${hero}${filters}${sections}</main>`) });
 let css = '';
 for (const path of styles) css += await (await fetch(new URL(path, baseUrl))).text();

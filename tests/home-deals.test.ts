@@ -7,6 +7,7 @@ import Calendar from '../app/calendar/page';
 import ModelDetail from '../app/models/[id]/page';
 import { DealCard } from '../app/deals/_components';
 import { homeCopy } from '../lib/copy/home.ko';
+import { dealsCopy } from '../lib/deals-copy';
 import { dealSelect, type DealWithContext } from '../lib/deals';
 import { homeDeals } from '../lib/home-deals';
 import { memoryD1 } from './helpers/sqlite';
@@ -27,9 +28,9 @@ const noFilters = { category: null, brand: null };
 const memory = memoryD1();
 const db = memory.db;
 
-async function deal(id: string, end: number, price: number, start: number | null = now - day, model = 'model-1') {
+async function deal(id: string, end: number, price: number, start: number | null = now - day, model = 'model-1', seller = 'seller-1') {
   await legacy(db, id, start === null ? '' : iso(start), iso(end));
-  await db.prepare('UPDATE deals SET starts_at=?,model_id=? WHERE id=?').bind(start === null ? null : iso(start), model, id).run();
+  await db.prepare('UPDATE deals SET starts_at=?,model_id=?,seller_id=? WHERE id=?').bind(start === null ? null : iso(start), model, seller, id).run();
   await seedPublicPrice(db, id, price, 500_000);
 }
 function ids(inventory: Awaited<ReturnType<typeof homeDeals>>) {
@@ -111,8 +112,8 @@ test('placeholder sellers keep the listing label and trust anchor without shared
   try {
     await db.prepare(`INSERT INTO sellers (id,name,source_url,registration_source)
       VALUES ('ext-fixture-unknown','Shared seller','https://fixture.example/shared','https://fixture.example/registration')`).run();
-    await deal('placeholder', now + 500, 300_000);
-    await db.prepare("UPDATE deals SET seller_id='ext-fixture-unknown',published_seller_label='Listing seller' WHERE id='placeholder'").run();
+    await deal('placeholder', now + 500, 300_000, now - day, 'model-1', 'ext-fixture-unknown');
+    await db.prepare("UPDATE deals SET published_seller_label='Listing seller' WHERE id='placeholder'").run();
     const row = (await db.prepare(dealSelect(now) + " AND d.id = 'placeholder'").first<DealWithContext>())!;
     expect(row).toMatchObject({
       seller_joined_id: 'ext-fixture-unknown',
@@ -122,7 +123,8 @@ test('placeholder sellers keep the listing label and trust anchor without shared
       seller_official_import_source: null,
       seller_round_number: null,
     });
-    const html = renderToStaticMarkup(createElement(DealCard, { deal: row, nowMs: now }));
+    const card = (await homeDeals(db, now, noFilters)).sections.flatMap(section => section.deals).find(deal => deal.id === 'placeholder')!;
+    const html = renderToStaticMarkup(createElement(DealCard, { deal: card, nowMs: now }));
     expect(html).toContain('Listing seller');
     expect(html).toContain('href="/sellers#trust-ext-fixture-unknown"');
     expect(html).not.toContain('Shared seller');
@@ -155,12 +157,38 @@ test('home, deal list, calendar and model detail use identical shared cards', as
   expect(cards[0]).toContain('<del>500,000원</del>');
   expect(cards[0]).toContain('정가보다 22% 싸요');
   expect(cards[0]).toContain('공구 바로가기');
+  expect(cards[0]).toContain('rel="sponsored noopener noreferrer"');
+  expect(cards[0]).toContain('/sellers#trust-seller-1');
+  expect(cards[0]).toContain(dealsCopy.ad);
+  expect(cards[0]?.match(/class="deal-disclaimer"/g)).toHaveLength(1);
+  const anchors = cards[0]?.match(/<a\b[^>]*>|<\/a>/g) ?? [];
+  expect(anchors).toHaveLength(10);
+  expect(anchors.every((anchor, index) => (anchor === '</a>') === (index % 2 === 1))).toBe(true);
   expect(cards[0]).toContain('referrerPolicy="no-referrer"');
   const home = renderToStaticMarkup(pages[0]);
+  expect(home).toContain('<h1>너는 건강하게만 와 주렴. 좋은 것은 우리가 골라 둘게.</h1>');
+  for (const page of pages) expect(renderToStaticMarkup(page)).not.toMatch(/검수|게시|목록/);
   expect(home).toContain(homeCopy.active(6));
   expect(home).toContain(homeCopy.maxSaving(100));
   expect(home).toContain('0<span>원</span>');
   expect(home.indexOf('data-home-section="discount"')).toBeLessThan(home.indexOf('data-home-section="low"'));
+});
+
+test('shared cards use the model image name and verified deal prices independently of the catalog price', async () => {
+  const base = (await db.prepare(dealSelect(now) + " AND d.id='deadline'").first<DealWithContext>())!;
+  for (const [patch, name] of [
+    [{}, 'Test model'],
+    [{ model_joined_id: null }, base.title],
+    [{ model_name: null }, base.title],
+  ] as const) {
+    const html = renderToStaticMarkup(createElement(DealCard, {
+      deal: { ...base, ...patch, model_official_price: 600_000, model_verify_level: 'search_summary' }, nowMs: now,
+    }));
+    expect(html).toContain(`alt="${name} 상품 이미지"`);
+    expect(html).toContain('https://cdninstagram.com/chair.jpg?sig=synthetic%2B&amp;x=1');
+    expect(html).toContain('<del>500,000원</del>');
+    expect(html).not.toMatch(/600,000|\/_next\/image/);
+  }
 });
 
 test.each([null, '', 'http://cdninstagram.com/chair.jpg', 'https://example.com/chair.jpg', 'javascript:alert(1)'])

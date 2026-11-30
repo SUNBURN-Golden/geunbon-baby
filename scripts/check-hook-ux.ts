@@ -128,11 +128,17 @@ function fixtures(now: number) {
   return approval + rows.map(([id, model, price, start, end, image]) => {
     const url = `https://example.test/hook-ux/${id}`;
     const captured = quote(iso(now));
+    const proof = JSON.parse(fixtureProofBody(url, iso(now)));
+    proof.offer.source.observed_at = iso(now);
+    proof.offer.readings = [{ amount: price }];
+    proof.official.readings = [{ amount: 500000, configuration: {
+      brand: 'qa', model, generation: '1', option: 'default', quantity: '1', bundle: 'none',
+    } }];
     return `
-      INSERT INTO ingested_items (id,source_url,account,text,kind,captured_at,status)
-      VALUES ('qa-${id}',${quote(url)},'qa','QA-only fixture','post',${captured},'approved');
+      INSERT INTO ingested_items (id,source_url,account,text,kind,captured_at,status,attribution,attribution_note)
+      VALUES ('qa-${id}',${quote(url)},'qa','QA-only fixture','post',${captured},'approved','explicit','Reviewed QA seller');
       INSERT INTO deal_price_evidence (id,target_kind,target_id,target_revision,outcome,body,created_at,observed_at)
-      VALUES ('qa-proof-${id}','deal','qa-${id}','1','verified',${quote(fixtureProofBody(url, iso(now)))},${captured},${captured});
+      VALUES ('qa-proof-${id}','deal','qa-${id}','1','verified',${quote(JSON.stringify(proof))},${captured},${captured});
       INSERT INTO deals (id,model_id,seller_id,title,price,source_url,verify_level,checked,starts_at,ends_at,image_url,
         deal_price_krw,list_price_krw,price_source_url,list_price_source_url,price_checked_at,price_verification,price_evidence_id,price_evidence_version)
       VALUES ('qa-${id}','${model}','seller-1','${id === 'today-a' ? '스토케 트립트랩 공구' : id}',${price},${quote(url)},
@@ -169,7 +175,8 @@ function checkFirstOffer(positions: Awaited<ReturnType<typeof firstOfferPosition
 }
 
 async function checkHero(page: Page, count: number) {
-  await page.getByRole('heading', { level: 1, name: homeCopy.active(count), exact: true }).waitFor();
+  await page.getByRole('heading', { level: 1, name: homeCopy.tagline, exact: true }).waitFor();
+  await page.getByText(homeCopy.active(count), { exact: true }).waitFor();
 }
 
 async function matrix(browser: Browser, name: string, count: number, heading?: string) {

@@ -507,7 +507,7 @@ footer .logo { font-size: 30px; }
 .home-hero { padding: var(--s-5); border-radius: var(--r-lg); background: var(--surface); box-shadow: var(--shadow-sm); }
 .home-hero h1 { margin: 0; font: 700 clamp(24px, 5vw, 42px)/1.25 var(--font-sans); letter-spacing: -.045em; }
 .home-saving { margin: var(--s-2) 0 0; color: var(--accent); font-size: clamp(17px, 3vw, 24px); font-weight: 700; }
-.home-tagline { margin: var(--s-2) 0 0; color: var(--muted); font-size: 14px; }
+.home-count { margin: var(--s-2) 0 0; color: var(--muted); font-size: 14px; }
 .home-catalog, .home-clear { display: inline-flex; align-items: center; min-height: var(--control-height); font-size: 14px; font-weight: 650; }
 .home-filters { display: flex; align-items: center; gap: var(--s-2); margin-block: var(--s-3) var(--s-4); }
 .home-clear { flex: 0 0 auto; }
@@ -571,3 +571,16 @@ footer .logo { font-size: 30px; }
 .deal-detail-media[hidden] { display: none; }
 .deal-detail-media .deal-image { width: 100%; height: 100%; margin: 0; }
 .deal-card .deal-primary { width: 100%; }
+
+.seller-history-chart { margin-block: 2rem; }
+.seller-history-chart figure { margin: 1rem 0; }
+.seller-history-chart svg { display: block; width: 100%; max-width: 58rem; }
+.seller-history-chart svg text { fill: currentColor; font-size: 23px; }
+.seller-chart-minimum { fill: currentColor; stroke: currentColor; }
+.seller-history-table { overflow-x: auto; margin-block: 1rem; }
+.seller-history-table table { width: 100%; border-collapse: collapse; }
+.seller-history-table :is(th, td) { text-align: left; padding: .55rem .65rem; border-bottom: 1px solid currentColor; vertical-align: top; }
+.seller-history-table caption { text-align: left; font-weight: 600; padding-block: .4rem; }
+.seller-official { list-style: none; padding-inline-start: 0; margin-block: .35rem; }
+.seller-record-low, .seller-official a { font-size: .9rem; font-weight: 700; }
+.deal-seller-context { overflow-wrap: anywhere; }
