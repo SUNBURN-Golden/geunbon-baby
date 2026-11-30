@@ -35,8 +35,11 @@ export default function Layout({ children }: { children: React.ReactNode }) {
           <section id="letter" className="letter" aria-labelledby="letter-title">
             <h2 id="letter-title">가격 소식지</h2>
             <p>{siteCopy.newsletterLead}</p>
-            <p>{siteCopy.newsletterHow}</p>
             <Link className="button" href="/login">{siteCopy.newsletterCta}</Link>
+            <details className="copy-details">
+              <summary>{siteCopy.newsletterSummary}</summary>
+              <p>{siteCopy.newsletterHow}</p>
+            </details>
           </section>
           <nav aria-label="사이트 안내" className="footer-nav">
             <Link href="/calendar">{siteCopy.calendarFooter}</Link>
@@ -44,8 +47,12 @@ export default function Layout({ children }: { children: React.ReactNode }) {
           </nav>
           <div className="logo">{siteCopy.brand}</div>
           <p className="brand-slogan">{siteCopy.tagline}</p>
-          <p>{siteCopy.transactionNotice}<br />{siteCopy.transactionTerms}</p>
-          <small>{siteCopy.priceNotice}</small>
+          <details className="copy-details">
+            <summary>{siteCopy.transactionSummary}</summary>
+            <p>{siteCopy.transactionNotice}</p>
+            <p>{siteCopy.transactionTerms}</p>
+            <small>{siteCopy.priceNotice}</small>
+          </details>
         </footer>
       </body>
     </html>
