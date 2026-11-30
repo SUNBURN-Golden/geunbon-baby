@@ -1,3 +1,5 @@
+import { evidencedOpening, recordPublishedPrice } from './deal-publication';
+import { sellerIdentity } from '../shared/seller-identity';
 import { EXTERNAL_SOURCES, type ExternalCandidate, type ExternalSourceId, externalSourceIds } from './data';
 import { digest, offerSourceClosed } from '../shared/deal-price-evidence';
 import { bundleComponents, configurationMatches, currentReviewEvidence, pendingPriceObservation, reviewEvidenceGuard, priceBindings, priceColumns } from './deal-price-review';
@@ -105,18 +107,22 @@ export async function promoteExternalCandidate(db: D1Database, input: PromoteExt
   if (selectedStart != null && (typeof selectedStart !== 'string' || startsAt === null) || selectedEnd != null && (typeof selectedEnd !== 'string' || endsAt === null)) return { ok: false, code: 'invalid_schedule', status: 400 };
   if (startsAt !== null && endsAt !== null && endsAt <= startsAt) return { ok: false, code: 'invalid_schedule', status: 400 };
   const sourceEnded = detectSourceEnded({ ...candidate, text: proof?.evidence.offer?.source.text ?? candidate.text, ends_at: endsAt }, input.source_ended);
-  let sellerId = input.seller_id ?? null;
+  const storefront = sellerIdentity(candidate.seller_url);
+  const sellerEvidence = storefront && facts && proof?.evidence.offer?.source.text.includes(candidate.seller_url!) ? storefront : null;
+  const linked = sellerEvidence ? await db.prepare(`SELECT c.canonical_id FROM seller_identity_aliases a
+    JOIN canonical_sellers c ON c.id=a.seller_id WHERE a.platform=? AND a.identity=?`)
+    .bind(sellerEvidence.platform,sellerEvidence.identity).first<{ canonical_id: string }>() : null;
+  let sellerId = input.seller_id ?? linked?.canonical_id ?? null;
+  if (input.seller_id && linked && !await db.prepare('SELECT 1 FROM canonical_sellers WHERE id=? AND canonical_id=?')
+    .bind(input.seller_id,linked.canonical_id).first()) return { ok:false, code:'seller_identity_conflict', status:409 };
   let createSeller = false;
   if (sellerId) {
     if (!await db.prepare('SELECT id FROM sellers WHERE id = ?').bind(sellerId).first()) {
       return { ok: false, code: 'invalid_seller', status: 400 };
     }
   } else {
-    sellerId = await db.prepare('SELECT id FROM sellers WHERE name = ? ORDER BY id LIMIT 1').bind(sellerLabel(candidate)).first<{ id: string }>().then(r => r?.id ?? null);
-    if (!sellerId) {
-      sellerId = `ext-${candidate.source}-${(candidate.seller_handle ?? 'unknown').slice(0, 24)}`;
-      createSeller = true;
-    }
+    sellerId = sellerEvidence ? 'ext-seller-' + await digest(sellerEvidence.identity) : 'ext-unresolved-' + candidate.id;
+    createSeller = true;
   }
   let modelId = input.model_id ?? null;
   if (modelId && !await db.prepare('SELECT id FROM models WHERE id = ?').bind(modelId).first()) {
@@ -152,6 +158,8 @@ export async function promoteExternalCandidate(db: D1Database, input: PromoteExt
   const brandLabel = input.brand_label ?? null;
   const categoryLabel = input.category_label ?? candidate.category ?? null;
   const proofId = proof?.id ?? null;
+  const handle = candidate.seller_handle?.trim().replace(/^@+/, '').toLowerCase();
+  const publishedSellerLabel = candidate.seller_name?.trim() || (handle ? `@${handle}` : null);
   const guard = reviewEvidenceGuard('candidate', candidate.id, revision, proof, !!observation);
   const statements = [
     db.prepare(`INSERT INTO ingested_items (id,source_url,account,text,kind,captured_at,status,reviewed_at,attribution,attribution_note)
@@ -159,10 +167,11 @@ export async function promoteExternalCandidate(db: D1Database, input: PromoteExt
       ON CONFLICT(source_url) DO NOTHING`)
       .bind(dealId, candidate.source_url, candidate.seller_handle ?? host ?? candidate.source, candidate.text, 'external_web', candidate.captured_at, 'approved', now, 'explicit',
         input.reason?.trim()?.slice(0, 300) ?? 'external_web_promote', ...guard.values, input.request_id),
-    db.prepare(`INSERT INTO deals (id,model_id,seller_id,title,price,source_url,verify_level,checked,starts_at,ends_at,image_url,status,version,updated_at,origin,external_candidate_id,source_host,source_ended,brand_label,category_label,promoted_by,promoted_at,${priceColumns})
-      SELECT id,?,?,?, ?,source_url,'manual',?,?,?,NULL,'published',1,?,'external_web',?,?,?,?,?,?,?, ?,?,?,?,?,?,?,?,?
+    db.prepare(`INSERT INTO deals (id,model_id,seller_id,title,price,source_url,verify_level,checked,starts_at,ends_at,image_url,status,version,updated_at,origin,external_candidate_id,source_host,source_ended,brand_label,category_label,promoted_by,promoted_at,published_seller_label,${priceColumns})
+      SELECT id,?,?,?,?,source_url,'manual',?,?,?,NULL,'published',1,?,'external_web',
+        ?,?,?,?,?,?,?,?, ?,?,?,?,?,?,?,?,?
       FROM ingested_items WHERE id = ?`)
-      .bind(modelId, sellerId, title, price ?? null, now, startsAt, endsAt, now, candidate.id, host, sourceEnded ? 1 : 0, brandLabel, categoryLabel, input.promoted_by, now,
+      .bind(modelId, sellerId, title, price ?? null, now, startsAt, endsAt, now, candidate.id, host, sourceEnded ? 1 : 0, brandLabel, categoryLabel, input.promoted_by, now, publishedSellerLabel,
         ...priceBindings(proof?.result ?? null, proofId, 1), dealId),
     db.prepare(`INSERT INTO deal_revisions (id,deal_id,version,action,request_id,request_hash,reason,model_id,seller_id,title,price,starts_at,ends_at,image_url,checked,status,created_at,price_evidence_id)
       SELECT ?,id,1,'promote_external',?,?,?,model_id,seller_id,title,price,starts_at,ends_at,image_url,checked,status,?,price_evidence_id FROM deals WHERE id = ?`)
@@ -176,13 +185,20 @@ export async function promoteExternalCandidate(db: D1Database, input: PromoteExt
   if (createSeller) {
     statements.splice(1, 0, db.prepare(`INSERT INTO sellers (id,name,source_url)
       SELECT ?,?,? WHERE EXISTS (SELECT 1 FROM ingested_items WHERE id = ?) ON CONFLICT DO NOTHING`)
-      .bind(sellerId, sellerLabel(candidate), candidate.seller_url ?? `https://${host ?? 'example.invalid'}/`, dealId));
+      .bind(sellerId, sellerLabel(candidate), sellerEvidence?.url ?? candidate.source_url, dealId));
+  }
+  if (sellerEvidence) {
+    const promotionIndex = statements.length - 1;
+    statements.splice(promotionIndex,0,db.prepare(`INSERT INTO seller_identity_aliases(platform,identity,seller_id,source_url,evidence_ref)
+      SELECT ?,?,canonical_id,?,? FROM canonical_sellers WHERE id=? AND EXISTS (SELECT 1 FROM deals WHERE id=?)
+      ON CONFLICT(platform,identity) DO NOTHING`).bind(sellerEvidence.platform,sellerEvidence.identity,sellerEvidence.url,proofId,sellerId,dealId));
   }
   for (const [index, row] of bundle.entries()) {
     statements.push(db.prepare(`INSERT INTO deal_bundle_items (id,deal_id,position,brand,product_name,model_id,price)
       SELECT ?,id,?,?,?,?,? FROM deals WHERE id = ?`)
       .bind(crypto.randomUUID(), index, row.brand ?? null, row.product_name.trim(), row.model_id ?? null, row.price ?? null, dealId));
   }
+  if (proof) statements.push(recordPublishedPrice(db, dealId, input.request_id, evidencedOpening(proof.evidence, startsAt), proof.result.facts?.configuration));
   let results;
   try { results = await db.batch(statements); }
   catch (error) {

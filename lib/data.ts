@@ -1,8 +1,9 @@
+import type { DealReview } from './deal-reviews';
 import type { PriceReview } from './deal-price-review';
 import { dealsCopy } from './deals-copy';
 
 export type Model = { id: string; brand: string; name: string; category: string; importer: string; official_price: number | null; source_url: string; checked: string; verify_level: string; note: string };
-export type Seller = { id: string; name: string; source_url: string; registration_source: string | null; withdrawal_source: string | null; official_import_source: string | null };
+export type Seller = { id: string; handle?: string; name: string; source_url: string; registration_source: string | null; withdrawal_source: string | null; official_import_source: string | null };
 export const sellerAnchor = (id: string) => `trust-${id}`;
 export const sellerTrustHref = (id: string) => `/sellers#${encodeURIComponent(sellerAnchor(id))}`;
 export type DealOrigin = 'instagram' | 'external_web' | 'threads';
@@ -99,6 +100,7 @@ export type AdminDeal = Deal & {
   price_review?: PriceReview | null;
   price_evidence_version?: number | null;
   previous_price_reviews?: PriceReview[];
+  current_review?: DealReview | null;
   evidence: { source_url: string; account: string; text: string; captured_at: string; image_url: string | null;
     attribution: string | null; attribution_note: string | null; reviewed_at: string | null } | null;
 };

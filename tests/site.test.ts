@@ -1,3 +1,4 @@
+import { homeCopy } from '../lib/copy/home.ko';
 import { seedPublicPrice } from './helpers/public-deal-fixture';
 import { migrationStatements } from './helpers/migrations';
 import { readdir, readFile } from 'node:fs/promises';
@@ -58,7 +59,7 @@ test('model list, detail and calendar show only supported prices with explicit l
   for (const html of [detail, calendar]) {
     expect(html).toContain('rel="sponsored noopener noreferrer"');
     expect(html).toContain('class="deal-card"');
-    expect(html).toContain(dealsCopy.groupBuyPrice);
+    expect(html).toContain(homeCopy.offerPrice);
     expect(html).toContain('390,000');
     expect(html).toContain(dealsCopy.disclaimer);
   }
@@ -67,26 +68,18 @@ test('model list, detail and calendar show only supported prices with explicit l
   }
 });
 
-test('home has the verified-products description and no deleted phrases or empty note block', async () => {
+test('home leads with verified counts, maximum discount and the brand slogan', async () => {
   const html = renderToStaticMarkup(await Home());
   expect(html).toContain('class="deal-card"');
   expect(html).toContain(dealsCopy.disclaimer);
   expect(html).toContain('href="/sellers#trust-seller-1"');
-  expect(siteCopy.heroHeadline).toBe('너는 건강하게만 와 주렴. 좋은 것은 우리가 골라 둘게.');
-  expect(html).toContain(`<h1>${siteCopy.heroHeadline}</h1>`);
-  expect(html).toContain(siteCopy.heroLead);
-  expect(html).toContain('href="/deals"');
+  expect(homeCopy.tagline).toBe('너는 건강하게만 와 주렴. 좋은 것은 우리가 골라 둘게.');
+  expect(html).toContain(`<h1>${homeCopy.tagline}</h1>`);
+  expect(html).toContain(homeCopy.active(1));
+  expect(html).toContain(homeCopy.maxSaving(9));
   for (const forbidden of ['모르', '모릅', '해외가', '중고', 'class="note"']) expect(html).not.toContain(forbidden);
 });
 
-test('home manifesto keeps its heading visible and its explanation collapsed', async () => {
-  const html = renderToStaticMarkup(await Home());
-  expect(html).toContain(
-    `<h2>많이 고르기보다, 제대로 고르는 일.</h2><details class="copy-details"><summary>${siteCopy.manifestoSummary}</summary>` +
-    '<p>유모차부터 첫 의자까지. 브랜드의 이름보다 아이와 함께할 시간을 먼저 생각합니다.</p>' +
-    `<p>${siteCopy.pricePromise}</p></details>`,
-  );
-});
 
 test('footer folds subscription and transaction explanations and keeps the newsletter action visible', () => {
   const html = renderToStaticMarkup(createElement(Layout, null, createElement('main')));
