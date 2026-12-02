@@ -2,7 +2,7 @@
 export class ParseBudget {
   private units = 0;
   private work = 0;
-  constructor(readonly maxBytes = 2097152, readonly maxWork = 8000000) {}
+  constructor(readonly maxBytes = 2097152, readonly maxWork = 8000000, readonly maxTagLength = 8192) {}
   spend(n = 1) { if ((this.work += n) > this.maxWork) throw new Error('preparation_limit'); }
   node(n = 1) { if ((this.units += n) > 50000) throw new Error('preparation_limit'); this.spend(n); }
   preflight(body: string, json = false) {
@@ -32,7 +32,7 @@ export class ParseBudget {
         }
         let quote='',end=i+1;
         for(;end<body.length;end++){
-          this.spend();if(end-i>8192)throw new Error('preparation_limit');
+          this.spend();if(end-i>this.maxTagLength)throw new Error('preparation_limit');
           const c=body[end];if(quote){if(c===quote)quote='';}else if(c==='"'||c==="'")quote=c;else if(c==='>')break;
         }
         if(end===body.length)throw new Error('preparation_schema');

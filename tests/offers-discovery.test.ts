@@ -1,4 +1,10 @@
-import { expect, test } from 'vitest';
+import { expect, test, vi } from 'vitest';
+import raw from '../crawler/deepseek-web/offers.json';
+import { parseOfferConfig } from '../crawler/src/offers/config';
+import { enqueueConfigured, enqueueSource, publicReader } from '../crawler/src/offers/frontier';
+import { OfferRunner } from '../crawler/src/offers/runner';
+import { sourceLane, type OfferTransport } from '../crawler/src/offers/transport';
+import { temporaryOfferStore } from './helpers/offer-store';
 import { catalogMatch, catalogSnapshot, discoveryLinks, emptyExtraction, prepareProductRegions } from '../crawler/src/offers/evidence';
 import { loadGeunbonCatalog } from '../crawler/src/deepseek-web/catalog';
 import { offerUrl } from '../shared/verified-offer';
@@ -50,4 +56,70 @@ test('Threads exact post uses only the author-bound visible post region', () => 
   expect(region.text).toContain('390,000');
   expect(region.text).not.toContain('100,000');
   expect(region.sellers).toEqual(['https://www.threads.net/@seller']);
+});
+
+test('configured storefront seeds have unique, public frontier identities', () => {
+  const normalized = raw.seed_urls.map(offerUrl);
+  expect(normalized).not.toContain(null);
+  expect(new Set(normalized).size).toBe(raw.seed_urls.length);
+  expect(normalized.every(url => url && sourceLane(url) === 'public')).toBe(true);
+  expect(normalized).toContain('https://09pangpang.com/');
+  expect(normalized).toContain('https://www.ssg.com/plan/index.ssg?dispCtgId=6000161218&dispCtgZoneId=5410000004');
+  expect(normalized).toContain('https://m-shinsegaemall.ssg.com/plan/planShop.ssg?dispCmptId=6000503177');
+  expect(offerUrl('https://shop.example.com/plan/planShop.ssg?dispCmptId=6000503177')).toBeNull();
+  expect(offerUrl('https://m-shinsegaemall.ssg.com/item/itemView.ssg?dispCmptId=6000503177')).toBeNull();
+  expect(offerUrl('https://m-shinsegaemall.ssg.com/plan/planShop.ssg?dispCmptId=6000503177&token=private')).toBeNull();
+});
+
+test('public runner seeds and scheduled sources keep social jobs retired and preserve official and search seeds', async () => {
+  const f = temporaryOfferStore(() => Date.parse('2026-12-03T00:00:00Z'));
+  try {
+    const instagram = 'https://www.instagram.com/existing';
+    const threads = 'https://www.threads.net/@existing';
+    const slipped = 'https://www.instagram.com/slipped';
+    const official = 'https://manufacturer.example.com/products/model';
+    const config = parseOfferConfig({ ...raw, seed_urls: ['https://09pangpang.com/', instagram, slipped] });
+    for (const url of [instagram, threads]) {
+      enqueueSource(f.store, config, { destination: url, locator: 'old', parent: '', relation: 'seed', depth: 3,
+        source: new URL(url).hostname, category: '' });
+    }
+    f.store.db.prepare('UPDATE offer_frontier SET gone=2 WHERE url=?').run(threads);
+    const transport = vi.fn(async (url: string) => ({ status: 200, finalUrl: url, headers: {},
+      body: url.endsWith('/api/v1/models') ? JSON.stringify({ data: [{ id: 'model-1', brand: '스토케', name: '트립트랩',
+        category: 'high_chair', source_url: official }] }) : '<main></main>' })) as unknown as OfferTransport;
+    const runner = new OfferRunner({ store: f.store, config, dir: f.dir, origin: 'https://example.com', transport, site: vi.fn() });
+    runner.seed();
+    enqueueConfigured(f.store, config, [threads, 'https://www.threads.com/@new']);
+    await runner.tick();
+    const rows = f.store.db.prepare('SELECT url,gone,depth FROM offer_frontier WHERE lane<>? ORDER BY url').all('public');
+    expect(rows).toEqual([{ url: instagram, gone: 1, depth: 3 }, { url: threads, gone: 1, depth: 3 }]);
+    const active = f.store.db.prepare('SELECT url FROM offer_frontier WHERE gone=0').all().map(row => row.url);
+    expect(active).toContain(official);
+    expect(active).toContain('https://09pangpang.com/search/r/' + encodeURIComponent('스토케 트립트랩'));
+  } finally { f.close(); }
+});
+
+test('same-identity slash redirect uses the directory for relative links and retains the canonical source', async () => {
+  const f = temporaryOfferStore(() => 0);
+  try {
+    const source = 'https://shop.example.com/catalog/child';
+    const page = source + '/';
+    const html = '<main><h1>트립트랩</h1><a href="seller" rel="seller">판매처</a></main>';
+    const transport = vi.fn(async (url: string) => url === source
+      ? { finalUrl: url, status: 301, headers: { location: page } }
+      : { finalUrl: url, status: 200, headers: {}, body: html }) as unknown as OfferTransport;
+    const reader = publicReader(f.store, parseOfferConfig(raw), transport);
+    const result = await reader({ url: source, lane: 'public' }, undefined, url => url === source);
+    expect(result).toMatchObject({ pageUrl: page, response: { finalUrl: source, status: 200 } });
+    expect(vi.mocked(transport).mock.calls.map(([url]) => url)).toEqual([source, page]);
+    expect(prepareProductRegions(html, source, result.pageUrl)[0]).toMatchObject({ source, sellers: [page + 'seller'] });
+  } finally { f.close(); }
+});
+
+test('offer discovery accepts the common storefront doctype and bounded inline icons', () => {
+  const source = 'https://shop.example.com/';
+  const html = '<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.01 Transitional//EN" "http://www.w3.org/TR/html4/loose.dtd">' +
+    '<svg><path d="' + 'M0 0 '.repeat(4500) + '"/></svg><main><a href="/products">유아용품</a></main>';
+  expect(discoveryLinks(html, source)).toMatchObject([{ destination: source + 'products' }]);
+  expect(() => discoveryLinks(html.replace('loose.dtd', 'unexpected.dtd'), source)).toThrow('unsupported_xml');
 });

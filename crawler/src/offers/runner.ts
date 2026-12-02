@@ -1,7 +1,6 @@
 import { setTimeout as wait } from 'node:timers/promises';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
-import accounts from '../../config/accounts.json';
 import { PROMOTE_OFFER, offerRegionDigest, offerUrl, type OfferPayload, type VerifiedOffer } from '../../../shared/verified-offer';
 import { digest, identityToken, matchingVariant, supportedMetadataAmount, type OfficialPriceScope } from '../../../shared/deal-price-evidence';
 import { priceSourceAuthority } from '../deal-prices/runtime';
@@ -17,14 +16,13 @@ import type { CollectorStore } from '../store';
 import { offerConfig, sourceLimits, type OfferConfig } from './config';
 import { deliverOffer, identityFor, newOffer, offerKeys, publicationClient, siteOrigin, stageOffer, type SiteClient } from './delivery';
 import {
-  catalogMatch, catalogSnapshot, discoveryLinks, evaluateProduct, hash, prepareProductRegions, relevant, socialRegion, type CatalogSnapshot, type ProductRegion,
+  catalogMatch, catalogSnapshot, discoveryLinks, evaluateProduct, hash, prepareProductRegions, relevant, type CatalogSnapshot, type ProductRegion,
 } from './evidence';
-import { activateDeferred, claimSource, enqueueSource, finishSource, nextOfferCycle, offerCycle, publicReader, reserveDetail, type FrontierJob } from './frontier';
+import { activateDeferred, claimSource, enqueuePublicSource, finishSource, nextOfferCycle, offerCycle, publicReader, reserveDetail, retireSocialSources, type FrontierJob } from './frontier';
 import { exportOfferMetrics, offerEvent } from './metrics';
 import { readMetadata, type ProviderClients } from './providers';
 import { collectorProviders } from './collector-providers';
 import { OfferReport } from './report';
-import { instagramReader } from './instagram';
 import { offerTransport, sourceLane, TransportError, type OfferTransport } from './transport';
 
 const REFRESH_MS = 15 * 60_000;
@@ -95,17 +93,10 @@ export class OfferRunner {
       { url: `https://09pangpang.com/search/r/${encodeURIComponent(`${row.brand} ${row.name}`)}`, category: row.category },
       ...(row.source_url ? [{ url: row.source_url, category: row.category }, { url: new URL(row.source_url).origin, category: row.category }] : []),
     ]);
-    const social = accounts.seed_accounts.flatMap(account => [
-      { url: `https://www.instagram.com/${account.handle}`, category: '' },
-      { url: `https://www.threads.net/@${account.handle}`, category: '' },
-    ]);
-    const hashtags = Object.values(accounts.discovery.hashtags).flat().flatMap(tag => [
-      { url: `https://www.instagram.com/explore/tags/${encodeURIComponent(tag.replace(/^#/, ''))}`, category: '' },
-      { url: `https://www.threads.net/search?q=${encodeURIComponent(tag.replace(/^#/, ''))}`, category: '' },
-    ]);
     store.transaction(() => {
-      for (const item of [...base, ...search, ...catalog, ...social, ...hashtags]) {
-        enqueueSource(store, config, { destination: item.url, parent: '', relation: 'seed', locator: 'seed', depth: 0,
+      retireSocialSources(store);
+      for (const item of [...base, ...search, ...catalog]) {
+        enqueuePublicSource(store, config, { destination: item.url, parent: '', relation: 'seed', locator: 'seed', depth: 0,
           source: new URL(item.url).hostname, category: item.category });
       }
     });
@@ -123,7 +114,7 @@ export class OfferRunner {
       for (const item of items) {
         const url = offerUrl(item.canonical_url);
         if (!url || item.relation === 'attachment') continue;
-        enqueueSource(store, config, { destination: url, parent: item.source_url, relation: item.relation,
+        enqueuePublicSource(store, config, { destination: url, parent: item.source_url, relation: item.relation,
           locator: item.locator, depth: item.depth, source: new URL(url).hostname, category: '' });
       }
       store.db.prepare("INSERT INTO offer_runtime(key,value) VALUES ('discovery_cursor',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value")
@@ -213,7 +204,8 @@ export class OfferRunner {
             item.variant && Date.parse(item.expires_at) > store.now() && matchingVariant(offer, item.variant));
           if (compatible.length !== 1) return compatible.length ? 'configuration_mismatch' : null;
           const approval = compatible[0];
-          const response = await this.read({ url: approval.url, lane: sourceLane(approval.url) }, signal, next => next === approval.url);
+          if (sourceLane(approval.url) !== 'public') return 'source_inaccessible';
+          const response = await this.read({ url: approval.url, lane: 'public' }, signal, next => next === approval.url);
           if (!response.response || response.response.status !== 200 || response.response.finalUrl !== approval.url) return 'source_inaccessible';
           return { url: approval.url, text: productText(response.response.body, approval.url), observedAt: checkedAt(),
             approval: { id: approval.id, revision: approval.revision, variant: approval.variant }, approvedAt: approval.approved_at };
@@ -318,11 +310,7 @@ export class OfferRunner {
       }
       const fetched = await this.read(job, signal);
       if (fetched.dispatch) {
-        store.transaction(() => {
-          enqueueSource(store, config, { destination: fetched.dispatch, parent: job.url, relation: 'redirect', locator: 'location',
-            depth: job.depth, source: job.source, category: job.category });
-          finishSource(store, job, { delay: REFRESH_MS });
-        });
+        finishSource(store, job, { delay: REFRESH_MS });
         return;
       }
       const { response } = fetched;
@@ -335,17 +323,17 @@ export class OfferRunner {
       if (response.status !== 200 || signal.aborted) { finishSource(store, job, { delay: signal.aborted ? 0 : RETRY_MS, cursor: job.cursor }); return; }
       const source = response.finalUrl;
       const observedAt = new Date(store.now()).toISOString();
-      const links = discoveryLinks(response.body, source);
+      const links = discoveryLinks(response.body, fetched.pageUrl);
       store.transaction(() => {
         for (const link of links) {
-          const targetLane = sourceLane(link.destination);
-          if (targetLane === 'public' && !/\/(?:notice|deals?|products?|offer|shop)(?:[/?]|$)/i.test(link.destination) && !relevant(`${link.label} ${link.destination}`, this.catalog, this.discovery)
+          if (sourceLane(link.destination) !== 'public') continue;
+          if (!/\/(?:notice|deals?|products?|offer|shop)(?:[/?]|$)/i.test(link.destination) && !relevant(`${link.label} ${link.destination}`, this.catalog, this.discovery)
             && !/(?:^|\.)(?:linktr\.ee|linktree\.com|kakao\.com|smartstore\.naver\.com|naver\.me)$/.test(new URL(link.destination).hostname)
             && !/linktr\.ee|linktree\.com/.test(new URL(source).hostname) && link.relation === 'link') continue;
-          enqueueSource(store, config, { ...link, parent: source, source: job.source, depth: job.depth + 1, category: job.category });
+          enqueuePublicSource(store, config, { ...link, parent: source, source: job.source, depth: job.depth + 1, category: job.category });
         }
       });
-      const regions = prepareProductRegions(response.body, source);
+      const regions = prepareProductRegions(response.body, source, fetched.pageUrl);
       this.report?.count('regions_seen', regions.length);
       const locators = new Set(regions.map(region => region.locator));
       await this.failedFetch(source, signal, locators);
@@ -362,7 +350,7 @@ export class OfferRunner {
           try {
             const live = await this.read({ url: source, lane: sourceLane(source) }, signal);
             if (!live.response || live.response.status !== 200) return { live: 'unavailable', at: at() };
-            const rechecked = prepareProductRegions(live.response.body, live.response.finalUrl).find(item => item.locator === region.locator);
+            const rechecked = prepareProductRegions(live.response.body, live.response.finalUrl, live.pageUrl).find(item => item.locator === region.locator);
             return { live: rechecked?.digest === region.digest && rechecked.source === region.source ? 'live' : 'changed', at: at(), region: rechecked };
           } catch { return { live: 'unavailable', at: at() }; }
         }, signal);
@@ -382,28 +370,6 @@ export class OfferRunner {
       const delay = error instanceof TransportError && error.retryAt ? Math.max(1000, error.retryAt - store.now()) : RETRY_MS;
       finishSource(store, job, { delay: signal.aborted ? 0 : delay, cursor: job.cursor });
     }
-  }
-
-  private async social(signal: AbortSignal) {
-    const { store } = this.deps;
-    const row = store.db.prepare(`SELECT o.*, c.requested_at,c.completed_at,c.status,c.identity,c.digest AS checked_digest
-      FROM offer_social_observations o LEFT JOIN offer_social_checks c ON c.observation_id=o.id
-      LEFT JOIN offer_runtime r ON r.key='social:' || o.id
-      WHERE r.key IS NULL AND (c.completed_at IS NOT NULL OR c.id IS NULL) ORDER BY o.observed_at,o.id LIMIT 1`).get() as
-      { id: string; url: string; seller: string; evidence: string; image_url: string | null; digest: string; completed_at: number | null; status: string | null; identity: string | null; checked_digest: string | null } | undefined;
-    if (!row) return false;
-    if (row.completed_at === null) {
-      store.db.prepare('INSERT OR IGNORE INTO offer_social_checks(id,observation_id,requested_at) VALUES (?,?,?)')
-        .run(hash(['social-check', row.id]), row.id, store.now());
-      return true;
-    }
-    const region = socialRegion(row.url, row.seller, row.evidence, row.image_url);
-    await this.product(region, new Date(row.completed_at!).toISOString(), async () => ({
-      at: new Date(row.completed_at!).toISOString(),
-      live: row.status !== 'live' || row.identity !== row.seller ? 'unavailable' : row.digest === row.checked_digest ? 'live' : 'changed',
-    }), signal);
-    if (!signal.aborted) store.db.prepare("INSERT OR IGNORE INTO offer_runtime(key,value) VALUES (?,?)").run(`social:${row.id}`, 'processed');
-    return true;
   }
 
   coverage() {
@@ -435,11 +401,10 @@ export class OfferRunner {
       this.maintenanceDue = store.now() + 1000;
     }
     const delivered = await this.deliver(signal);
-    const social = await this.social(signal);
     const job = signal.aborted ? undefined : claimSource(store, 'web', config, this.cycle);
     if (job) await this.web(job, signal);
     this.report?.checkpoint();
-    return !!job || social || delivered;
+    return !!job || delivered;
   }
 }
 
@@ -453,19 +418,16 @@ export async function runOfferDaemon(once = false, urls: string[] = []) {
   let store: CollectorStore | undefined;
   let runner: OfferRunner | undefined;
   let heartbeat: ReturnType<typeof setInterval> | undefined;
-  let social: ReturnType<typeof instagramReader> | undefined;
-  let socialTick: Promise<boolean> | undefined;
   try {
     const config = offerConfig(), origin = siteOrigin(), dir = ownership.dir, interval = config.idle_tick_ms;
     store = openRuntimeCollectorStore();
     const transport = offerTransport(store, dir);
     const liveRunner = runner = new OfferRunner({ store, config, dir, origin, transport, site: publicationClient(origin, transport), journal: true });
     liveRunner.seed();
-    social = instagramReader(store, dir, config, transport);
     store.transaction(() => {
       for (const destination of urls) {
         const url = offerUrl(destination);
-        if (url) enqueueSource(store!, config, { destination: url, parent: '', relation: 'manual', locator: 'cli',
+        if (url) enqueuePublicSource(store!, config, { destination: url, parent: '', relation: 'manual', locator: 'cli',
           source: new URL(url).hostname, category: '', depth: 0 });
       }
     });
@@ -483,16 +445,13 @@ export async function runOfferDaemon(once = false, urls: string[] = []) {
     heartbeat.unref();
     while (!signal.aborted) {
       let worked = false;
-      socialTick ??= social.tick(signal).finally(() => { socialTick = undefined; });
       try { worked = await liveRunner.tick(signal); }
       catch { console.error('offer_tick_failed'); }
-      if (once) { await socialTick; beat(); break; }
+      if (once) { beat(); break; }
       if (!worked && !signal.aborted) await wait(interval, undefined, { signal }).catch(() => {});
     }
   } finally {
     abort.abort();
-    await socialTick?.catch(() => false);
-    await social?.stop();
     clearInterval(heartbeat);
     runner?.report?.finish();
     process.off('SIGINT', stop); process.off('SIGTERM', stop);
