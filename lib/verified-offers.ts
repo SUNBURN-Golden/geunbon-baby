@@ -2,8 +2,8 @@ import { carryClosedRound, recordPublishedPrice } from './deal-publication';
 import { sellerIdentity } from '../shared/seller-identity';
 import { capturedRound } from '../shared/offer-round';
 import {
-  assessPriceEvidence, digest, displayExclusion, identityToken, instant, metadataStart,
-  OFFICIAL_PRICE_MAX_AGE_MS, offerDeadlinePrecision, offerSourceClosed, parsePriceEvidence, type PriceResult,
+  assessPriceEvidence, COLLECTOR_PRICE_VERIFIER, digest, displayExclusion, identityToken, instant, metadataStart,
+  OFFICIAL_PRICE_MAX_AGE_MS, offerDeadlinePrecision, offerSourceClosed, parsePriceEvidence, supportedMetadataAmount, type PriceResult,
 } from '../shared/deal-price-evidence';
 import {
   catalogIdentity, CLOSE_OFFER, digestId, INVALIDATE_OFFER, metadataFields, OFFER_CATEGORIES, OFFER_FRESHNESS_MS,
@@ -82,6 +82,8 @@ export async function verifyBody(value: Record<string, unknown>, now: number) {
       if (!record(field) || !exact(field, ['value','quote']) || !offerText(field.value, 2048) || !offerText(field.quote, 500)
         || !(text.includes(field.quote) || key === 'offer' && field.quote === f.source_url
           || key === 'seller' && field.quote === f.seller_url || key === 'availability' && record(badge) && field.quote === badge.locator)) return false;
+      if (evidence.verifier === COLLECTOR_PRICE_VERIFIER && (key === 'price' || key === 'regular') &&
+          !supportedMetadataAmount(evidence.offer!.source, { value: field.value, quote: field.quote }, key === 'regular')) return false;
     }
     const brand = reading.brand, model = reading.model, seller = reading.seller, offer = reading.offer, start = reading.start;
     const allowed = (part: unknown, aliases: string[]) => record(part) && typeof part.value === 'string' && typeof part.quote === 'string'

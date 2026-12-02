@@ -105,7 +105,8 @@ function exactReceipt(value: unknown, claim: OfferClaim, candidate: string, vers
     : r.deal_id === null && r.committed_revision === null && r.created === false;
 }
 
-export async function deliverOffer(store: CollectorStore, client: SiteClient, signal?: AbortSignal) {
+export async function deliverOffer(store: CollectorStore, client: SiteClient, signal?: AbortSignal,
+  count?: (kind: 'items_sent_to_review' | 'items_eligible' | 'items_published') => void) {
   const row = store.db.prepare("SELECT * FROM offer_outbox WHERE state='pending' AND due_at<=? ORDER BY due_at,request_id LIMIT 1")
     .get(store.now()) as Row | undefined;
   if (!row || signal?.aborted) return false;
@@ -128,6 +129,7 @@ export async function deliverOffer(store: CollectorStore, client: SiteClient, si
         if (receipt.created) offerEvent(store, `published:${receipt.deal_id}`, 'publication', { committed_at: receipt.committed_at });
       }
     });
+    if (receipt.created) count?.('items_published');
     return true;
   };
   const scheduleRetry = () => store.db.prepare('UPDATE offer_outbox SET due_at=? WHERE request_id=?').run(store.now() + 60_000, row.request_id);
@@ -155,6 +157,7 @@ export async function deliverOffer(store: CollectorStore, client: SiteClient, si
       }
       candidate = ingested.data.id;
       store.db.prepare('UPDATE offer_outbox SET candidate_id=? WHERE request_id=?').run(candidate, row.request_id);
+      count?.('failure' in offer ? 'items_sent_to_review' : 'items_eligible');
     }
     if (!fresh()) { invalidate(); return true; }
     store.db.prepare('UPDATE offer_outbox SET sent=1 WHERE request_id=?').run(row.request_id);

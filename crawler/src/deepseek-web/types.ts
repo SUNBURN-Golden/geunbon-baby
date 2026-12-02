@@ -303,7 +303,7 @@ export type ModelProfile = { id: string; provider_model: string; aliases: string
 export type DeepSeekUsage = { prompt_cache_hit_tokens?: number | null; prompt_cache_miss_tokens?: number | null; prompt_tokens: number | null; completion_tokens: number | null; total_tokens: number | null; total_source?: 'reported' | 'derived' | 'unknown' };
 
 export type DeepSeekClient = {
-  complete: (input: { system: string; user: string; signal?: AbortSignal }) => Promise<{ content: string; usage: DeepSeekUsage; model: string; finish_reason?: string | null }>;
+  complete: (input: { system: string; user: string; signal?: AbortSignal; schema?: object }) => Promise<{ content: string; usage: DeepSeekUsage; model: string; finish_reason?: string | null }>;
 };
 
 /** A suppressed invocation references existing state; it is never a synthetic collection cycle. */

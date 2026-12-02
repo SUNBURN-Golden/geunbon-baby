@@ -16,7 +16,10 @@ export async function writeHeartbeat(dir: string, report: RunReport, _maxAgeMs =
   return true;
 }
 export async function readHeartbeat(dir: string): Promise<RunReport | null> {
-  try { const raw = JSON.parse(readState(join(dir, 'heartbeat.json'))); return validHeartbeat(raw) ? upgradeReport(raw) : raw; }
+  try {
+    const raw = JSON.parse(readState(join(dir, 'heartbeat.json')));
+    return raw?.collector === 'offers' ? null : validHeartbeat(raw) ? upgradeReport(raw) : raw;
+  }
   catch (e) { if ((e as NodeJS.ErrnoException).code === 'ENOENT') return null; throw e; }
 }
 const time = (value: unknown) => typeof value === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}(Z|\+09:00)$/.test(value) && Number.isFinite(Date.parse(value)) && (value.endsWith('Z') ? new Date(Date.parse(value)).toISOString() === value : kst(Date.parse(value)) === value);

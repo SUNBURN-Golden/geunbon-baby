@@ -8,7 +8,7 @@ import { dealSelect, type DealWithContext } from '../lib/deals';
 import { ingestVerifiedOffer, mutateVerifiedOffer, verifiedOfferReviewPage } from '../lib/verified-offers';
 import { syncOfficialPriceScopes } from '../lib/official-price-sources';
 import { CLOSE_OFFER, INVALIDATE_OFFER, offerRegionDigest, type FailedOffer } from '../shared/verified-offer';
-import { digest } from '../shared/deal-price-evidence';
+import { CODEX_MODEL, COLLECTOR_PRICE_VERIFIER, digest, type ReaderPair } from '../shared/deal-price-evidence';
 import { checkedAt } from './helpers/verified-deal-prices';
 import { api, execute, legacy, migrate } from './helpers/deal-timestamps';
 import { memoryD1 } from './helpers/sqlite';
@@ -223,5 +223,24 @@ test('home compares accepted exact configurations across ended, invalidated and 
     expect(section(await readHome(instant), 'low').map(d => d.id)).toEqual([current, dupe].sort());
     expect((await api(db)(`admin/deals/${old}`, { action: 'withdraw', expected_version: 2, request_id: 'history-withdraw-early', reason: 'Verified withdrawal evidence' })).status).toBe(200);
     expect(section(await readHome(instant), 'low')).toEqual([]);
+  } finally { close(); }
+});
+
+test('checks labeled metadata on Codex offers before accepting the existing price proof', async () => {
+  const { db, close } = memoryD1();
+  try {
+    await migrate(db);
+    const { offer, id, scope } = await verifiedFixture();
+    expect(await syncOfficialPriceScopes(db, { scopes: [scope], observed_at: checkedAt })).toBeNull();
+    const readers: ReaderPair = [CODEX_MODEL, CODEX_MODEL];
+    offer.price_evidence = { ...offer.price_evidence, verifier: COLLECTOR_PRICE_VERIFIER, models: { offer: readers, official: readers } };
+    const price = offer.price_evidence.offer!.readings[0]!;
+    offer.metadata[0].price = { value: String(price.amount! + 1), quote: price.price!.quote };
+    expect((await ingestVerifiedOffer(db, await seal(offer), now)).status).toBe(400);
+    offer.metadata[0].price = { value: String(price.amount), quote: price.price!.quote };
+    const valid = await seal(offer);
+    expect((await ingestVerifiedOffer(db, valid, now)).status).toBe(202);
+    const result = await mutateVerifiedOffer(db, id, await requestClaim(valid), false, now);
+    expect(result.status, await result.text()).toBe(200);
   } finally { close(); }
 });
