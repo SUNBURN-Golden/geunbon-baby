@@ -2,7 +2,9 @@ import { setTimeout as wait } from 'node:timers/promises';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { PROMOTE_OFFER, offerRegionDigest, offerUrl, type OfferPayload, type VerifiedOffer } from '../../../shared/verified-offer';
-import { digest, identityToken, matchingVariant, supportedMetadataAmount, type OfficialPriceScope } from '../../../shared/deal-price-evidence';
+import { CODEX_MODEL, PRICE_MODELS, digest, identityToken, instant, isOfficialPriceScope, matchingVariant, readProviderReading, supportedMetadataAmount,
+  type OfficialPriceScope } from '../../../shared/deal-price-evidence';
+import { pangpangPost } from '../../lib/external/pangpang';
 import { priceSourceAuthority } from '../deal-prices/runtime';
 import { createPriceVerifier, productText } from '../deal-prices/verify';
 import { scopeSnapshot } from '../deal-prices/source-sync';
@@ -16,17 +18,20 @@ import type { CollectorStore } from '../store';
 import { offerConfig, sourceLimits, type OfferConfig } from './config';
 import { deliverOffer, identityFor, newOffer, offerKeys, publicationClient, siteOrigin, stageOffer, type SiteClient } from './delivery';
 import {
-  catalogMatch, catalogSnapshot, discoveryLinks, evaluateProduct, hash, prepareProductRegions, relevant, type CatalogSnapshot, type ProductRegion,
+  catalogMatch, catalogSnapshot, discoveryLinks, evaluateProduct, hash, offerCampaign, offerClueFailures, prepareProductRegions, relevant,
+  type CatalogSnapshot, type Extraction, type ProductRegion,
 } from './evidence';
-import { activateDeferred, claimSource, enqueuePublicSource, finishSource, nextOfferCycle, offerCycle, publicReader, reserveDetail, retireSocialSources, type FrontierJob } from './frontier';
-import { exportOfferMetrics, offerEvent } from './metrics';
-import { readMetadata, type ProviderClients } from './providers';
+import { activateDeferred, claimSource, enqueuePublicSource, finishSource, offerCycle, publicReader, reserveDetail, retireExcludedSources, type FrontierJob } from './frontier';
+import { exportOfferMetrics, nextOfferCycle, offerEvent } from './metrics';
+import { parseProductReading, productPrompt, type CallScope, type CompletionInput, type ProviderClients } from './providers';
 import { collectorProviders } from './collector-providers';
 import { OfferReport } from './report';
-import { offerTransport, sourceLane, TransportError, type OfferTransport } from './transport';
+import { isOriginFailure, offerTransport, sourceLane, TransportError, type OfferTransport } from './transport';
 
 const REFRESH_MS = 15 * 60_000;
 const RETRY_MS = 60_000;
+const EMPTY_SEARCH_MS = 24 * 60 * 60_000;
+const PRODUCT_CACHE_LIMIT = 256;
 const PRODUCT_BATCH = 1;
 const noSignal = new AbortController().signal;
 export type { ProviderClients } from './providers';
@@ -45,6 +50,7 @@ export class OfferRunner {
   private scopeDue = 0;
   private scopeRevision = '';
   private readyScopes: OfficialPriceScope[] = [];
+  private readonly captureReadings = new Map<string, Awaited<ReturnType<ProviderClients>>>();
   private readonly authority: ReturnType<typeof priceSourceAuthority>;
   private readonly run = randomUUID();
   private cycle: string;
@@ -94,7 +100,7 @@ export class OfferRunner {
       ...(row.source_url ? [{ url: row.source_url, category: row.category }, { url: new URL(row.source_url).origin, category: row.category }] : []),
     ]);
     store.transaction(() => {
-      retireSocialSources(store);
+      retireExcludedSources(store);
       for (const item of [...base, ...search, ...catalog]) {
         enqueuePublicSource(store, config, { destination: item.url, parent: '', relation: 'seed', locator: 'seed', depth: 0,
           source: new URL(item.url).hostname, category: item.category });
@@ -126,30 +132,63 @@ export class OfferRunner {
     const { store, site, origin } = this.deps;
     if (store.now() < this.scopeDue) return;
     this.scopeDue = store.now() + RETRY_MS;
-    const scopes = this.authority.scopes().map(({ scope }) => scope).filter(scope =>
-      !!scope.variant?.site_model_id && Date.parse(scope.expires_at) > store.now());
-    this.readyScopes = this.readyScopes.filter(scope => scopes.some(current => JSON.stringify(current) === JSON.stringify(scope)));
-    if (!scopes.length) return;
-    const snapshot = await scopeSnapshot(scopes, origin, store.now());
-    try {
-      let result = await site('/api/v1/admin/price-sources', 'GET', undefined, signal);
-      let receipt = result.data as Partial<typeof snapshot.receipt> | null;
-      if (result.status === 200 && receipt?.scopes === 0) { this.readyScopes = []; return; }
-      if (result.status !== 200 || receipt?.digest !== snapshot.receipt.digest) {
-        result = await site('/api/v1/admin/price-sources', 'POST', snapshot.body, signal);
-        receipt = result.data as Partial<typeof snapshot.receipt> | null;
-        if (receipt?.revision !== snapshot.receipt.revision) return;
-      }
-      if (result.status !== 200 || receipt?.site !== origin || receipt.digest !== snapshot.receipt.digest ||
-        receipt.scopes !== scopes.length || typeof receipt.revision !== 'string' || !Number.isFinite(Date.parse(receipt.revision))) return;
-      this.readyScopes = scopes;
-      if (this.scopeRevision !== receipt.digest) {
-        this.scopeRevision = receipt.digest;
-        store.db.prepare(`UPDATE offer_frontier SET due_at=?,cursor=0 WHERE gone=0 AND url IN (
+    const path = '/api/v1/admin/price-sources';
+    const now = new Date(store.now()).toISOString();
+    const valid = (scope: OfficialPriceScope) => scope.approved_at <= now && now < scope.expires_at;
+    const accept = (scopes: OfficialPriceScope[], revision: string) => {
+      this.readyScopes = scopes.filter(scope => valid(scope) && !!scope.variant?.site_model_id);
+      if (this.scopeRevision !== revision) {
+        this.scopeRevision = revision;
+        if (this.readyScopes.length) store.db.prepare(`UPDATE offer_frontier SET due_at=?,cursor=0 WHERE gone=0 AND url IN (
           SELECT url FROM offer_product_revisions WHERE failures LIKE '%missing_official_coverage%')`).run(store.now());
       }
+    };
+    try {
+      const result = await site(path, 'GET', undefined, signal);
+      let revision: string | null = null;
+      let approved: OfficialPriceScope[] = [];
+      if (result.status === 200) {
+        const receipt = result.data as { site?: unknown; digest?: unknown; revision?: unknown; scopes?: unknown; approved_scopes?: unknown } | null;
+        if (!receipt || receipt.site !== origin || !instant(receipt.revision) || !Array.isArray(receipt.approved_scopes) ||
+          receipt.scopes !== receipt.approved_scopes.length || !receipt.approved_scopes.every(isOfficialPriceScope) ||
+          receipt.digest !== await digest(JSON.stringify(receipt.approved_scopes))) return;
+        revision = receipt.revision;
+        approved = receipt.approved_scopes;
+        accept(approved, receipt.digest as string);
+        // An explicit empty snapshot records a site-side revocation.
+        if (!approved.length) { this.scopeDue = store.now() + REFRESH_MS; return; }
+      } else if (result.status === 404) {
+        accept([], '');
+      } else return;
+      const local = this.authority.scopes().map(({ scope }) => scope).filter(scope =>
+        valid(scope) && !!scope.variant?.site_model_id && !approved.some(old => old.url === scope.url && old.variant?.id === scope.variant?.id));
+      if (!local.length || revision && revision >= now) {
+        this.scopeDue = store.now() + REFRESH_MS;
+        return;
+      }
+      const scopes = [...approved.filter(valid), ...local];
+      const snapshot = await scopeSnapshot(scopes, origin, Date.parse(now));
+      const synced = await site(path, 'POST', { ...snapshot.body, expected_revision: revision }, signal);
+      const receipt = synced.data as Partial<typeof snapshot.receipt> | null;
+      if (synced.status !== 200 || receipt?.site !== origin || receipt.digest !== snapshot.receipt.digest ||
+        receipt.scopes !== scopes.length || receipt.revision !== snapshot.receipt.revision) return;
+      accept(scopes, receipt.digest);
       this.scopeDue = store.now() + REFRESH_MS;
     } catch { /* Retry authority synchronization without blocking discovery. */ }
+  }
+
+  private async readCapture(index: 0 | 1, input: CompletionInput, scope: CallScope, regionDigest?: string) {
+    const role = index === 0 ? 'extraction' : 'verification';
+    const key = hash([role, regionDigest, input.system, input.user]);
+    const cached = this.captureReadings.get(key);
+    if (cached) return cached;
+    const response = await this.complete(role, input, { ...scope, evidence: regionDigest ? 'offer' : 'official' });
+    const reading = regionDigest ? parseProductReading(response.content) : readProviderReading(JSON.parse(response.content));
+    if (!reading || response.model !== PRICE_MODELS[index] && response.model !== CODEX_MODEL ||
+        response.finish_reason && response.finish_reason !== 'stop') throw new Error('offer_capture_reading_invalid');
+    if (this.captureReadings.size >= PRODUCT_CACHE_LIMIT) this.captureReadings.delete(this.captureReadings.keys().next().value!);
+    this.captureReadings.set(key, response);
+    return response;
   }
 
   private async product(region: ProductRegion, observedAt: string,
@@ -167,13 +206,15 @@ export class OfferRunner {
     const prior = previous?.body ? JSON.parse(previous.body) as OfferPayload : null;
     const old = prior && 'facts' in prior ? prior : null;
     const productId = hash([region.source, region.locator]);
+    const campaign = offerCampaign(region);
+    if (!campaign && (!old || old.closure || region.badge?.value !== 'closed')) return;
     this.report?.count('candidates');
     const scope = { run: this.run, cycle: this.cycle, product: productId };
     const checkedAt = () => new Date(store.now()).toISOString();
     let intent: Awaited<ReturnType<typeof newOffer>> = null;
     let gates: string[] = [];
     let priceEvidence = null;
-    let extraction = null, verification = null;
+    const metadata: [Extraction | null, Extraction | null] = [null, null];
     const identity = { locator: region.locator, catalog_revision: catalogRevision, content_digest: region.digest };
     const liveness = async (facts: VerifiedOffer['facts'], at: string) => {
       const observed = { url: facts.source_url, seller_url: facts.seller_url, locator: region.locator, availability_badge: region.badge };
@@ -191,15 +232,24 @@ export class OfferRunner {
         }, old.offer_id);
       } else gates.push('source_unavailable');
     } else if (old?.closure && previous?.content_digest === region.digest) return;
-    else {
-      extraction = await readMetadata(this.complete, 'extraction', region, catalog, scope, signal);
-      if (extraction) verification = await readMetadata(this.complete, 'verification', region, catalog, scope, signal);
-      const matched = extraction && catalogMatch(extraction, region, catalog, this.discovery).model;
+    else if (offerClueFailures(region.text).length === 2) {
+      gates = ['missing_offer_price', 'missing_deadline'];
+      if (region.badge?.value === 'closed') gates.push('ended');
+      if (region.truncated) gates.push('capture_truncated');
+    } else {
+      const input = productPrompt(region, catalog, signal);
       const verifier = createPriceVerifier({
         offerUrls: true,
         collectorReaders: true,
-        complete: (i, input) => this.complete(i === 0 ? 'extraction' : 'verification', { ...input, signal }, scope),
+        complete: (i, input) => this.readCapture(i, { ...input, signal }, scope),
+        offerComplete: async i => {
+          const response = await this.readCapture(i, input, scope, region.digest);
+          const reading = parseProductReading(response.content)!;
+          metadata[i] = reading.metadata;
+          return { ...response, content: JSON.stringify(reading.price) };
+        },
         official: async offer => {
+          const matched = metadata[0] && catalogMatch(metadata[0], region, catalog, this.discovery).model;
           const compatible = this.readyScopes.filter(item => item.variant?.site_model_id === matched?.id &&
             item.variant && Date.parse(item.expires_at) > store.now() && matchingVariant(offer, item.variant));
           if (compatible.length !== 1) return compatible.length ? 'configuration_mismatch' : null;
@@ -211,7 +261,8 @@ export class OfferRunner {
             approval: { id: approval.id, revision: approval.revision, variant: approval.variant }, approvedAt: approval.approved_at };
         },
       });
-      if (extraction) priceEvidence = await verifier(region.source, region.text, observedAt);
+      priceEvidence = await verifier(region.source, region.text, observedAt);
+      const [extraction, verification] = metadata;
       // These metadata fields are optional. The independently checked price
       // readings are the sole source of the public amounts.
       if (priceEvidence?.offer) for (const metadata of [extraction, verification]) {
@@ -251,6 +302,7 @@ export class OfferRunner {
       }
     }
     if (signal.aborted) return;
+    const [extraction, verification] = metadata;
     this.report?.product(productId, !!extraction, gates);
     const previousGates = previous ? JSON.parse(previous.failures) as string[] : [];
     if (gates.length && (old || !prior || region.digest !== previous?.content_digest || JSON.stringify(gates) !== JSON.stringify(previousGates))) {
@@ -320,20 +372,35 @@ export class OfferRunner {
       this.report?.count('sources_scanned');
       if (response.status !== 200) this.report?.fetchError('http_' + response.status);
       if ([404, 410].includes(response.status)) { await this.failedFetch(job.url, signal); finishSource(store, job, { delay: 0, gone: true }); return; }
-      if (response.status !== 200 || signal.aborted) { finishSource(store, job, { delay: signal.aborted ? 0 : RETRY_MS, cursor: job.cursor }); return; }
+      if (response.status !== 200 || signal.aborted) {
+        const delay = [401, 403, 429].includes(response.status) || response.status >= 500 ?
+          nextOfferCycle(store.now()) - store.now() : RETRY_MS;
+        finishSource(store, job, { delay: signal.aborted ? 0 : delay, cursor: job.cursor });
+        return;
+      }
       const source = response.finalUrl;
       const observedAt = new Date(store.now()).toISOString();
       const links = discoveryLinks(response.body, fetched.pageUrl);
+      const target = new URL(source);
+      const pangpangSearch = target.origin === 'https://09pangpang.com' && /^\/search(?:\/|$)/.test(target.pathname);
+      const pangpangListing = target.origin === 'https://09pangpang.com' && (pangpangSearch || target.pathname === '/');
+      const candidates = pangpangListing ? links.filter(link => pangpangPost(link.destination)) : links;
       store.transaction(() => {
-        for (const link of links) {
+        for (const link of candidates) {
           if (sourceLane(link.destination) !== 'public') continue;
-          if (!/\/(?:notice|deals?|products?|offer|shop)(?:[/?]|$)/i.test(link.destination) && !relevant(`${link.label} ${link.destination}`, this.catalog, this.discovery)
+          if (!pangpangListing && !/\/(?:notice|deals?|products?|offer|shop)(?:[/?]|$)/i.test(link.destination) && !relevant(`${link.label} ${link.destination}`, this.catalog, this.discovery)
             && !/(?:^|\.)(?:linktr\.ee|linktree\.com|kakao\.com|smartstore\.naver\.com|naver\.me)$/.test(new URL(link.destination).hostname)
             && !/linktr\.ee|linktree\.com/.test(new URL(source).hostname) && link.relation === 'link') continue;
           enqueuePublicSource(store, config, { ...link, parent: source, source: job.source, depth: job.depth + 1, category: job.category });
         }
       });
-      const regions = prepareProductRegions(response.body, source, fetched.pageUrl);
+      if (pangpangListing) {
+        await this.failedFetch(source, signal);
+        finishSource(store, job, { delay: pangpangSearch && !candidates.length ? EMPTY_SEARCH_MS : REFRESH_MS });
+        return;
+      }
+      const regions = prepareProductRegions(response.body, source, fetched.pageUrl)
+        .filter(region => region.badge?.value === 'closed' || offerCampaign(region));
       this.report?.count('regions_seen', regions.length);
       const locators = new Set(regions.map(region => region.locator));
       await this.failedFetch(source, signal, locators);
@@ -367,7 +434,11 @@ export class OfferRunner {
       if (!signal.aborted && error instanceof TransportError && ['access_restricted','login_required'].includes(error.code)) {
         await this.failedFetch(job.url, signal);
       }
-      const delay = error instanceof TransportError && error.retryAt ? Math.max(1000, error.retryAt - store.now()) : RETRY_MS;
+      const held = error instanceof TransportError &&
+        (['source_blocked', 'source_backoff', 'access_restricted', 'login_required'].includes(error.code) || isOriginFailure(error.code));
+      const now = store.now();
+      const retry = error instanceof TransportError ? error.retryAt ?? 0 : 0;
+      const delay = Math.max(held ? nextOfferCycle(now) - now : RETRY_MS, retry - now);
       finishSource(store, job, { delay: signal.aborted ? 0 : delay, cursor: job.cursor });
     }
   }

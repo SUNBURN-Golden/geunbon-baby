@@ -9,6 +9,7 @@ import { decodeEntities, parseHtml, selectAll, type El } from '../../lib/externa
 import { ParseBudget } from '../../lib/external/parse-budget';
 import { BUNDLE_HINT } from '../deepseek-web/page-content';
 import type { GeunbonCatalog } from '../deepseek-web/catalog';
+import { loadRegistrySeed } from '../source-registry/seed';
 
 export const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 export type CatalogRow = { id: string; brand: string; name: string; category: OfferCategory; source_url?: string };
@@ -179,6 +180,29 @@ export function relevant(text: string, catalog: CatalogSnapshot | null, discover
   return /공구|공동\s*구매|group\s*buy|모음전/.test(text)
     || (catalog?.models ?? []).some(row => matching(text, [row.name, row.brand, ...(brandNames[norm(row.brand)] ?? [])]))
     || discovery.products.some(row => matching(text, [...row.brand_aliases, ...row.search_terms, row.product_line]));
+}
+
+const officialHosts = new Set([
+  ...loadRegistrySeed().filter(entry => entry.kind === 'manufacturer_importer').flatMap(entry => entry.scope_hosts),
+  'babyseatmall.net', 'doona.com', 'whittlestore.com', 'lovevery.com', 'ergobaby.com', 'silvercrossbaby.com',
+].map(host => host.replace(/^www\./, '')));
+const campaignSignal = /공구|공동\s*구매|기획전|모음전|(?:행사|이벤트|프로모션|할인|특가)\s*기간|기간\s*(?:한정|할인)|한정\s*특가|\bgroup[\s-]*buy|\blimited[\s-]+time\b|\b(?:promotion|sale|event)\s+(?:period|ends)\b/i;
+export function offerCampaign(region: ProductRegion) {
+  const { hostname, pathname } = new URL(region.source);
+  if (hostname === 'brand.naver.com' || hostname.split('.').some((_, i, parts) => officialHosts.has(parts.slice(i).join('.')))) {
+    return campaignSignal.test(region.text) ||
+      /\/(?:promotions?|events?|기획전)(?:\/|$)/i.test(pathname) && offerClueFailures(region.text).length === 0;
+  }
+  return true;
+}
+
+// Admission hints only. The price verifier still requires exact labeled spans
+// and identical readings before they can contribute any public facts.
+export function offerClueFailures(text: string) {
+  const normalized = text.normalize('NFKC');
+  const price = /(?:₩|KRW)\s*\d|\d\s*(?:원|[억만천](?=\s*(?:\d|원|$))|KRW)|(?:공구(?:가|\s*가격)|공동\s*구매\s*가(?:격)?|판매\s*가(?:격)?|정가|정상가(?:격)?|소비자가|공식가|group.buy price|regular price|msrp)\s*[:：]?\s*\d/im;
+  const deadline = /\d{1,4}\s*[-./월년]\s*\d{1,2}|(?:마감|종료)(?:일시?|\s*(?:[:：]|까지))|\b(?:deadline|ends at|offer period)\b|(?:공구|공동\s*구매|판매)\s*기간/i;
+  return [...(price.test(normalized) ? [] : ['missing_offer_price']), ...(deadline.test(normalized) ? [] : ['missing_deadline'])];
 }
 
 export type Assertion = { value: string; quote: string };

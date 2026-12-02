@@ -4,7 +4,7 @@ import { isGlobalEmergencyStop } from '../deepseek-web/domain-policy';
 import { codexClient, CODEX_TIMEOUT_MS } from './codex';
 import type { OfferConfig, ProviderName } from './config';
 import { METADATA_OUTPUT_SCHEMA, parseExtraction } from './evidence';
-import { accountCodex, ProviderFailure, providerClient, type CallScope, type CompletionInput, type ProviderClients } from './providers';
+import { accountCodex, parseProductReading, PRODUCT_OUTPUT_SCHEMA, ProviderFailure, providerClient, type CallScope, type CompletionInput, type ProviderClients } from './providers';
 import type { OfferTransport } from './transport';
 
 export type ModelOutcome = CallScope & {
@@ -45,7 +45,9 @@ export function collectorProviders(store: CollectorStore, config: OfferConfig, t
         result = await task;
       } else result = await http(name, input, scope);
       const content = result.content;
-      if (input.schema === METADATA_OUTPUT_SCHEMA ? !parseExtraction(content) : !readProviderReading(JSON.parse(content))) {
+      const reading = input.schema === PRODUCT_OUTPUT_SCHEMA ? parseProductReading(content) :
+        input.schema === METADATA_OUTPUT_SCHEMA ? parseExtraction(content) : readProviderReading(JSON.parse(content));
+      if (!reading) {
         throw new ProviderFailure('offer_provider_output', true);
       }
     } catch (error) {

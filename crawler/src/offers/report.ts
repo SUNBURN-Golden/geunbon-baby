@@ -63,7 +63,7 @@ export class OfferReport {
   }
 
   model(outcome: ModelOutcome) {
-    const { role, provider, fallback_reason, attempted, error, tokens, product } = outcome;
+    const { role, provider, fallback_reason, attempted, error, tokens, product, evidence } = outcome;
     this.work = true;
     const stats = this.models[provider] ??= { attempted: 0, succeeded: 0, tokens: 0, unknown_tokens: 0 };
     if (attempted) {
@@ -80,7 +80,7 @@ export class OfferReport {
       if (attempted) this.verification = provider;
       this.verificationReason = fallback_reason ?? this.verificationReason;
     }
-    this.append('outcomes.jsonl', { type: 'model_call', role, provider, fallback_reason, attempted, error, tokens, product,
+    this.append('outcomes.jsonl', { type: 'model_call', role, provider, fallback_reason, attempted, error, tokens, product, evidence,
       ...(role === 'verification' ? { verification_provider: provider === CODEX_MODEL ? 'codex' : provider, verification_reason: fallback_reason } : {}) });
   }
 

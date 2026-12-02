@@ -13,7 +13,7 @@ import { CollectorError, type CollectorStore } from '../store';
 import { detectExplicit } from '../../engine/restricted';
 import { USER_AGENT } from '../../lib/external/robots';
 import { isGlobalEmergencyStop, isHostDomainStopped } from '../deepseek-web/domain-policy';
-import { offerEvent, kstMidnight, exportOfferMetrics, recordOfferFetchFailure } from './metrics';
+import { offerEvent, kstMidnight, nextOfferCycle, exportOfferMetrics, recordOfferFetchFailure } from './metrics';
 
 export type Lane = 'public' | 'threads' | 'instagram' | 'service';
 export type TransportResponse = { status: number; headers: Record<string, string>; cookies: string[]; bytes: Buffer; body: string; finalUrl: string };
@@ -33,6 +33,8 @@ export function sourceLane(raw: string): Exclude<Lane, 'service'> {
   return laneForHost(new URL(raw).hostname);
 }
 const normalizedHostname = (url: URL) => url.hostname.toLowerCase().replace(/\.$/, '');
+export const isMomcalendarHost = (host: string) => /(?:^|\.)momcalendar\.com\.?$/.test(host);
+export const isOriginFailure = (code: string) => /^origin_(?:failed|(?:connection|request|response)_failed|peer_mismatch)$/.test(code);
 
 export async function lockHost(dir: string, host: string, signal: AbortSignal) {
   mkdirSync(dir, { mode: 0o700, recursive: true });
@@ -178,7 +180,7 @@ function instagramChallenge(result: TransportResponse): 'checkpoint' | 'identity
 const transportFailureCodes = new Set([
   'unsafe_url', 'wrong_reader', 'request_cancelled', 'host_lock_unavailable', 'emergency_stop',
   'instagram_stopped', 'source_blocked', 'source_backoff', 'access_restricted', 'login_required',
-  'proxy_setup_failed', 'proxy_connection_ambiguous', 'proxy_tunnel_denied', 'origin_connection_failed',
+  'proxy_setup_failed', 'proxy_connection_ambiguous', 'proxy_tunnel_denied', 'origin_failed', 'origin_connection_failed',
   'origin_peer_mismatch', 'origin_response_failed', 'origin_request_failed', 'response_size',
 ]);
 const dnsFailureCodes = new Set(['ENOTFOUND', 'EAI_AGAIN', 'EAI_FAIL', 'EAI_NODATA', 'EAI_NONAME']);
@@ -208,7 +210,7 @@ export function offerTransport(store: CollectorStore, dir: string, proxyOverride
       if (signal.aborted) throw new TransportError('request_cancelled');
       if (isGlobalEmergencyStop(store)) throw new TransportError('emergency_stop');
       if (lane === 'instagram' && instagramStopped(store)) throw new TransportError('instagram_stopped');
-      if (isHostDomainStopped(store, host)) throw new TransportError('source_blocked');
+      if (isMomcalendarHost(host) || isHostDomainStopped(store, host)) throw new TransportError('source_blocked');
       const stop = store.db.prepare('SELECT reason,until FROM offer_network_stops WHERE host=?').get(host) as { reason: string; until: number | null } | undefined;
       if (stop && (stop.until === null || stop.until > store.now())) throw new TransportError(stop.reason, stop.until ?? undefined);
       const trustedForHost = laneForHost(host) === 'public' ? trustedEgress : [];
@@ -226,12 +228,15 @@ export function offerTransport(store: CollectorStore, dir: string, proxyOverride
       if (lane === 'instagram' && result.status === 429) stopInstagram(store, dir, 'rate_limited');
       else if (challenge) stopInstagram(store, dir, challenge);
       else if (options.lane === 'service' ? [401, 402, 403, 429].includes(result.status) || result.status >= 500 :
-        result.status === 403 || result.status === 429) {
+        [401, 403, 429].includes(result.status) || result.status >= 500) {
         const raw = result.headers['retry-after'] ?? '';
         const retry = /^\d{1,9}$/.test(raw) ? now + Number(raw) * 1000 : Date.parse(raw);
-        if (retry > now || options.lane !== 'service') {
+        // Service/provider deadlines come only from Retry-After. For public
+        // sources, the work scheduler also defers the host to the next cycle.
+        const due = Math.max(Number.isFinite(retry) ? retry : 0, options.lane === 'public' ? nextOfferCycle(now) : 0);
+        if (due > now) {
           store.db.prepare('INSERT INTO offer_network_stops(host,reason,until) VALUES (?,?,?) ON CONFLICT(host) DO UPDATE SET reason=excluded.reason,until=excluded.until')
-            .run(host, 'source_backoff', retry > now ? retry : now + 60_000);
+            .run(host, 'source_backoff', due);
         }
       } else if (options.lane !== 'service' && lane !== 'instagram' && /html/i.test(result.headers['content-type'] ?? '')) {
         const body = result.body.replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, '');
@@ -243,6 +248,12 @@ export function offerTransport(store: CollectorStore, dir: string, proxyOverride
         if (restricted) throw new TransportError(restricted);
       }
       return result;
+    } catch (error) {
+      if (options.lane === 'public' && !signal.aborted && isOriginFailure(fetchFailureCode(error))) {
+        store.db.prepare('INSERT INTO offer_network_stops(host,reason,until) VALUES (?,?,?) ON CONFLICT(host) DO UPDATE SET reason=excluded.reason,until=excluded.until')
+          .run(host, 'source_backoff', nextOfferCycle(store.now()));
+      }
+      throw error;
     } finally { await release(); }
   };
   return async (raw: string, options: RequestOptions): Promise<TransportResponse> => {

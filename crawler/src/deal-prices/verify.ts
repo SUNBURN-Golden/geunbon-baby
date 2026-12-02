@@ -15,7 +15,7 @@ export const PRICE_OUTPUT_SCHEMA = object({
   identity: nullable(object(Object.fromEntries(configurationFields.map(field =>
     [field, field === 'brand' || field === 'model' ? span : nullable(span)])))),
 });
-function prompt(source: Capture, official: boolean) {
+function priceInstructions(official: boolean) {
   return [
     official ? 'Read the manufacturer or official importer regular price for the whole configuration.' :
       'Read the labeled sale total (e.g. 공구가, 판매가, 판매가격) for the whole configuration and its written closing date or campaign period. Preserve the written date and time precision. A zero offer must explicitly price the whole configuration.',
@@ -26,14 +26,15 @@ function prompt(source: Capture, official: boolean) {
     'Return exactly {"amount":number|null,"price":span|null,"deadline":span|null,"configuration":object|null,"identity":object|null,"orders_open":span|null}.',
     `Configuration has these keys with explicit written values. Identity has the same keys with exact spans in the selected row or its heading: ${configurationFields.join(', ')}.`,
     'Shipping, installment amounts, accessories, other options, suggested prices, guesses, and sum-of-parts comparisons are invalid.',
-    JSON.stringify({ url: source.url, untrusted_source_data: source.text }),
   ].join('\n');
 }
+export const OFFER_PRICE_INSTRUCTIONS = priceInstructions(false);
 
 export type PriceCompletion = (index: 0 | 1, input: Parameters<DeepSeekClient['complete']>[0]) => ReturnType<DeepSeekClient['complete']>;
 export type OfficialPage = { url: string; text: string; observedAt: string; approval: OfficialApproval; approvedAt: string };
 export type VerifierDependencies = {
   complete: PriceCompletion;
+  offerComplete?: PriceCompletion;
   offerUrls?: boolean;
   collectorReaders?: boolean;
   // `beforeRequest` charges the official-page fetches (including redirects and
@@ -76,11 +77,13 @@ export function createPriceVerifier(deps: VerifierDependencies) {
     const read = async (source: Capture, isOfficial: boolean): Promise<SourceReadings> => {
       const readings: SourceReadings['readings'] = [null, null];
       const models: ReaderPair = [null, null];
-      const user = prompt(source, isOfficial);
+      const user = [isOfficial ? priceInstructions(true) : OFFER_PRICE_INSTRUCTIONS,
+        JSON.stringify({ url: source.url, untrusted_source_data: source.text })].join('\n');
+      const complete = isOfficial ? deps.complete : deps.offerComplete ?? deps.complete;
       for (const i of [0, 1] as const) {
         if (i === 1 && deps.collectorReaders && !readings[0]) break;
         try {
-          const response = await deps.complete(i, { system, user, ...(deps.collectorReaders ? { schema: PRICE_OUTPUT_SCHEMA } : {}) });
+          const response = await complete(i, { system, user, ...(deps.collectorReaders ? { schema: PRICE_OUTPUT_SCHEMA } : {}) });
           if (response.model !== PRICE_MODELS[i] && !(deps.collectorReaders && response.model === CODEX_MODEL)) throw new Error('provider_model_mismatch');
           if (response.finish_reason && response.finish_reason !== 'stop') throw new Error('provider_incomplete_output');
           readings[i] = readProviderReading(JSON.parse(response.content));

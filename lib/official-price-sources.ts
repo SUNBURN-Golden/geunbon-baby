@@ -27,8 +27,10 @@ export async function officialPriceAllowed(db: D1Database, evidence: PriceEviden
 
 export async function syncOfficialPriceScopes(db: D1Database, input: unknown) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) return 'invalid_source_approvals';
-  const { observed_at, scopes, revoke_at_revision } = input as Record<string, unknown>;
+  const { observed_at, scopes, revoke_at_revision, expected_revision } = input as Record<string, unknown>;
   if (!instant(observed_at) || Date.parse(observed_at) > Date.now() + 60_000 || !Array.isArray(scopes) || scopes.length > 100 ||
+      (expected_revision !== undefined && (revoke_at_revision !== undefined ||
+        expected_revision !== null && (!instant(expected_revision) || expected_revision >= observed_at))) ||
       (revoke_at_revision === undefined ? !scopes.length : !instant(revoke_at_revision) || revoke_at_revision >= observed_at) ||
       !scopes.every(scope => isOfficialPriceScope(scope) && scope.approved_at <= observed_at && scope.expires_at > observed_at &&
         scope.brand === identityToken(scope.brand) && scope.model === identityToken(scope.model)) ||
@@ -45,7 +47,11 @@ export async function syncOfficialPriceScopes(db: D1Database, input: unknown) {
       .bind(observed_at,body,revoke_at_revision).run();
     return changed.meta.changes ? null : 'stale_source_approvals';
   }
-  const result = await db.prepare(`INSERT INTO official_price_approvals (id,observed_at,scopes) VALUES (1,?,?)
+  const result = expected_revision === null ? await db.prepare(
+    'INSERT INTO official_price_approvals (id,observed_at,scopes) VALUES (1,?,?) ON CONFLICT(id) DO NOTHING').bind(observed_at, body).run()
+    : expected_revision !== undefined ? await db.prepare(
+      'UPDATE official_price_approvals SET observed_at=?,scopes=? WHERE id=1 AND observed_at=?').bind(observed_at, body, expected_revision).run()
+    : await db.prepare(`INSERT INTO official_price_approvals (id,observed_at,scopes) VALUES (1,?,?)
     ON CONFLICT(id) DO UPDATE SET observed_at=excluded.observed_at, scopes=excluded.scopes
     WHERE excluded.observed_at > official_price_approvals.observed_at`).bind(observed_at, body).run();
   if (result.meta.changes) return null;
