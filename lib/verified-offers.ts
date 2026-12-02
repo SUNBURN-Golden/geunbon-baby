@@ -65,7 +65,7 @@ export async function verifyBody(value: Record<string, unknown>, now: number) {
     || variant.site_model_id !== f.model_id
     || evidence.offer.source.observed_at > value.checked_at || evidence.official.source.observed_at > value.checked_at
     || f.source_url !== evidence.offer_url) return null;
-  const result = assessPriceEvidence(evidence);
+  const result = assessPriceEvidence(evidence, { brand: f.brand as string, model: f.model as string });
   if (!result.facts || displayExclusion(result.facts.deal_price_krw, result.facts.list_price_krw)
     || f.deadline_precision !== offerDeadlinePrecision(evidence.offer.readings[0], evidence.offer.source.observed_at)
     || Object.entries(result.facts).some(([key, val]) => JSON.stringify(f[key]) !== JSON.stringify(val) &&

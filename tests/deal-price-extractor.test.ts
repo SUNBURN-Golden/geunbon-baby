@@ -5,7 +5,8 @@ import { expect, test, vi } from 'vitest';
 import { createPriceVerifier, productText, type PriceCompletion } from '../crawler/src/deal-prices/verify';
 import { backfillApi, runPriceBackfill, type BackfillApi } from '../crawler/src/deal-prices/backfill';
 import { collectThreadsPost, fetchThreadsPost } from '../crawler/src/deal-prices/threads';
-import { assessPriceEvidence, digest, offerDeadlinePrecision, parsePriceEvidence, PRICE_MODELS, type Reading } from '../shared/deal-price-evidence';
+import { assessPriceEvidence, digest, offerDeadlinePrecision, parsePriceEvidence, PRICE_MODELS, PRICE_VERIFIER,
+  readRetailConfiguration, type Configuration, type PriceEvidence, type Reading } from '../shared/deal-price-evidence';
 import { checkedAt, endsAt, exampleEvidence, mockReading, offerHtml, officialHtml, officialUrl, officialScope } from './helpers/verified-deal-prices';
 import { preparePage } from '../crawler/src/deepseek-web/page-content';
 import { checkExtraction, validateExtraction } from '../crawler/src/deepseek-web/extract';
@@ -191,6 +192,105 @@ test('the retail labels still require exact, unambiguous product prices and date
   expect(assessPriceEvidence(await campaignEvidence({
     period: `${campaignTitle}\n판매 기간: 11/27~12/07`, periodQuote: '[11/27~12/06]',
   })).outcome).toBe('unsupported_deadline');
+});
+
+const retailCatalog = { brand: '다이치', model: '원픽스 360 플러스' };
+const ssgProduct = '원픽스 360 플러스 아이사이즈 회전형 신생아 카시트 ISOFIX / 사은품';
+const officialProduct = '원픽스 360 플러스 아이사이즈 인디고 블랙+선바이저';
+const unspecified: Configuration = { ...retailCatalog, generation: '', option: '', quantity: '', bundle: '' };
+
+async function retailEvidence(offerLabels = '', officialLabels = offerLabels, {
+  catalog = retailCatalog, offerTitle = ssgProduct, officialTitle = officialProduct, officialBrand = retailCatalog.brand,
+} = {}) {
+  const source = async (official: boolean): Promise<NonNullable<PriceEvidence['offer']>> => {
+    const priceQuote = official ? '소비자가 990,000원' : '판매가격 698,000원';
+    const labels = official ? officialLabels : offerLabels;
+    const priceLine = labels.startsWith('[옵션 행] ') ? labels + ' | ' + priceQuote : [labels, priceQuote].filter(Boolean).join('\n');
+    const text = [
+      '[상품] ' + (official ? officialBrand + ' ' + officialTitle : retailCatalog.brand + ' ' + offerTitle),
+      priceLine,
+      ...(official ? [] : [campaignTitle]),
+    ].join('\n');
+    const span = (quote: string) => ({ start: text.indexOf(quote), quote });
+    const price = span(priceQuote);
+    const config = readRetailConfiguration(text, price, catalog);
+    const reading: Reading = {
+      amount: official ? 990000 : 698000, price, deadline: official ? null : span(campaignTitle),
+      configuration: config?.configuration ?? null, identity: config?.identity ?? null,
+    };
+    return { source: { url: official ? daiichiUrl : campaignUrl, text, hash: await digest(text), observed_at: campaignAt },
+      readings: [reading, structuredClone(reading)] };
+  };
+  const offer = await source(false);
+  return {
+    verifier: PRICE_VERIFIER, models: PRICE_MODELS, offer_url: campaignUrl, offer, official: await source(true), failed: null,
+    official_approval: { id: 'a'.repeat(64), revision: 2, variant: {
+      id: 'onefix', catalog_id: 'model-44', site_model_id: 'model-44', model_aliases: [], brand_aliases: [], skus: [],
+      configuration: offer.readings[0]?.configuration ?? { ...unspecified, ...catalog },
+    } },
+  } satisfies PriceEvidence;
+}
+
+test('verifies the Daiichi Onefix card and official heading with unspecified configuration fields', async () => {
+  const evidence = await retailEvidence();
+  expect(await parsePriceEvidence(evidence, true)).toEqual(evidence);
+  const reading = evidence.offer.readings[0]!;
+  expect(reading.identity).toEqual({
+    brand: { start: '[상품] '.length, quote: '다이치' },
+    model: { start: '[상품] 다이치 '.length, quote: '원픽스 360 플러스' },
+    generation: null, option: null, quantity: null, bundle: null,
+  });
+  expect(assessPriceEvidence(evidence, retailCatalog)).toMatchObject({ outcome: 'verified', facts: {
+    configuration: unspecified, deal_price_krw: 698000, list_price_krw: 990000, ends_at: campaignEnd,
+  } });
+  expect(assessPriceEvidence(evidence, { ...retailCatalog, model: '원픽스360 플러스' })).toEqual({ outcome: 'configuration_mismatch' });
+  expect(assessPriceEvidence({ ...evidence, official: null, official_approval: null }).outcome).not.toBe('verified');
+  expect(assessPriceEvidence({ ...evidence, official_approval: null }).outcome).not.toBe('verified');
+});
+
+test.each([
+  ['블리바 픽스 에어 i-Size 바구니',
+    '블리바 360 픽스 에어 아이사이즈 신생아 바구니 카시트 / 사은품: 선바이저+보호매트',
+    '블리바 픽스 에어 i-Size 바구니 카시트 에어 베이지 (ISOFIX 베이스 포함)'],
+  ['더 스페이스 휴대용 유모차',
+    '더 스페이스 휴대용 기내반입 컴팩트 유모차 원터치 폴딩 / 사은품: 트래블백+모기장',
+    '더 스페이스 휴대용 유모차 팬텀 블랙+트래블백+모기장'],
+])('does not substitute a similar SSG title for catalog model %s', async (model, offerTitle, officialTitle) => {
+  const evidence = await retailEvidence('', '', { catalog: { ...retailCatalog, model }, offerTitle, officialTitle });
+  expect(evidence.offer.readings[0]?.identity).toBeNull();
+  expect(evidence.official.readings[0]?.identity?.model.quote).toBe(model);
+  expect(assessPriceEvidence(evidence)).toEqual({ outcome: 'configuration_mismatch' });
+});
+
+test('accepts matching labels from lines and the priced option row and rejects missing or conflicting labels', async () => {
+  const offerLabels = '세대: 플러스\n옵션: 아이사이즈\n수량: 1개\n구성: 카시트';
+  const officialLabels = '[옵션 행] 세대: 플러스 | 옵션: 아이사이즈 | 수량: 1개 | 구성: 카시트';
+  const evidence = await retailEvidence(offerLabels, officialLabels);
+  expect(assessPriceEvidence(evidence)).toMatchObject({ outcome: 'verified', facts: { configuration: {
+    ...retailCatalog, generation: '플러스', option: '아이사이즈', quantity: '1개', bundle: '카시트',
+  } } });
+  for (const labels of [
+    '', officialLabels.replace('수량: 1개', '수량: 0개'), officialLabels.replace('수량: 1개', '수량: 2개'),
+    officialLabels.replace('수량: 1개', '수량: 1개 이상'), officialLabels.replace('세대: 플러스', '세대: 기본'),
+    officialLabels.replace('옵션: 아이사이즈', '옵션: 블랙'), officialLabels.replace('구성: 카시트', '구성: 카시트+선바이저'),
+    officialLabels + ' | 옵션: 블랙', officialLabels + ' | 모델: 원픽스 360', officialLabels + ' | 브랜드: 다른 브랜드',
+  ]) {
+    expect(assessPriceEvidence(await retailEvidence(offerLabels, labels))).toEqual({ outcome: 'configuration_mismatch' });
+  }
+});
+
+test('retail identity spans must identify the catalog terms in the selected heading or their matching labels', async () => {
+  const labels = '브랜드: 다이치\n모델: 원픽스 360 플러스';
+  const evidence = await retailEvidence(labels);
+  expect(evidence.offer.readings[0]?.identity?.model.quote).toBe('모델: 원픽스 360 플러스');
+  expect(assessPriceEvidence(evidence).outcome).toBe('verified');
+  expect(assessPriceEvidence(await retailEvidence(labels, labels, { officialBrand: '다른 브랜드' }))).toEqual({ outcome: 'configuration_mismatch' });
+  evidence.offer.readings[1]!.identity!.model = { start: '[상품] 다이치 '.length, quote: '원픽스 360' };
+  expect(assessPriceEvidence(evidence)).toEqual({ outcome: 'configuration_mismatch' });
+  const invented = await retailEvidence();
+  invented.official.readings[0]!.configuration!.quantity = '1개';
+  expect(await parsePriceEvidence(invented, true)).toBeNull();
+  expect(assessPriceEvidence(invented)).toEqual({ outcome: 'configuration_mismatch' });
 });
 
 test('Threads verifies exact author and post ID, rejects login walls, and checks authority before redirects', async () => {

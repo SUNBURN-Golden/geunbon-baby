@@ -6,6 +6,7 @@ export const PRICE_MODELS = ['deepseek-flash', 'qwen4-max-preview'] as const;
 export const OFFICIAL_PRICE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 export const PRICE_TEXT_LIMIT = 3600;
 export const configurationFields = ['brand', 'model', 'generation', 'option', 'quantity', 'bundle'] as const;
+const isCatalogField = (field: typeof configurationFields[number]) => field === 'brand' || field === 'model';
 export function filterOfferCapture(value: string) {
   const text = value.replace(/\r\n?/g, '\n').split('\n')
     .map(line => filterText(line, PRICE_TEXT_LIMIT + 1).replace(/\s+/g, ' ')).filter(Boolean).join('\n');
@@ -13,13 +14,15 @@ export function filterOfferCapture(value: string) {
 }
 export type Configuration = Record<typeof configurationFields[number], string>;
 export type Span = { start: number; quote: string };
+type CatalogIdentity = Pick<Configuration, 'brand' | 'model'>;
+type ConfigurationSpans = Record<keyof Configuration, Span | null> & Record<keyof CatalogIdentity, Span>;
 export type Reading = {
   amount: number | null;
   price: Span | null;
   deadline: Span | null;
   orders_open?: Span | null;
   configuration: Configuration | null;
-  identity: Record<keyof Configuration, Span> | null;
+  identity: ConfigurationSpans | null;
 };
 export type Capture = { url: string; text: string; hash: string; observed_at: string };
 export type SourceReadings = { source: Capture; readings: [Reading | null, Reading | null] };
@@ -92,7 +95,7 @@ export function isPriceVariant(value: unknown): value is PriceVariant {
       !record(value.configuration)) return false;
   const configuration = value.configuration;
   return Object.keys(configuration).length === configurationFields.length &&
-    configurationFields.every(field => clean(configuration[field], 100)) &&
+    configurationFields.every(field => clean(configuration[field], 100) || !isCatalogField(field) && configuration[field] === '') &&
     [value.brand_aliases, value.model_aliases, value.skus].every(list =>
       Array.isArray(list) && list.length <= 25 && list.every(alias => clean(alias, 100)));
 }
@@ -107,7 +110,8 @@ function isReading(value: unknown): value is Reading {
   const config = value.configuration, identity = value.identity;
   return record(config) && record(identity) && Object.keys(config).length === configurationFields.length &&
     Object.keys(identity).length === configurationFields.length &&
-    configurationFields.every(field => clean(config[field], 100) && isSpan(identity[field]));
+    configurationFields.every(field => !isCatalogField(field) && config[field] === '' ? identity[field] === null :
+      clean(config[field], 100) && isSpan(identity[field]));
 }
 export function readProviderReading(value: unknown): Reading | null {
   return isReading(value) ? value : null;
@@ -176,6 +180,7 @@ function won(text: string): number | null {
   return total <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(total) : null;
 }
 const optionRow = '[옵션 행] ';
+const productHeading = '[상품] ';
 const itemBoundary = /^(?:\[상품\]|\[항목\]|\[옵션 행\]) /;
 const accessory = /배송비|할부|추천 상품|거치대|액세서리|악세서리|accessor(?:y|ies)|shipping|installment/i;
 const wholeAmount = /^(전체|총액|세트|묶음|번들)\s*/;
@@ -183,8 +188,8 @@ function lineContext(capture: Capture, span: Span) {
   const before = capture.text.slice(0, span.start).split('\n');
   const line = sourceLine(capture, span);
   const item = [...before.slice(0, -1)].reverse().find(value => itemBoundary.test(value)) ?? '';
-  const heading = line.startsWith('[상품] ') ? line : [...before].reverse().find(value => value.startsWith('[상품] ')) ?? '';
-  return { line, item, heading, structured: capture.text.startsWith('[상품] ') || capture.text.includes('\n[상품] ') };
+  const heading = line.startsWith(productHeading) ? line : [...before].reverse().find(value => value.startsWith(productHeading)) ?? '';
+  return { line, item, heading, structured: capture.text.startsWith(productHeading) || capture.text.includes('\n' + productHeading) };
 }
 function labeledAmount(capture: Capture, reading: Reading, official: boolean) {
   const label = official ? regularLabel : offerLabel;
@@ -307,9 +312,68 @@ const labels: Record<keyof Configuration, RegExp> = {
   generation: /^(?:세대|버전|generation|version)\s*[:：]\s*/i, option: /^(?:옵션|선택|option)\s*[:：]\s*/i,
   quantity: /^(?:수량|quantity)\s*[:：]\s*/i, bundle: /^(?:구성(?:품)?|번들|bundle)\s*[:：]\s*/i,
 };
+export const isConfigurationLabel = (text: string) => configurationFields.some(field => labels[field].test(text.normalize('NFKC').trim()));
 const configurationValue = (value: string) => value.normalize('NFKC').trim().toLowerCase().replace(/\s+/g, ' ');
 const sameConfiguration = (a: Configuration | null, b: Configuration | null) => !!a && !!b &&
   configurationFields.every(field => configurationValue(a[field]) === configurationValue(b[field]));
+const writtenQuantity = /^[1-9][0-9]*\s*(?:개|세트|대|pcs|units|set)?$/i;
+
+function retailConfiguration(text: string, price: Span, catalog: CatalogIdentity, claimed?: ConfigurationSpans) {
+  let start = 0;
+  const lines = text.split('\n').map(quote => {
+    const line = { start, quote };
+    start += quote.length + 1;
+    return line;
+  });
+  const priceIndex = lines.findIndex(line => line.start <= price.start &&
+    price.start + price.quote.length <= line.start + line.quote.length &&
+    line.quote.startsWith(price.quote, price.start - line.start));
+  if (priceIndex < 0) return null;
+  const priceLine = lines[priceIndex];
+  let headingIndex = priceIndex - 1;
+  while (headingIndex >= 0 && !/^(?:\[상품\]|\[항목\]) /.test(lines[headingIndex].quote)) headingIndex--;
+  const heading = lines[headingIndex];
+  if (!heading?.quote.startsWith(productHeading)) return null;
+  const nextItem = lines.findIndex((line, index) => index > priceIndex &&
+    (line.quote.startsWith(productHeading) || line.quote.startsWith('[항목] ')));
+  const cells = lines.slice(headingIndex + 1, nextItem < 0 ? undefined : nextItem).flatMap(line => {
+    if (!line.quote.startsWith(optionRow)) return [line];
+    if (priceLine.quote.startsWith(optionRow) && line !== priceLine) return [];
+    let cellStart = line.start + optionRow.length;
+    return line.quote.slice(optionRow.length).split(' | ').map(quote => {
+      const cell = { start: cellStart, quote };
+      cellStart += quote.length + 3;
+      return cell;
+    });
+  });
+  const configuration = {} as Configuration;
+  const identity = {} as ConfigurationSpans;
+  for (const field of configurationFields) {
+    const label = labels[field];
+    const valueOf = (span: Span) => span.quote.normalize('NFKC').trim().replace(label, '');
+    const matches = cells.filter(cell => label.test(cell.quote.normalize('NFKC').trim()));
+    const value = field === 'brand' || field === 'model' ? catalog[field] : matches.length ? valueOf(matches[0]) : '';
+    if (matches.length && (!clean(value, 100) || matches.some(match =>
+      configurationValue(valueOf(match)) !== configurationValue(value) ||
+      field === 'quantity' && !writtenQuantity.test(match.quote.trim().replace(label, ''))))) return null;
+    if (field === 'brand' || field === 'model') {
+      const index = heading.quote.indexOf(value, productHeading.length);
+      if (!clean(value, 100) || index < 0) return null;
+      matches.push({ start: heading.start + index, quote: value });
+    }
+    const span = claimed ? claimed[field] : matches[0] ?? null;
+    if (span === null ? matches.length !== 0 :
+        !matches.some(match => span?.start === match.start && span.quote === match.quote)) return null;
+    configuration[field] = value;
+    Object.assign(identity, { [field]: span });
+  }
+  return { configuration, identity };
+}
+
+// Empty values and null spans record omitted configuration labels.
+export function readRetailConfiguration(text: string, price: Span, catalog: CatalogIdentity) {
+  return retailConfiguration(text, price, catalog);
+}
 
 function hasTerm(text: string, term: string) {
   const normalize = (value: string) => value.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
@@ -319,7 +383,7 @@ function hasTerm(text: string, term: string) {
 
 function supportedConfiguration(source: Capture, reading: Reading, variant?: PriceVariant): Configuration | null {
   const config = reading.configuration, spans = reading.identity;
-  if (!config || !spans || !reading.price) return null;
+  if (!config || !spans || !reading.price || configurationFields.some(field => !config[field] || !spans[field])) return null;
   const { line, item, heading, structured } = lineContext(source, reading.price);
   if (variant && !configurationFields.every(field => {
     const terms = field === 'brand' ? variant.brand_aliases : field === 'model' ? variant.model_aliases : [];
@@ -329,10 +393,11 @@ function supportedConfiguration(source: Capture, reading: Reading, variant?: Pri
     /^(?:SKU|품번|상품번호)\s*[:：]/i.test(cell) && identityToken(cell.replace(/^[^:：]+[:：]\s*/, '')) === identityToken(value)));
   if (sku) return config;
   for (const field of configurationFields) {
-    const quote = exactSpan(source, spans[field]);
-    if (!quote) return null;
+    const span = spans[field];
+    const quote = exactSpan(source, span);
+    if (!span || !quote) return null;
     if (line.startsWith(optionRow)) {
-      const context = sourceLine(source, spans[field]);
+      const context = sourceLine(source, span);
       if (context !== line && (!['brand', 'model', 'generation'].includes(field) || context !== heading)) return null;
       const cell = quote.replace(labels[field], '');
       const inHeading = context === heading;
@@ -340,18 +405,34 @@ function supportedConfiguration(source: Capture, reading: Reading, variant?: Pri
       if (inHeading ? ![config[field], ...(aliases ?? [])].some(term => hasTerm(cell, term)) :
           identityToken(cell) !== identityToken(config[field])) return null;
     } else {
-      if (structured && item && !item.startsWith('[상품] ')) return null;
+      if (structured && item && !item.startsWith(productHeading)) return null;
       const token = configurationValue(config[field]), label = labels[field];
       if (!token || !label.test(quote) || configurationValue(quote.replace(label, '')) !== token ||
-          sourceLine(source, spans[field]) !== quote ||
+          sourceLine(source, span) !== quote ||
           source.text.normalize('NFKC').split('\n').some(value => label.test(value) && configurationValue(value.replace(label, '')) !== token)) return null;
     }
   }
-  return /^[1-9][0-9]*\s*(?:개|세트|대|pcs|units|set)?$/i.test(config.quantity.trim()) ? config : null;
+  return writtenQuantity.test(config.quantity.trim()) ? config : null;
 }
+
+function supportedRetailConfiguration(source: Capture, reading: Reading, variant?: PriceVariant) {
+  if (!variant?.site_model_id || !reading.price || !reading.identity || !reading.configuration) return null;
+  const catalog = variant.configuration;
+  if (reading.configuration.brand !== catalog.brand || reading.configuration.model !== catalog.model) return null;
+  const proof = retailConfiguration(source.text, reading.price, catalog, reading.identity);
+  return proof && sameConfiguration(proof.configuration, reading.configuration) &&
+    sameConfiguration(proof.configuration, catalog) ? proof.configuration : null;
+}
+
+function agreedConfiguration(source: SourceReadings, variant: PriceVariant | undefined, read = supportedConfiguration) {
+  const [a, b] = source.readings;
+  if (!a || !b) return null;
+  const config = read(source.source, a, variant);
+  return sameConfiguration(config, read(source.source, b, variant)) ? config : null;
+}
+
 export function matchingVariant(offer: SourceReadings, variant: PriceVariant) {
-  const [a, b] = offer.readings;
-  return !!a && !!b && sameConfiguration(supportedConfiguration(offer.source, a, variant), supportedConfiguration(offer.source, b, variant));
+  return !!(agreedConfiguration(offer, variant) ?? agreedConfiguration(offer, variant, supportedRetailConfiguration));
 }
 const openLine = /^(?:현재\s*)?(?:공구|공동\s*구매)\s*(?:주문|구매)\s*가능(?:합니다)?[.!！。]*$/;
 function ordersOpen(source: Capture, a: Reading, b: Reading) {
@@ -364,7 +445,7 @@ function ordersOpen(source: Capture, a: Reading, b: Reading) {
   return !price.line.startsWith(optionRow) && open.line === quote && open.item === price.item;
 }
 
-export function assessPriceEvidence(evidence: PriceEvidence): PriceResult {
+export function assessPriceEvidence(evidence: PriceEvidence, catalog?: CatalogIdentity): PriceResult {
   if (evidence.failed === 'provider_retryable' || !evidence.offer) return { outcome: evidence.failed ?? 'source_inaccessible' };
   const { offer, official } = evidence;
   const [a, b] = offer.readings;
@@ -379,16 +460,21 @@ export function assessPriceEvidence(evidence: PriceEvidence): PriceResult {
   if (!checkedEnd || !supportedDeadline(offer.source, b)) return { outcome: 'unsupported_deadline' };
   if (!official && evidence.failed) return { outcome: evidence.failed };
   const variant = evidence.official_approval?.variant;
-  const config = supportedConfiguration(offer.source, a, variant);
-  if (!config || !sameConfiguration(config, supportedConfiguration(offer.source, b, variant))) return { outcome: 'configuration_mismatch' };
+  const legacy = agreedConfiguration(offer, variant);
+  const retailVariant = !catalog || variant?.configuration.brand === catalog.brand && variant.configuration.model === catalog.model ? variant : undefined;
+  const retail = agreedConfiguration(offer, retailVariant, supportedRetailConfiguration);
+  const config = legacy ?? retail;
+  if (!config) return { outcome: 'configuration_mismatch' };
   if (!official || !evidence.official_approval) return { outcome: evidence.failed ?? 'missing_official_coverage' };
   const [c, d] = official.readings;
   if (!c || !d || c.amount === null || d.amount === null) return { outcome: 'missing_list_price' };
   if (c.amount !== d.amount || c.price?.start !== d.price?.start) return { outcome: 'list_price_disagreement' };
   if (c.amount <= 0 || !labeledAmount(official.source, c, true) || !labeledAmount(official.source, d, true)) return { outcome: 'unsupported_list_price' };
-  const officialConfig = supportedConfiguration(official.source, c, variant);
-  if (!sameConfiguration(officialConfig, supportedConfiguration(official.source, d, variant)) ||
-      !variant && !sameConfiguration(config, officialConfig)) return { outcome: 'configuration_mismatch' };
+  const officialConfig = agreedConfiguration(official, variant);
+  const legacyMatch = legacy && officialConfig && (variant || sameConfiguration(legacy, officialConfig));
+  if (!legacyMatch && !sameConfiguration(retail, agreedConfiguration(official, retailVariant, supportedRetailConfiguration))) {
+    return { outcome: 'configuration_mismatch' };
+  }
   return { outcome: 'verified', facts: {
     deal_price_krw: a.amount, list_price_krw: c.amount, ends_at: checkedEnd.timestamp,
     price_source_url: offer.source.url, list_price_source_url: official.source.url,
