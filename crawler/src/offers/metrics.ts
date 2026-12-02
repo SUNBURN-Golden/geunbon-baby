@@ -5,6 +5,7 @@ import type { CollectorStore } from '../store';
 
 const HOUR = 3_600_000;
 const KST = 9 * HOUR;
+export const nextOfferCycle = (now: number) => (Math.floor(now / HOUR) + 1) * HOUR;
 export const kstMidnight = (time: number) => (Math.floor((time + KST) / (24 * HOUR)) + 1) * 24 * HOUR - KST;
 const kst = (time: number) => new Date(time + KST).toISOString().replace('Z', '+09:00');
 type Event = { id: string; at: number; kind: string; data: string };

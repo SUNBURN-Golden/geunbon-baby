@@ -4,7 +4,7 @@ import type { CollectorStore } from '../store';
 import { parseRobots, robotsAllows } from '../../lib/external/robots';
 import { ParseBudget } from '../../lib/external/parse-budget';
 import { sourceLimits, type OfferConfig } from './config';
-import { sourceLane, isAccessPath, TransportError, type OfferTransport } from './transport';
+import { sourceLane, isAccessPath, isMomcalendarHost, TransportError, type OfferTransport } from './transport';
 
 export type FrontierJob = { url: string; source: string; category: string; lane: 'public' | 'threads' | 'instagram'; depth: number;
   due_at: number; cursor: number; content_digest: string | null; lease: string };
@@ -15,7 +15,7 @@ type SourceInput = {
 
 export function enqueueSource(store: CollectorStore, config: OfferConfig, input: SourceInput, publicOnly = false) {
   const url = offerUrl(input.destination);
-  if (!url || isAccessPath(url)) return;
+  if (!url || isAccessPath(url) || isMomcalendarHost(new URL(url).hostname)) return;
   const lane = sourceLane(url);
   if (publicOnly && lane !== 'public') return;
   const { max_queue_urls, max_depth } = sourceLimits(config, input.source);
@@ -33,13 +33,15 @@ export function enqueuePublicSource(store: CollectorStore, config: OfferConfig, 
   enqueueSource(store, config, input, true);
 }
 
-export function retireSocialSources(store: CollectorStore) {
-  store.db.prepare("UPDATE offer_frontier SET gone=1 WHERE lane IN ('instagram', 'threads') AND gone<>1").run();
+export function retireExcludedSources(store: CollectorStore) {
+  store.db.prepare(`UPDATE offer_frontier SET gone=1,lease=NULL,lease_until=0 WHERE gone<>1 AND
+    (lane IN ('instagram', 'threads') OR url GLOB 'https://momcalendar.com/*' OR url GLOB 'https://*.momcalendar.com/*'
+      OR url GLOB 'https://momcalendar.com./*' OR url GLOB 'https://*.momcalendar.com./*')`).run();
 }
 
 export function enqueueConfigured(store: CollectorStore, config: OfferConfig, configuredSources: string[] = []) {
   store.transaction(() => {
-    retireSocialSources(store);
+    retireExcludedSources(store);
     for (const destination of [...config.seed_urls, ...configuredSources]) {
       const url = offerUrl(destination);
       if (!url) continue;
@@ -50,7 +52,6 @@ export function enqueueConfigured(store: CollectorStore, config: OfferConfig, co
 }
 
 export const offerCycle = (now: number) => String(Math.floor(now / 3_600_000));
-export const nextOfferCycle = (now: number) => (Math.floor(now / 3_600_000) + 1) * 3_600_000;
 
 export function reserveDetail(store: CollectorStore, cycle: string, source: string, limit: number | null) {
   return store.db.prepare(`INSERT INTO offer_work_counters(cycle,source,details) SELECT ?,?,1 WHERE ? IS NULL OR ?>0
@@ -108,6 +109,7 @@ export function publicReader(store: CollectorStore, config: OfferConfig, transpo
       const reader = sourceLane(safe);
       if (reader !== lane) return { dispatch: safe } as const;
       const target = new URL(safe);
+      if (isMomcalendarHost(target.hostname)) throw new TransportError('source_blocked');
       // Some storefronts redirect the canonical path to a directory URL.
       // Keep the slash on the wire and preserve the same frontier identity.
       if (target.pathname !== '/' && url === target.origin + target.pathname + '/' + target.search) target.pathname += '/';

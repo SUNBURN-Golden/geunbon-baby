@@ -706,8 +706,10 @@ async function dispatch(request: Request, parts: string[], env: Env): Promise<Re
   if (request.method === 'GET' && path === 'admin/price-sources') {
     const snapshot = await env.DB.prepare('SELECT observed_at,scopes FROM official_price_approvals WHERE id=1')
       .first<{ observed_at: string; scopes: string }>();
-    return snapshot ? json({ data: await officialScopeReceipt({ observed_at: snapshot.observed_at, scopes: JSON.parse(snapshot.scopes) },
-      new URL(request.url).origin) }) : json({ error: 'price_scope_snapshot_missing' }, 404);
+    if (!snapshot) return json({ error: 'price_scope_snapshot_missing' }, 404);
+    const approved_scopes = JSON.parse(snapshot.scopes);
+    const receipt = await officialScopeReceipt({ observed_at: snapshot.observed_at, scopes: approved_scopes }, new URL(request.url).origin);
+    return json({ data: { ...receipt, approved_scopes } });
   }
   if (request.method === 'POST' && ['admin/history-import','admin/history-merge','admin/history-retract','admin/history-reassign','admin/official-sellers'].includes(path)) {
     let payload: unknown;

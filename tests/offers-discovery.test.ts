@@ -77,22 +77,29 @@ test('public runner seeds and scheduled sources keep social jobs retired and pre
     const instagram = 'https://www.instagram.com/existing';
     const threads = 'https://www.threads.net/@existing';
     const slipped = 'https://www.instagram.com/slipped';
+    const momcalendar = 'https://www.momcalendar.com/event/1';
+    const blockedSeed = 'https://momcalendar.com/';
     const official = 'https://manufacturer.example.com/products/model';
-    const config = parseOfferConfig({ ...raw, seed_urls: ['https://09pangpang.com/', instagram, slipped] });
+    const config = parseOfferConfig({ ...raw, seed_urls: ['https://09pangpang.com/', instagram, slipped, blockedSeed] });
     for (const url of [instagram, threads]) {
       enqueueSource(f.store, config, { destination: url, locator: 'old', parent: '', relation: 'seed', depth: 3,
         source: new URL(url).hostname, category: '' });
     }
+    f.store.db.prepare("INSERT INTO offer_frontier(url,source,lane,category,depth,due_at,gone) VALUES (?,?,'public','',3,0,2)")
+      .run(momcalendar, 'momcalendar.com');
     f.store.db.prepare('UPDATE offer_frontier SET gone=2 WHERE url=?').run(threads);
     const transport = vi.fn(async (url: string) => ({ status: 200, finalUrl: url, headers: {},
       body: url.endsWith('/api/v1/models') ? JSON.stringify({ data: [{ id: 'model-1', brand: '스토케', name: '트립트랩',
         category: 'high_chair', source_url: official }] }) : '<main></main>' })) as unknown as OfferTransport;
     const runner = new OfferRunner({ store: f.store, config, dir: f.dir, origin: 'https://example.com', transport, site: vi.fn() });
     runner.seed();
-    enqueueConfigured(f.store, config, [threads, 'https://www.threads.com/@new']);
+    enqueueConfigured(f.store, config, [threads, 'https://www.threads.com/@new', blockedSeed]);
     await runner.tick();
     const rows = f.store.db.prepare('SELECT url,gone,depth FROM offer_frontier WHERE lane<>? ORDER BY url').all('public');
     expect(rows).toEqual([{ url: instagram, gone: 1, depth: 3 }, { url: threads, gone: 1, depth: 3 }]);
+    expect(f.store.db.prepare('SELECT gone FROM offer_frontier WHERE url=?').get(momcalendar)).toEqual({ gone: 1 });
+    expect(f.store.db.prepare('SELECT gone FROM offer_frontier WHERE url=?').get(blockedSeed)).toBeUndefined();
+    expect(f.store.db.prepare("SELECT * FROM offer_work_counters WHERE source LIKE '%momcalendar.com'").all()).toEqual([]);
     const active = f.store.db.prepare('SELECT url FROM offer_frontier WHERE gone=0').all().map(row => row.url);
     expect(active).toContain(official);
     expect(active).toContain('https://09pangpang.com/search/r/' + encodeURIComponent('스토케 트립트랩'));

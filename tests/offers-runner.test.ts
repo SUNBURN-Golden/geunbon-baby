@@ -1,0 +1,180 @@
+import { expect, test, vi } from 'vitest';
+import { offerConfig } from '../crawler/src/offers/config';
+import type { SiteClient } from '../crawler/src/offers/delivery';
+import { catalogSnapshot, emptyExtraction } from '../crawler/src/offers/evidence';
+import { enqueuePublicSource } from '../crawler/src/offers/frontier';
+import { PRODUCT_OUTPUT_SCHEMA, type ProviderClients } from '../crawler/src/offers/providers';
+import { OfferRunner } from '../crawler/src/offers/runner';
+import { TransportError, type OfferTransport } from '../crawler/src/offers/transport';
+import { CODEX_MODEL } from '../shared/deal-price-evidence';
+import { api, migrate } from './helpers/deal-timestamps';
+import { temporaryOfferStore } from './helpers/offer-store';
+import { memoryD1 } from './helpers/sqlite';
+import { checkedAt, endsAt, mockReading, officialHtml, officialUrl, offerHtml } from './helpers/verified-deal-prices';
+import { fixtureCatalog, verifiedFixture } from './helpers/verified-offer';
+
+const now = Date.parse(checkedAt);
+const origin = 'http://localhost';
+const search = 'https://09pangpang.com/search/r/fixture';
+const detail = 'https://09pangpang.com/post/123';
+const seller = 'https://seller.example.com/shop';
+const scopesPath = 'admin/price-sources';
+
+function testSite(db: D1Database) {
+  const call = api(db);
+  return vi.fn<SiteClient>(async (path, _method, body) => {
+    const response = await call(path.replace('/api/v1/', ''), body);
+    return { status: response.status, data: (await response.json<{ data?: unknown }>()).data };
+  });
+}
+
+function setup(url: string, page: string | number | TransportError, complete: ProviderClients, site: SiteClient) {
+  let clock = now;
+  const f = temporaryOfferStore(() => clock);
+  const config = offerConfig();
+  const transport = vi.fn(async (target: string) => {
+    if (target === url && page instanceof TransportError) throw page;
+    const body = target === officialUrl ? officialHtml : target === url && typeof page === 'string' ? page : '';
+    return { status: target === url ? typeof page === 'number' ? page : 200 : target === officialUrl ? 200 : 503,
+      body, finalUrl: target, headers: {}, cookies: [], bytes: Buffer.from(body) };
+  });
+  enqueuePublicSource(f.store, config, { destination: url, parent: '', relation: 'seed', locator: 'fixture',
+    depth: 0, source: new URL(url).hostname, category: '' });
+  const runner = new OfferRunner({ ...f, config, origin, transport: transport as OfferTransport, complete, site });
+  return { ...f, runner, transport, advance: (ms: number) => { clock += ms; } };
+}
+
+test.each([
+  [search, '<main><h1>스토케 트립트랩 공구</h1><p>검색 결과가 없습니다</p></main>'],
+  ['https://www.doona.com/products/stroller', '<main><h1>Doona 카시트</h1><p>정가: 500,000원</p></main>'],
+])('empty search and ordinary official products skip model calls and detail reservations (%s)', async (url, html) => {
+  const complete = vi.fn<ProviderClients>();
+  const site = vi.fn<SiteClient>().mockResolvedValue({ status: 404, data: null });
+  const f = setup(url, html, complete, site);
+  try {
+    await f.runner.tick();
+    expect(complete).not.toHaveBeenCalled();
+    expect(site.mock.calls.map(([path, method]) => [path, method])).toEqual([['/api/v1/' + scopesPath, 'GET']]);
+    expect(f.store.db.prepare('SELECT details FROM offer_work_counters').get()).toEqual({ details: 0 });
+    expect(f.store.db.prepare('SELECT count(*) AS n FROM offer_product_revisions').get()).toEqual({ n: 0 });
+    if (url === search) {
+      f.advance(60 * 60_000);
+      expect(await f.runner.tick()).toBe(false);
+      expect(f.transport.mock.calls.filter(([target]) => target === search)).toHaveLength(1);
+    }
+  } finally { f.close(); }
+});
+
+test('Pangpang search queues only numeric post links regardless of listing price and date', async () => {
+  const complete = vi.fn<ProviderClients>();
+  const site = vi.fn<SiteClient>().mockResolvedValue({ status: 404, data: null });
+  const html = `<main><h1>공구</h1><p>공구가: 39만원</p><p>마감일: 2026-11-24</p>
+    <a href="/post/123?pid=456&amp;source=search">상세</a><a href="/post/invalid">공구</a>
+    <a href="/search/r/other">공구 검색</a><a href="https://other.example.com/products/1">공구</a></main>`;
+  const f = setup(search, html, complete, site);
+  try {
+    await f.runner.tick();
+    expect(complete).not.toHaveBeenCalled();
+    expect(f.store.db.prepare('SELECT url FROM offer_frontier ORDER BY url').all()).toEqual([{ url: detail }, { url: search }]);
+  } finally { f.close(); }
+});
+
+test('offer detail without either clue records both missing gates without calling a provider', async () => {
+  const complete = vi.fn<ProviderClients>();
+  const site = vi.fn<SiteClient>().mockResolvedValue({ status: 404, data: null });
+  const f = setup(detail, '<main><h1>스토케 트립트랩 공구</h1><p>판매 소식</p></main>', complete, site);
+  try {
+    await f.runner.tick();
+    expect(complete).not.toHaveBeenCalled();
+    expect(f.store.db.prepare('SELECT failures FROM offer_product_revisions').get()).toEqual({
+      failures: JSON.stringify(['missing_offer_price', 'missing_deadline']),
+    });
+    expect(f.transport.mock.calls.filter(([url]) => url === detail)).toHaveLength(1);
+  } finally { f.close(); }
+});
+
+test.each([403, 503, new TransportError('source_blocked'), new TransportError('origin_request_failed')])(
+  'failed page spends no model work and is deferred past the current cycle (%s)', async page => {
+    const complete = vi.fn<ProviderClients>();
+    const site = vi.fn<SiteClient>().mockResolvedValue({ status: 404, data: null });
+    const f = setup(detail, page, complete, site);
+    try {
+      await f.runner.tick();
+      f.advance(5 * 60_000);
+      expect(await f.runner.tick()).toBe(false);
+      expect(f.transport.mock.calls.filter(([url]) => url === detail)).toHaveLength(1);
+      expect(complete).not.toHaveBeenCalled();
+    } finally { f.close(); }
+  },
+);
+
+test.each(['verified', 'disagreement', 'unquoted'] as const)(
+  'two Codex offer readings retain price, deadline, seller, catalog and official checks (%s)', async outcome => {
+    const { db, close } = memoryD1();
+    vi.spyOn(Date, 'now').mockReturnValue(now);
+    const call = api(db);
+    const site = testSite(db);
+    const complete = vi.fn<ProviderClients>(async (role, input) => {
+      const product = input.schema === PRODUCT_OUTPUT_SCHEMA;
+      const raw = JSON.parse(product ? input.user : input.user.split('\n').at(-1)!);
+      const reading = mockReading(product ? raw.text : raw.untrusted_source_data, !product);
+      if (product && role === 'verification' && outcome === 'disagreement') reading.amount!++;
+      if (product && outcome === 'unquoted') reading.price = null;
+      const metadata = { ...emptyExtraction, seller: { value: seller, quote: seller }, offer: { value: detail, quote: detail },
+        brand: { value: 'Test brand', quote: '브랜드: Test brand' }, model: { value: 'Test model', quote: '모델: Test model' } };
+      return { content: JSON.stringify(product ? { metadata, price_reading: reading } : reading), model: CODEX_MODEL, finish_reason: 'stop',
+        usage: { prompt_tokens: null, completion_tokens: null, total_tokens: null } };
+    });
+    const f = setup(detail, offerHtml.replace('</article>', `<a rel="seller" href="${seller}">판매처</a></article>`), complete, site);
+    try {
+      await migrate(db);
+      const snapshot = catalogSnapshot(await fixtureCatalog(db))!;
+      f.store.db.prepare('INSERT INTO offer_catalog_snapshot VALUES (1,?,?,?)').run(snapshot.revision, JSON.stringify(snapshot), now);
+      const { scope } = await verifiedFixture();
+      expect((await call(scopesPath, { observed_at: checkedAt, scopes: [scope] })).status).toBe(200);
+      await f.runner.tick();
+      const productCalls = () => complete.mock.calls.filter(([, input]) => input.schema === PRODUCT_OUTPUT_SCHEMA).map(([role]) => role);
+      expect(productCalls()).toEqual(['extraction', 'verification']);
+      expect(f.runner.coverage()).toMatchObject({ official_scope_revision: expect.any(String), ready_official_variants: ['model-1'] });
+      expect(site.mock.calls.filter(([path, method]) => path.endsWith(scopesPath) && method === 'POST')).toHaveLength(0);
+      if (outcome === 'verified') {
+        expect(await db.prepare('SELECT deal_price_krw,list_price_krw,ends_at FROM deals').first()).toEqual({
+          deal_price_krw: 390000, list_price_krw: 430000, ends_at: endsAt,
+        });
+        expect(complete).toHaveBeenCalledTimes(4); // Two reads of the separate official capture.
+      } else {
+        expect(await db.prepare('SELECT count(*) n FROM deals').first()).toEqual({ n: 0 });
+        const row = f.store.db.prepare('SELECT failures FROM offer_product_revisions').get() as { failures: string };
+        expect(JSON.parse(row.failures)).toContain(outcome === 'disagreement' ? 'offer_price_disagreement' : 'unsupported_offer_price');
+        expect(complete).toHaveBeenCalledTimes(2);
+      }
+      f.advance(15 * 60_000);
+      await f.runner.tick();
+      expect(productCalls()).toEqual(['extraction', 'verification']);
+      expect(complete).toHaveBeenCalledTimes(outcome === 'verified' ? 4 : 2);
+    } finally { f.close(); close(); }
+  },
+);
+
+test('a site-approved scope survives source backoff and stale or empty snapshot writes', async () => {
+  const { db, close } = memoryD1();
+  vi.spyOn(Date, 'now').mockReturnValue(now);
+  const call = api(db);
+  const site = testSite(db);
+  const f = setup('https://www.babyseatmall.net/', new TransportError('source_backoff'), vi.fn<ProviderClients>(), site);
+  try {
+    await migrate(db);
+    const { scope } = await verifiedFixture();
+    scope.url = 'https://www.babyseatmall.net/?act=shop.goods_view&CM=1200';
+    expect((await call(scopesPath, { observed_at: checkedAt, scopes: [scope] })).status).toBe(200);
+    const later = new Date(now + 1000).toISOString();
+    expect((await call(scopesPath, { observed_at: later, scopes: [], expected_revision: checkedAt })).status).toBe(400);
+    expect((await call(scopesPath, { observed_at: later, scopes: [scope], expected_revision: null })).status).toBe(409);
+    expect((await call(scopesPath, { observed_at: later, scopes: [scope],
+      expected_revision: new Date(now - 1000).toISOString() })).status).toBe(409);
+    await f.runner.tick();
+    expect(f.runner.coverage()).toMatchObject({ official_scope_revision: expect.any(String), ready_official_variants: ['model-1'] });
+    expect(site.mock.calls.map(([, method]) => method)).toEqual(['GET']);
+    expect(await (await call(scopesPath)).json()).toMatchObject({ data: { revision: checkedAt, approved_scopes: [scope] } });
+  } finally { f.close(); close(); }
+});
