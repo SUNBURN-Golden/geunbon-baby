@@ -6,7 +6,7 @@ import { normalizeTimestamp } from './deals';
 export function evidencedOpening(evidence: PriceEvidence | undefined, startsAt: string | null) {
   const opening = normalizeTimestamp(startsAt);
   if (!opening) return null;
-  const found = new Set(evidence?.offer?.source.text.split('\n').map(metadataStart).filter(Boolean));
+  const found = new Set(evidence?.offer?.source.text.split('\n').map(line => metadataStart(line)).filter(Boolean));
   return found.size === 1 && found.has(opening) ? opening : null;
 }
 

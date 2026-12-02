@@ -73,7 +73,7 @@ export async function verifyBody(value: Record<string, unknown>, now: number) {
         Object.entries(result.facts.configuration).some(([field, item]) => (f.configuration as Record<string, unknown>)[field] !== item)))
     || identityToken(result.facts.configuration.brand) !== identityToken(f.brand as string)
     || identityToken(result.facts.configuration.model) !== identityToken(f.model as string)) return null;
-  const text = evidence.offer.source.text;
+  const { text, observed_at } = evidence.offer.source;
   if (!Array.isArray(value.metadata) || value.metadata.length !== 2 || !value.metadata.every(reading => {
     if (!record(reading) || !exact(reading, [...metadataFields])) return false;
     for (const key of metadataFields) {
@@ -87,7 +87,7 @@ export async function verifyBody(value: Record<string, unknown>, now: number) {
     const allowed = (part: unknown, aliases: string[]) => record(part) && typeof part.value === 'string' && typeof part.quote === 'string'
       && aliases.some(alias => identityToken(alias) === identityToken(part.value as string)
         && identityToken(part.quote as string).includes(identityToken(alias)));
-    const startTime = record(start) && typeof start.quote === 'string' ? metadataStart(start.quote) : null;
+    const startTime = record(start) && typeof start.quote === 'string' ? metadataStart(start.quote, observed_at) : null;
     return allowed(brand, [result.facts.configuration.brand, ...variant.brand_aliases]) &&
       allowed(model, [result.facts.configuration.model, ...variant.model_aliases]) &&
       record(seller) && seller.value === f.seller_url && record(offer) && offer.value === f.source_url &&

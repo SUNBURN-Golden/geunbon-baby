@@ -248,7 +248,7 @@ export function campaignPeriodTitle(value: string) {
   const monthDay = (month: string, day: string) => `${month.padStart(2, '0')}/${day.padStart(2, '0')}`;
   return `[${monthDay(startMonth, startDay)}~${monthDay(endMonth, endDay)}] ${title.replace(/\s+/g, ' ').toLowerCase()}`;
 }
-function observedPeriodEnd(period: RegExpExecArray, observedAt?: string) {
+function observedPeriod(period: RegExpExecArray, observedAt?: string) {
   if (!instant(observedAt)) return null;
   const [, startMonth, startDay, endMonth, endDay] = period;
   const monthDay = (month: number, day: number) => month * 100 + day;
@@ -259,14 +259,14 @@ function observedPeriodEnd(period: RegExpExecArray, observedAt?: string) {
   const start = parseWrittenDate(`${year}/${startMonth}/${startDay}`, false);
   const end = parseWrittenDate(`${year + Number(wrapsYear)}/${endMonth}/${endDay}`);
   // The capture must fall inside the written period to anchor an omitted year.
-  return start && end && start.timestamp <= observedAt && observedAt <= end.timestamp ? end : null;
+  return start && end && start.timestamp <= observedAt && observedAt <= end.timestamp ? { start, end } : null;
 }
 function writtenDeadline(value: string | null, observedAt?: string) {
   if (!value) return null;
   if (deadlineLabel.test(value)) return parseWrittenDate(value.replace(deadlineLabel, ''));
   const range = value.replace(rangeLabel, '');
   const period = monthDayPeriod(range);
-  if (period) return observedPeriodEnd(period, observedAt);
+  if (period) return observedPeriod(period, observedAt)?.end ?? null;
   if (!rangeLabel.test(value)) return null;
   const parts = range.split(rangeSeparator);
   if (parts.length !== 2) return null;
@@ -276,14 +276,17 @@ function writtenDeadline(value: string | null, observedAt?: string) {
 export function offerDeadlinePrecision(reading: Reading | null, observedAt?: string) {
   return writtenDeadline(reading?.deadline?.quote.normalize('NFKC').trim() ?? null, observedAt)?.precision ?? null;
 }
-export function metadataStart(quote: string) {
+export function metadataStart(quote: string, observedAt?: string) {
   const line = quote.normalize('NFKC').trim();
   if (rangeLabel.test(line)) {
     const parts = line.replace(rangeLabel, '').split(rangeSeparator);
     return parts.length === 2 ? parseWrittenDate(parts[0], false)?.timestamp ?? null : null;
   }
   const label = /^(?:공구\s*)?(?:시작일(?:시)?|시작|오픈일(?:시)?|오픈|starts at)\s*[:：]\s*/i;
-  return label.test(line) ? parseWrittenDate(line.replace(label, ''), false)?.timestamp ?? null : null;
+  if (label.test(line)) return parseWrittenDate(line.replace(label, ''), false)?.timestamp ?? null;
+  const title = campaignPeriodTitle(line);
+  const period = title && monthDayPeriod(title);
+  return period ? observedPeriod(period, observedAt)?.start.timestamp ?? null : null;
 }
 const sameDeadline = (a: NonNullable<ReturnType<typeof writtenDeadline>>, b: NonNullable<ReturnType<typeof writtenDeadline>>) =>
   a.timestamp === b.timestamp && a.precision === b.precision;

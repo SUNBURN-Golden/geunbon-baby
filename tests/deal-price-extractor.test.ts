@@ -5,7 +5,7 @@ import { expect, test, vi } from 'vitest';
 import { createPriceVerifier, productText, type PriceCompletion } from '../crawler/src/deal-prices/verify';
 import { backfillApi, runPriceBackfill, type BackfillApi } from '../crawler/src/deal-prices/backfill';
 import { collectThreadsPost, fetchThreadsPost } from '../crawler/src/deal-prices/threads';
-import { assessPriceEvidence, digest, offerDeadlinePrecision, parsePriceEvidence, PRICE_MODELS, PRICE_VERIFIER,
+import { assessPriceEvidence, digest, metadataStart, offerDeadlinePrecision, parsePriceEvidence, PRICE_MODELS, PRICE_VERIFIER,
   readRetailConfiguration, type Configuration, type PriceEvidence, type Reading } from '../shared/deal-price-evidence';
 import { checkedAt, endsAt, exampleEvidence, mockReading, offerHtml, officialHtml, officialUrl, officialScope } from './helpers/verified-deal-prices';
 import { preparePage } from '../crawler/src/deepseek-web/page-content';
@@ -118,6 +118,24 @@ const daiichiUrl = 'https://www.babyseatmall.net/?act=shop.goods_view&CM=11695';
 const campaignAt = '2026-12-02T12:30:00.000Z';
 const campaignEnd = '2026-12-06T14:59:59.999Z';
 const campaignTitle = '[11/27~12/06] 다이치 카시트/유모차/아기침대 특가전';
+
+test('anchors the SSG campaign start to the beginning of the written KST day', () => {
+  const start = '2026-11-26T15:00:00.000Z';
+  for (const observedAt of [start, campaignAt, campaignEnd]) {
+    expect(metadataStart(campaignTitle, observedAt)).toBe(start);
+  }
+  for (const observedAt of [undefined, 'invalid', '2026-11-26T14:59:59.999Z', '2026-12-06T15:00:00.000Z']) {
+    expect(metadataStart(campaignTitle, observedAt)).toBeNull();
+  }
+  expect(metadataStart(`${campaignTitle}\n[11/28~12/06] 특가전`, campaignAt)).toBeNull();
+  expect(metadataStart('[12/29~01/03] 특가전', '2026-12-31T15:00:00.000Z')).toBe('2026-12-28T15:00:00.000Z');
+});
+
+test.each(['공구 시작: 2026-11-27', '기간: 2026-11-27 ~ 2026-12-06'])(
+  'reads the explicit year in %s without a capture timestamp', quote => {
+    expect(metadataStart(quote)).toBe('2026-11-26T15:00:00.000Z');
+  },
+);
 
 async function campaignEvidence({ sale = '판매가격698,000원', regular = '소비자가 990,000원',
   period = campaignTitle, periodQuote = '', observedAt = campaignAt } = {}) {

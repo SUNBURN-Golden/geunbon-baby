@@ -223,13 +223,14 @@ export function evaluateProduct(input: {
   discovery: GeunbonCatalog; checkedAt: string; live: 'live' | 'changed' | 'unavailable'; now: number; priceEvidence: PriceEvidence | null;
 }) {
   const { region, catalog, discovery, priceEvidence } = input;
+  const observedAt = priceEvidence?.offer?.source.observed_at;
   const reading = (metadata: Extraction | null) => {
     const r = metadata ?? emptyExtraction;
     const match = catalogMatch(r, region, catalog, discovery);
     return { ...match, seller: r.seller && region.sellers.includes(r.seller.value) &&
       (r.seller.quote === r.seller.value || region.text.includes(r.seller.quote)) ? r.seller.value : null,
       offer: r.offer?.value === region.source && (r.offer.quote === region.source || region.text.includes(r.offer.quote)) ? region.source : null,
-      start: r.start && region.text.includes(r.start.quote) ? metadataStart(r.start.quote) : null };
+      start: r.start && region.text.includes(r.start.quote) ? metadataStart(r.start.quote, observedAt) : null };
   };
   const first = reading(input.extraction), second = reading(input.verification);
   const { seller, offer, start, model } = first;
@@ -258,7 +259,7 @@ export function evaluateProduct(input: {
     if (start && start >= prices.ends_at) failures.add('schedule_unproven');
   }
   if (region.badge?.value === 'closed' || prices && Date.parse(prices.ends_at) < input.now) failures.add('ended');
-  const deadline = offerDeadlinePrecision(priceEvidence?.offer?.readings[0] ?? null, priceEvidence?.offer?.source.observed_at);
+  const deadline = offerDeadlinePrecision(priceEvidence?.offer?.readings[0] ?? null, observedAt);
   const facts: OfferFacts | null = model && seller && offer && prices && deadline ? {
     ...prices, model_id: model.id, brand: model.brand, model: model.name, category: model.category,
     title: [model.brand, model.name].join(' ').slice(0, 200), seller_url: seller, seller_handle: sellerHandle(seller), source_url: offer,
