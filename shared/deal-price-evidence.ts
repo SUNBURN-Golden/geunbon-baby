@@ -226,9 +226,22 @@ function parseWrittenDate(value: string, endOfDay = true) {
 }
 const rangeSeparator = /\s*[~–—]\s*|\s+-\s+|\s*부터\s*/;
 const monthDayRange = /^(\d{1,2})\/(\d{1,2})(?:\s*[~–—]\s*|\s+-\s+)\s*(\d{1,2})\/(\d{1,2})$/;
-const bracketedRange = /^(?:\[상품\] )?\[([^\[\]\n]+)\](?:[ \t]+.+)?$/;
+const bracketedRange = /^(?:\[상품\] )?\[([^\[\]\n]+)\](?:[ \t]+(.+))?$/;
 function monthDayPeriod(value: string) {
   return monthDayRange.exec((bracketedRange.exec(value)?.[1] ?? value).trim());
+}
+export function campaignPeriodTitle(value: string) {
+  const line = value.normalize('NFKC').trim();
+  const heading = bracketedRange.exec(line);
+  const title = heading?.[2];
+  if (!title || line.startsWith('[상품] ') || !/\p{L}/u.test(title)) return null;
+  const period = monthDayRange.exec(heading[1].trim());
+  if (!period) return null;
+  const [, startMonth, startDay, endMonth, endDay] = period;
+  // A leap year validates the written month and day without assigning a campaign year.
+  if (!parseWrittenDate(`2000/${startMonth}/${startDay}`, false) || !parseWrittenDate(`2000/${endMonth}/${endDay}`, false)) return null;
+  const monthDay = (month: string, day: string) => `${month.padStart(2, '0')}/${day.padStart(2, '0')}`;
+  return `[${monthDay(startMonth, startDay)}~${monthDay(endMonth, endDay)}] ${title.replace(/\s+/g, ' ').toLowerCase()}`;
 }
 function observedPeriodEnd(period: RegExpExecArray, observedAt?: string) {
   if (!instant(observedAt)) return null;
