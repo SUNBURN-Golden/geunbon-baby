@@ -16,6 +16,20 @@ test('every persisted field and AI data boundary removes private data and comman
 });
 
 test.each(['https://gear.example.org/direct/secret','https://127.0.0.1/x','https://gear.example.org/user/private@example.org','https://gear.example.org/model/010-1234-5678','https://user:secret@gear.example.org/a'])('unsafe candidate URL is rejected: %s',url=>expect(()=>canonicalUrl(url)).toThrow());
+test.each([
+ ['https://www.ssg.com/item/dealItemView.ssg?siteNo=6009&salestrNo=1002&itemId=1000886333521',
+  'https://www.ssg.com/item/dealItemView.ssg?itemId=1000886333521&salestrNo=1002&siteNo=6009'],
+ ['https://www.babyseatmall.net/?CM=11695&act=shop.goods_view', 'https://www.babyseatmall.net/?act=shop.goods_view&CM=11695'],
+])('public product query parameters preserve the product identity', (input, expected) => {
+ expect(canonicalUrl(input)).toBe(expected);
+});
+test.each([
+ 'https://www.ssg.com/item/itemView.ssg?itemId=1000886333521&salestrNo=1002&siteNo=6009',
+ 'https://ssg.example.com/item/dealItemView.ssg?itemId=1000886333521&salestrNo=1002&siteNo=6009',
+ 'https://www.ssg.com/item/dealItemView.ssg?itemId=1000886333521&salestrNo=1002&siteNo=6009&siteNo=6009',
+ 'https://www.babyseatmall.net/?act=shop.goods_view&CM=11695&token=fixture',
+ 'https://www.babyseatmall.net/?act=my.orders&CM=11695',
+])('other query formats do not gain public product URL support: %s', url => expect(() => canonicalUrl(url, true)).toThrow());
 test('discovery accepts unofficial clues without granting visit permission or official pricing',()=>{
  const f=fixture();try{
   const url='https://blog.example.org/gear';expect(visitAllowed(url,source)).toBe(false);intake(f.store,url,price());
