@@ -3,6 +3,9 @@ import { canonicalUrl, filterChanged, filterText } from './privacy-rules';
 
 export const PRICE_VERIFIER = 'deal-prices@2';
 export const PRICE_MODELS = ['deepseek-flash', 'qwen4-max-preview'] as const;
+export const COLLECTOR_PRICE_VERIFIER = 'deal-prices@3';
+export const CODEX_MODEL = 'gpt-6.2-sol';
+export type ReaderPair = [typeof PRICE_MODELS[0] | typeof CODEX_MODEL | null, typeof PRICE_MODELS[1] | typeof CODEX_MODEL | null];
 export const OFFICIAL_PRICE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 export const PRICE_TEXT_LIMIT = 3600;
 export const configurationFields = ['brand', 'model', 'generation', 'option', 'quantity', 'bundle'] as const;
@@ -37,9 +40,11 @@ export type PriceOutcome = 'verified' | 'missing_offer_price' | 'offer_price_dis
   'missing_deadline' | 'deadline_disagreement' | 'unsupported_deadline' | 'configuration_mismatch' |
   'missing_official_coverage' | 'missing_list_price' | 'list_price_disagreement' | 'unsupported_list_price' |
   'source_inaccessible' | 'expired_story' | 'provider_retryable';
-export type PriceEvidence = {
-  verifier: typeof PRICE_VERIFIER;
-  models: typeof PRICE_MODELS;
+export type PriceEvidence = ({
+  verifier: typeof PRICE_VERIFIER; models: typeof PRICE_MODELS;
+} | {
+  verifier: typeof COLLECTOR_PRICE_VERIFIER; models: { offer: ReaderPair | null; official: ReaderPair | null };
+}) & {
   offer_url: string;
   offer: SourceReadings | null;
   official: SourceReadings | null;
@@ -125,8 +130,7 @@ async function isSource(value: unknown, offer: boolean): Promise<boolean> {
     instant(observed_at) && hash === await digest(text);
 }
 export async function parsePriceEvidence(value: unknown, takeOfferUrls = false): Promise<PriceEvidence | null> {
-  if (!record(value) || Object.keys(value).length !== 7 || value.verifier !== PRICE_VERIFIER || !Array.isArray(value.models) ||
-      value.models.length !== 2 || value.models.some((model, i) => model !== PRICE_MODELS[i]) ||
+  if (!record(value) || Object.keys(value).length !== 7 ||
       !(httpsSource(value.offer_url, takeOfferUrls) || value.failed === 'source_inaccessible' && value.offer === null && value.official === null && inaccessibleOfferUrl(value.offer_url)) ||
       ![null, 'configuration_mismatch', 'missing_official_coverage', 'source_inaccessible', 'expired_story', 'provider_retryable'].includes(value.failed as null | string) ||
       !await isSource(value.offer, takeOfferUrls) || !await isSource(value.official, takeOfferUrls) ||
@@ -134,6 +138,15 @@ export async function parsePriceEvidence(value: unknown, takeOfferUrls = false):
         !record(value.official_approval) || Object.keys(value.official_approval).length !== (value.official_approval.variant === undefined ? 2 : 3) ||
         !approvalIdentity(value.official_approval) || value.official_approval.variant !== undefined && !isPriceVariant(value.official_approval.variant))) return null;
   const evidence = value as PriceEvidence;
+  if (value.verifier === PRICE_VERIFIER) {
+    if (!Array.isArray(value.models) || value.models.length !== 2 || value.models.some((model, i) => model !== PRICE_MODELS[i])) return null;
+  } else if (value.verifier === COLLECTOR_PRICE_VERIFIER && takeOfferUrls && record(value.models) && Object.keys(value.models).length === 2) {
+    for (const kind of ['offer', 'official'] as const) {
+      const source = evidence[kind], models = value.models[kind];
+      if (source === null ? models !== null : !Array.isArray(models) || models.length !== 2 ||
+        models.some((model, i) => source.readings[i] === null ? model !== null : model !== PRICE_MODELS[i] && model !== CODEX_MODEL)) return null;
+    }
+  } else return null;
   if (evidence.offer && evidence.offer.source.url !== evidence.offer_url ||
       evidence.official && (!evidence.offer || evidence.official.source.url === evidence.offer_url)) return null;
   return evidence;
@@ -209,6 +222,14 @@ function labeledAmount(capture: Capture, reading: Reading, official: boolean) {
     if (accessory.test(lines[index - 1] ?? '') && !wholeAmount.test(quote)) return false;
   }
   return reading.amount !== 0 || !official && wholeAmount.test(quote);
+}
+export function supportedMetadataAmount(capture: Capture, field: { value: string; quote: string }, official: boolean) {
+  const value = field.value.normalize('NFKC').trim();
+  const total = won(value.replace(official ? regularLabel : offerLabel, '').trim());
+  const start = capture.text.indexOf(field.quote);
+  return total !== null && start >= 0 && labeledAmount(capture, {
+    amount: total, price: { start, quote: field.quote }, deadline: null, identity: null, configuration: null,
+  }, official);
 }
 const writtenDate = /^(\d{4})\s*(?:[-./]|년)\s*(\d{1,2})\s*(?:[-./]|월)\s*(\d{1,2})\s*(?:일)?(?:\s*\([월화수목금토일](?:요일)?\))?(?:[ T]*(오전|오후)?\s*(\d{1,2})(?:(?::(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?)|(?:시(?:\s*(\d{1,2})\s*분)?))\s*(KST|Z|[+-]\d{2}:\d{2})?)?\s*(?:까지)?$/i;
 function parseWrittenDate(value: string, endOfDay = true) {

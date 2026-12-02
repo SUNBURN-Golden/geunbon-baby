@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import accounts from '../../config/accounts.json';
 import { PROMOTE_OFFER, offerRegionDigest, offerUrl, type OfferPayload, type VerifiedOffer } from '../../../shared/verified-offer';
-import { digest, identityToken, matchingVariant, type OfficialPriceScope } from '../../../shared/deal-price-evidence';
+import { digest, identityToken, matchingVariant, supportedMetadataAmount, type OfficialPriceScope } from '../../../shared/deal-price-evidence';
 import { priceSourceAuthority } from '../deal-prices/runtime';
 import { createPriceVerifier, productText } from '../deal-prices/verify';
 import { scopeSnapshot } from '../deal-prices/source-sync';
@@ -21,7 +21,9 @@ import {
 } from './evidence';
 import { activateDeferred, claimSource, enqueueSource, finishSource, nextOfferCycle, offerCycle, publicReader, reserveDetail, type FrontierJob } from './frontier';
 import { exportOfferMetrics, offerEvent } from './metrics';
-import { providerClient, readMetadata } from './providers';
+import { readMetadata, type ProviderClients } from './providers';
+import { collectorProviders } from './collector-providers';
+import { OfferReport } from './report';
 import { instagramReader } from './instagram';
 import { offerTransport, sourceLane, TransportError, type OfferTransport } from './transport';
 
@@ -29,9 +31,9 @@ const REFRESH_MS = 15 * 60_000;
 const RETRY_MS = 60_000;
 const PRODUCT_BATCH = 1;
 const noSignal = new AbortController().signal;
-export type ProviderClients = ReturnType<typeof providerClient>;
+export type { ProviderClients } from './providers';
 type Dependencies = { store: CollectorStore; config: OfferConfig; dir: string; transport: OfferTransport; site: SiteClient; origin: string;
-  complete?: ProviderClients };
+  complete?: ProviderClients; journal?: boolean };
 type Prior = { offer_id: string | null; content_digest: string; catalog_revision: string; failures: string; body: string | null };
 
 export class OfferRunner {
@@ -48,11 +50,14 @@ export class OfferRunner {
   private readonly authority: ReturnType<typeof priceSourceAuthority>;
   private readonly run = randomUUID();
   private cycle: string;
+  readonly report?: OfferReport;
 
   constructor(private readonly deps: Dependencies) {
     this.cycle = offerCycle(deps.store.now());
     this.read = publicReader(deps.store, deps.config, deps.transport);
-    this.complete = deps.complete ?? providerClient(deps.store, deps.config, deps.transport);
+    if (deps.journal) this.report = new OfferReport(deps.dir, this.run, this.cycle);
+    this.complete = deps.complete ?? collectorProviders(deps.store, deps.config, deps.transport, outcome => this.report?.model(outcome),
+      { binary: process.env.CODEX_OFFER_BINARY });
     this.authority = priceSourceAuthority(deps.store);
   }
 
@@ -170,7 +175,9 @@ export class OfferRunner {
     if (!region.text || !previous && !relevant(`${region.title} ${region.text}`, catalog, this.discovery)) return;
     const prior = previous?.body ? JSON.parse(previous.body) as OfferPayload : null;
     const old = prior && 'facts' in prior ? prior : null;
-    const scope = { run: this.run, cycle: this.cycle };
+    const productId = hash([region.source, region.locator]);
+    this.report?.count('candidates');
+    const scope = { run: this.run, cycle: this.cycle, product: productId };
     const checkedAt = () => new Date(store.now()).toISOString();
     let intent: Awaited<ReturnType<typeof newOffer>> = null;
     let gates: string[] = [];
@@ -195,10 +202,11 @@ export class OfferRunner {
     } else if (old?.closure && previous?.content_digest === region.digest) return;
     else {
       extraction = await readMetadata(this.complete, 'extraction', region, catalog, scope, signal);
-      verification = await readMetadata(this.complete, 'verification', region, catalog, scope, signal);
+      if (extraction) verification = await readMetadata(this.complete, 'verification', region, catalog, scope, signal);
       const matched = extraction && catalogMatch(extraction, region, catalog, this.discovery).model;
       const verifier = createPriceVerifier({
         offerUrls: true,
+        collectorReaders: true,
         complete: (i, input) => this.complete(i === 0 ? 'extraction' : 'verification', { ...input, signal }, scope),
         official: async offer => {
           const compatible = this.readyScopes.filter(item => item.variant?.site_model_id === matched?.id &&
@@ -211,7 +219,17 @@ export class OfferRunner {
             approval: { id: approval.id, revision: approval.revision, variant: approval.variant }, approvedAt: approval.approved_at };
         },
       });
-      priceEvidence = await verifier(region.source, region.text, observedAt);
+      if (extraction) priceEvidence = await verifier(region.source, region.text, observedAt);
+      // These metadata fields are optional. The independently checked price
+      // readings are the sole source of the public amounts.
+      if (priceEvidence?.offer) for (const metadata of [extraction, verification]) {
+        if (!metadata) continue;
+        for (const field of ['price', 'regular'] as const) {
+          const assertion = metadata[field];
+          if (assertion && !supportedMetadataAmount(priceEvidence.offer.source, assertion, field === 'regular')) metadata[field] = null;
+        }
+      }
+      if (extraction) this.report?.count('items_extracted');
       const live = await check();
       const decision = evaluateProduct({ region, extraction, verification, catalog, discovery: this.discovery,
         checkedAt: live.at, live: live.live, now: store.now(), priceEvidence });
@@ -219,7 +237,7 @@ export class OfferRunner {
       const facts = decision.facts;
       if (old && facts && gates.length === 1 && gates[0] === 'ended' && !region.badge &&
         ['deal_price_krw','list_price_krw','ends_at','model_id','starts_at'].every(key => facts[key as keyof typeof facts] === old.facts[key as keyof typeof facts])) return;
-      if (facts && !gates.length && extraction && verification) {
+      if (facts && !gates.length && extraction && verification && priceEvidence) {
         const keys = await offerKeys(facts, region.locator);
         const sameCampaign = old && old.campaign_key === keys.campaign_key;
         const material = old && (old.facts.starts_at === facts.starts_at || sameCampaign) && (
@@ -241,7 +259,7 @@ export class OfferRunner {
       }
     }
     if (signal.aborted) return;
-    const productId = hash([region.source, region.locator]);
+    this.report?.product(productId, !!extraction, gates);
     const previousGates = previous ? JSON.parse(previous.failures) as string[] : [];
     if (gates.length && (old || !prior || region.digest !== previous?.content_digest || JSON.stringify(gates) !== JSON.stringify(previousGates))) {
       const provisional = hash(['private', region.source, region.locator]);
@@ -284,13 +302,14 @@ export class OfferRunner {
       if (draft && draft !== 'collision') {
         const stage = await stageOffer(store, draft);
         store.transaction(stage);
-        await deliverOffer(store, this.deps.site, signal);
+        await this.deliver(signal);
       }
     }
   }
 
   private async web(job: FrontierJob, signal: AbortSignal) {
     const { store, config } = this.deps;
+    this.report?.count('sources_claimed');
     try {
       const caps = sourceLimits(config, job.source);
       if (caps.max_pages === 0) {
@@ -310,6 +329,8 @@ export class OfferRunner {
       if (!response) return;
       const id = hash([job.url, job.lease, 'scan']);
       offerEvent(store, id, 'scan', {});
+      this.report?.count('sources_scanned');
+      if (response.status !== 200) this.report?.fetchError('http_' + response.status);
       if ([404, 410].includes(response.status)) { await this.failedFetch(job.url, signal); finishSource(store, job, { delay: 0, gone: true }); return; }
       if (response.status !== 200 || signal.aborted) { finishSource(store, job, { delay: signal.aborted ? 0 : RETRY_MS, cursor: job.cursor }); return; }
       const source = response.finalUrl;
@@ -325,6 +346,7 @@ export class OfferRunner {
         }
       });
       const regions = prepareProductRegions(response.body, source);
+      this.report?.count('regions_seen', regions.length);
       const locators = new Set(regions.map(region => region.locator));
       await this.failedFetch(source, signal, locators);
       const digest = hash(regions.map(region => region.digest));
@@ -347,12 +369,13 @@ export class OfferRunner {
         if (!signal.aborted) {
           store.db.prepare('UPDATE offer_frontier SET cursor=?,content_digest=?,lease_until=? WHERE url=? AND lease=?')
             .run(offset + 1, digest, store.now() + 180_000, job.url, job.lease);
-          await deliverOffer(store, this.deps.site, signal);
+          await this.deliver(signal);
         }
       }
       const remaining = offset < regions.length;
       finishSource(store, job, { delay: capped ? nextOfferCycle(store.now()) - store.now() : remaining ? 0 : REFRESH_MS, cursor: remaining ? offset : 0, digest });
     } catch (error) {
+      this.report?.fetchError(error instanceof TransportError ? error.code : 'source_failed');
       if (!signal.aborted && error instanceof TransportError && ['access_restricted','login_required'].includes(error.code)) {
         await this.failedFetch(job.url, signal);
       }
@@ -391,10 +414,15 @@ export class OfferRunner {
       missing_official_coverage: (this.catalog?.models ?? []).filter(model => !ready.has(model.id)).map(model => model.id) };
   }
 
+  private deliver(signal: AbortSignal) {
+    return deliverOffer(this.deps.store, this.deps.site, signal, kind => this.report?.count(kind));
+  }
+
   async tick(signal = noSignal) {
-    const { store, config, dir, site } = this.deps;
+    const { store, config, dir } = this.deps;
     if (signal.aborted) return false;
     this.cycle = offerCycle(store.now());
+    this.report?.advance(this.cycle);
     await this.catalogRefresh(signal);
     await this.refreshScopes(signal);
     if (store.now() >= this.metricDue) {
@@ -406,10 +434,11 @@ export class OfferRunner {
       this.recoverDiscovery();
       this.maintenanceDue = store.now() + 1000;
     }
-    const delivered = await deliverOffer(store, site, signal);
+    const delivered = await this.deliver(signal);
     const social = await this.social(signal);
     const job = signal.aborted ? undefined : claimSource(store, 'web', config, this.cycle);
     if (job) await this.web(job, signal);
+    this.report?.checkpoint();
     return !!job || social || delivered;
   }
 }
@@ -422,6 +451,7 @@ export async function runOfferDaemon(once = false, urls: string[] = []) {
   const signal = abort.signal;
   process.on('SIGINT', stop); process.on('SIGTERM', stop);
   let store: CollectorStore | undefined;
+  let runner: OfferRunner | undefined;
   let heartbeat: ReturnType<typeof setInterval> | undefined;
   let social: ReturnType<typeof instagramReader> | undefined;
   let socialTick: Promise<boolean> | undefined;
@@ -429,8 +459,8 @@ export async function runOfferDaemon(once = false, urls: string[] = []) {
     const config = offerConfig(), origin = siteOrigin(), dir = ownership.dir, interval = config.idle_tick_ms;
     store = openRuntimeCollectorStore();
     const transport = offerTransport(store, dir);
-    const runner = new OfferRunner({ store, config, dir, origin, transport, site: publicationClient(origin, transport) });
-    runner.seed();
+    const liveRunner = runner = new OfferRunner({ store, config, dir, origin, transport, site: publicationClient(origin, transport), journal: true });
+    liveRunner.seed();
     social = instagramReader(store, dir, config, transport);
     store.transaction(() => {
       for (const destination of urls) {
@@ -443,7 +473,10 @@ export async function runOfferDaemon(once = false, urls: string[] = []) {
     const beat = () => {
       const at = Date.now();
       atomicState(join(dir, 'daemon-heartbeat.json'), { identity: owner, at });
-      atomicState(join(dir, 'offer-heartbeat.json'), { at, pid: process.pid, idle_tick_ms: interval, ...runner.coverage() });
+      const status = { at, heartbeat_at: new Date(at).toISOString(), pid: process.pid, idle_tick_ms: interval,
+        ...liveRunner.coverage(), ...liveRunner.report?.heartbeat() };
+      atomicState(join(dir, 'offer-heartbeat.json'), status);
+      atomicState(join(dir, 'heartbeat.json'), { collector: 'offers', ...status });
     };
     beat();
     heartbeat = setInterval(() => { try { beat(); } catch { console.error('offer_heartbeat_unavailable'); } }, 1000);
@@ -451,9 +484,9 @@ export async function runOfferDaemon(once = false, urls: string[] = []) {
     while (!signal.aborted) {
       let worked = false;
       socialTick ??= social.tick(signal).finally(() => { socialTick = undefined; });
-      try { worked = await runner.tick(signal); }
+      try { worked = await liveRunner.tick(signal); }
       catch { console.error('offer_tick_failed'); }
-      if (once) { await socialTick; break; }
+      if (once) { await socialTick; beat(); break; }
       if (!worked && !signal.aborted) await wait(interval, undefined, { signal }).catch(() => {});
     }
   } finally {
@@ -461,6 +494,7 @@ export async function runOfferDaemon(once = false, urls: string[] = []) {
     await socialTick?.catch(() => false);
     await social?.stop();
     clearInterval(heartbeat);
+    runner?.report?.finish();
     process.off('SIGINT', stop); process.off('SIGTERM', stop);
     store?.close();
     ownership.release();

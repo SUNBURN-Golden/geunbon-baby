@@ -179,6 +179,13 @@ export type Assertion = { value: string; quote: string };
 const fields = metadataFields;
 export type Extraction = MetadataReading;
 export const PROVIDER_SCHEMA = 'offer-extraction@1';
+export const METADATA_OUTPUT_SCHEMA = {
+  type: 'object', additionalProperties: false, required: fields,
+  properties: Object.fromEntries(fields.map(field => [field, { anyOf: [{ type: 'null' }, {
+    type: 'object', additionalProperties: false, required: ['value', 'quote'],
+    properties: { value: { type: 'string' }, quote: { type: 'string' } },
+  }] }])),
+};
 export function parseExtraction(content: string): Extraction | null {
   let raw: Record<string, unknown>;
   try { raw = JSON.parse(content); } catch { return null; }

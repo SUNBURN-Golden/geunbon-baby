@@ -225,11 +225,14 @@ export function offerTransport(store: CollectorStore, dir: string, proxyOverride
       const challenge = lane === 'instagram' ? instagramChallenge(result) : null;
       if (lane === 'instagram' && result.status === 429) stopInstagram(store, dir, 'rate_limited');
       else if (challenge) stopInstagram(store, dir, challenge);
-      else if (result.status === 403 || result.status === 429) {
+      else if (options.lane === 'service' ? [401, 402, 403, 429].includes(result.status) || result.status >= 500 :
+        result.status === 403 || result.status === 429) {
         const raw = result.headers['retry-after'] ?? '';
         const retry = /^\d{1,9}$/.test(raw) ? now + Number(raw) * 1000 : Date.parse(raw);
-        store.db.prepare('INSERT INTO offer_network_stops(host,reason,until) VALUES (?,?,?) ON CONFLICT(host) DO UPDATE SET reason=excluded.reason,until=excluded.until')
-          .run(host, 'source_backoff', retry > now ? retry : now + 60_000);
+        if (retry > now || options.lane !== 'service') {
+          store.db.prepare('INSERT INTO offer_network_stops(host,reason,until) VALUES (?,?,?) ON CONFLICT(host) DO UPDATE SET reason=excluded.reason,until=excluded.until')
+            .run(host, 'source_backoff', retry > now ? retry : now + 60_000);
+        }
       } else if (options.lane !== 'service' && lane !== 'instagram' && /html/i.test(result.headers['content-type'] ?? '')) {
         const body = result.body.replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, '');
         const restricted = detectExplicit({ ...result, body: body.replace(/reCAPTCHA/gi, '') });
