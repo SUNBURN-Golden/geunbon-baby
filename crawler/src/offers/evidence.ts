@@ -57,6 +57,12 @@ function textOf(node: El | string): string {
 const clean = (text: string, limit: number) => text.split(/\r?\n/).map(line => filterText(line, limit)).filter(line => line && !line.includes('[redacted]')).join(' ');
 const classify = (text: string): Availability | null => ENDED.test(text) ? 'closed' : SCHEDULED.test(text) ? 'scheduled' : ONGOING.test(text) ? 'ongoing' : OPEN.test(text) ? 'open' : null;
 const heading = 'h1,h2,h3,[itemprop=name]';
+const html4Transitional = /^\s*<!DOCTYPE HTML PUBLIC\s+"-\/\/W3C\/\/DTD HTML 4\.01 Transitional\/\/EN"\s+"http:\/\/www\.w3\.org\/TR\/html4\/loose\.dtd"\s*>/i;
+function parseOfferDocument(html: string) {
+  // Official storefronts include inline icon paths longer than the default tag limit.
+  return parseHtml(html.replace(html4Transitional, '<!doctype html>'), new ParseBudget(undefined, undefined, 32 * 1024));
+}
+
 function safeLink(value: string | undefined, base: string) {
   try { return value ? offerUrl(new URL(value, base).href) : null; } catch { return null; }
 }
@@ -71,12 +77,12 @@ function sellerUrl(url: string) {
   if (target.origin === 'https://09pangpang.com' && /^\/account\/\d+$/.test(target.pathname)) return url;
   return null;
 }
-function region(source: string, locator: string, title: string, raw: string, nodes: El[], shared: El[], image: string | null): ProductRegion {
+function region(source: string, pageUrl: string, locator: string, title: string, raw: string, nodes: El[], shared: El[], image: string | null): ProductRegion {
   const all = [...nodes, ...shared];
-  const links = [...new Set(all.flatMap(node => selectAll(node, 'a[href]').filter(visible).map(link => safeLink(link.attrs.href, source))).filter((link): link is string => !!link))];
+  const links = [...new Set(all.flatMap(node => selectAll(node, 'a[href]').filter(visible).map(link => safeLink(link.attrs.href, pageUrl))).filter((link): link is string => !!link))];
   const sellerNodes = all.flatMap(node => selectAll(node, 'a[href]').filter(visible));
   const sellers = [...new Set([sellerUrl(source), ...sellerNodes.flatMap(link => {
-    const url = safeLink(link.attrs.href, source);
+    const url = safeLink(link.attrs.href, pageUrl);
     if (!url) return [];
     if (/(?:^|\s)seller(?:\s|$)|publisher|merchant/i.test(`${link.attrs.rel ?? ''} ${link.attrs.itemprop ?? ''} ${link.attrs.class ?? ''}`) || 'data-seller' in link.attrs)
       return [sellerUrl(url) ?? url];
@@ -98,13 +104,13 @@ function region(source: string, locator: string, title: string, raw: string, nod
 
 /** Walk explicit product containers first. A heading-delimited bundle assigns
  * each text node to exactly one region. Global facts require explicit scope. */
-export function prepareProductRegions(html: string, source: string): ProductRegion[] {
+export function prepareProductRegions(html: string, source: string, pageUrl = source): ProductRegion[] {
   const thread = threadsPost(source);
   if (thread) {
     const text = threadsPostBody(html, thread);
     return text ? [socialRegion(source, thread.account, text, null)] : [];
   }
-  const root = parseHtml(html, new ParseBudget());
+  const root = parseOfferDocument(html);
   const select = (node: El, query: string) => selectAll(node, query).filter(visible);
   const scopes = select(root, '[data-product],[itemtype],.product-row,.deal-item').filter(node => 'data-product' in node.attrs || /(?:^|\/)Product$/.test(node.attrs.itemtype ?? '') || /(?:product-row|deal-item)/.test(node.attrs.class ?? ''));
   const articles = select(root, 'article');
@@ -127,9 +133,9 @@ export function prepareProductRegions(html: string, source: string): ProductRegi
       node.attrs['data-src'] ?? node.attrs.src ?? node.attrs.content);
     if (blocks.length <= 1 && nodes[0] === main) images.push(selectAll(root, 'meta[property="og:image"]')[0]?.attrs.content);
     const image = images.flatMap(item => {
-      try { const safe = item && offerImage(new URL(item, source).href); return safe ? [safe] : []; } catch { return []; }
+      try { const safe = item && offerImage(new URL(item, pageUrl).href); return safe ? [safe] : []; } catch { return []; }
     })[0] ?? null;
-    result.push(region(source, `product:${key}:${occurrence}`, name, raw, nodes, shared, image));
+    result.push(region(source, pageUrl, `product:${key}:${occurrence}`, name, raw, nodes, shared, image));
   };
   for (const block of blocks.length ? blocks.filter(block => !parentInside(block)) : [main]) {
     const headings = select(block, heading);
@@ -277,7 +283,7 @@ export function evaluateProduct(input: {
 }
 
 export function discoveryLinks(html: string, source: string) {
-  const root = parseHtml(html, new ParseBudget());
+  const root = parseOfferDocument(html);
   return selectAll(root, 'a[href],loc,link').filter(visible).flatMap((node, index) => {
     const destination = safeLink(node.attrs.href ?? (node.tag === 'loc' || node.tag === 'link' ? clean(textOf(node), 2048) : undefined), source);
     if (!destination || destination === source) return [];

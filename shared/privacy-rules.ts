@@ -59,6 +59,13 @@ function canonicalizeUrl(raw: string, offer: boolean, retailOnly: boolean): stri
     /^\d{13}$/.test(u.searchParams.get('itemId') ?? '') && /^\d{4}$/.test(u.searchParams.get('salestrNo') ?? '') &&
     /^\d{4}$/.test(u.searchParams.get('siteNo') ?? '') || u.hostname === 'www.babyseatmall.net' && path === '/' &&
     entries.length === 2 && u.searchParams.get('act') === 'shop.goods_view' && /^\d{1,8}$/.test(u.searchParams.get('CM') ?? '');
+  const planId = (key: string) => /^\d{10}$/.test(u.searchParams.get(key) ?? '');
+  const publicRetailPlan = offer && (
+    ['m-shinsegaemall.ssg.com', 'department.ssg.com'].includes(u.hostname) && path === '/plan/planShop.ssg' &&
+      entries.length === 1 && planId('dispCmptId') ||
+    u.hostname === 'www.ssg.com' && path === '/plan/index.ssg' && entries.length === 2 &&
+      planId('dispCtgId') && planId('dispCtgZoneId')
+  );
   if (retailOnly && !publicRetailPage) throw new Error('unsafe_url');
   const pangpangPost = u.origin === 'https://09pangpang.com' && /^\/post\/\d+\/?$/.test(u.pathname);
   const pangpangTrack = pangpangPost && (() => {
@@ -86,7 +93,7 @@ function canonicalizeUrl(raw: string, offer: boolean, retailOnly: boolean): stri
     if (pangpang || /^(?:utm_.+|fbclid|gclid|igshid|ref|from|share)$/i.test(k)) continue;
     const productKey = offer && /^(?:product_?id|product_no|goods_?no|item_?id|pack_content_id|iniCategory|thisCategory|variant|sku|option_id|categoryId|nt_detail)$/i.test(k);
     const publicSearch = offer && /(?:^|\.)threads\.(?:net|com)$/.test(u.hostname) && u.pathname === '/search' && k === 'q';
-    if (!(SUPPORTED_QUERY_KEY.test(k) || productKey || publicSearch || publicRetailPage) ||
+    if (!(SUPPORTED_QUERY_KEY.test(k) || productKey || publicSearch || publicRetailPage || publicRetailPlan) ||
         !(publicSearch ? /^[\p{L}\p{N}_ .#-]{1,60}$/u : /^[\p{L}\p{N}_.-]{1,60}$/u).test(v)) throw new Error('unsafe_url');
     if (!publicRetailPage && urlPartChanged(v)) throw new Error('private_url');
     params.push([k,v]);
