@@ -7,12 +7,13 @@ import { connect, type TLSSocket } from 'node:tls';
 import type { Duplex } from 'node:stream';
 import { join } from 'node:path';
 import { once } from 'node:events';
+import { parseTrustedEgress } from '../egress';
 import { validatedAddresses } from '../scheduler';
-import type { CollectorStore } from '../store';
+import { CollectorError, type CollectorStore } from '../store';
 import { detectExplicit } from '../../engine/restricted';
 import { USER_AGENT } from '../../lib/external/robots';
 import { isGlobalEmergencyStop, isHostDomainStopped } from '../deepseek-web/domain-policy';
-import { offerEvent, kstMidnight, exportOfferMetrics } from './metrics';
+import { offerEvent, kstMidnight, exportOfferMetrics, recordOfferFetchFailure } from './metrics';
 
 export type Lane = 'public' | 'threads' | 'instagram' | 'service';
 export type TransportResponse = { status: number; headers: Record<string, string>; cookies: string[]; bytes: Buffer; body: string; finalUrl: string };
@@ -23,12 +24,15 @@ export type RequestOptions = {
   lane: Lane; signal?: AbortSignal; maxBytes?: number; headers?: Record<string, string>;
   method?: string; body?: string | Buffer; timeout?: number;
 };
-export function sourceLane(raw: string): Exclude<Lane, 'service'> {
-  const host = new URL(raw).hostname;
+function laneForHost(host: string): Exclude<Lane, 'service'> {
   if (/(?:^|\.)(?:instagram\.com|cdninstagram\.com|fbcdn\.net)$/.test(host)) return 'instagram';
   if (/(?:^|\.)threads\.(?:net|com)$/.test(host)) return 'threads';
   return 'public';
 }
+export function sourceLane(raw: string): Exclude<Lane, 'service'> {
+  return laneForHost(new URL(raw).hostname);
+}
+const normalizedHostname = (url: URL) => url.hostname.toLowerCase().replace(/\.$/, '');
 
 export async function lockHost(dir: string, host: string, signal: AbortSignal) {
   mkdirSync(dir, { mode: 0o700, recursive: true });
@@ -156,7 +160,8 @@ export function instagramStopped(store: CollectorStore) {
   return !!store.db.prepare("SELECT 1 FROM offer_network_stops WHERE host = 'instagram' AND until > ?").get(store.now());
 }
 const restrictionPath = /\/(?:accounts\/login|login|checkpoint|challenge|auth_platform\/codeentry|two_factor)(?:\/|$)/i;
-type TransportIo = {
+type TransportOptions = {
+  trustedEgressCidrs?: string;
   addresses?: typeof validatedAddresses;
   tunnel?: typeof proxyTunnel;
   request?: (url: URL, address: string, tunnel: Duplex | undefined, options: RequestOptions, signal: AbortSignal) => Promise<TransportResponse>;
@@ -170,19 +175,34 @@ function instagramChallenge(result: TransportResponse): 'checkpoint' | 'identity
   if (checkpointPath.test(redirected || '') || /checkpoint[_ ]required|challenge[_ ]required|security check required|인증 코드|보안 코드/i.test(body)) return 'checkpoint';
   return null;
 }
-export function offerTransport(store: CollectorStore, dir: string, proxyOverride?: string, io: TransportIo = {}) {
+const transportFailureCodes = new Set([
+  'unsafe_url', 'wrong_reader', 'request_cancelled', 'host_lock_unavailable', 'emergency_stop',
+  'instagram_stopped', 'source_blocked', 'source_backoff', 'access_restricted', 'login_required',
+  'proxy_setup_failed', 'proxy_connection_ambiguous', 'proxy_tunnel_denied', 'origin_connection_failed',
+  'origin_peer_mismatch', 'origin_response_failed', 'origin_request_failed', 'response_size',
+]);
+const dnsFailureCodes = new Set(['ENOTFOUND', 'EAI_AGAIN', 'EAI_FAIL', 'EAI_NODATA', 'EAI_NONAME']);
+
+function fetchFailureCode(error: unknown) {
+  if (error instanceof CollectorError && error.code === 'private_network') return error.code;
+  if (error instanceof TransportError && transportFailureCodes.has(error.code)) return error.code;
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  return typeof code === 'string' && dnsFailureCodes.has(code) ? code : 'transport_error';
+}
+
+export function offerTransport(store: CollectorStore, dir: string, proxyOverride?: string, io: TransportOptions = {}) {
+  const trustedEgress = parseTrustedEgress(io.trustedEgressCidrs ?? process.env.COLLECTOR_TRUSTED_EGRESS_CIDRS);
   const proxyValue = proxyOverride ?? process.env.AGAMAJUNG_PUBLIC_PROXY;
   const proxy = proxyValue ? new URL(proxyValue) : null;
   if (proxy && (!['http:', 'https:'].includes(proxy.protocol) || proxy.hash || proxy.search || proxy.pathname !== '/')) throw new TransportError('invalid_proxy');
-  return async (raw: string, options: RequestOptions): Promise<TransportResponse> => {
-    const url = new URL(raw);
+  const fetchOffer = async (url: URL, options: RequestOptions): Promise<TransportResponse> => {
     if (url.protocol !== 'https:' || url.username || url.password || url.port || url.hash) throw new TransportError('unsafe_url');
     const signal = AbortSignal.any([AbortSignal.timeout(options.timeout ?? 30_000), ...(options.signal ? [options.signal] : [])]);
-    const lane = sourceLane(raw);
+    const lane = laneForHost(url.hostname);
     if (options.lane !== 'service' && options.lane !== lane || options.lane === 'service' && lane !== 'public') throw new TransportError('wrong_reader');
     // Serialize all Instagram resources together, including the session and CDN
     // hosts. A stop applies before the next browser route may open a socket.
-    const host = url.hostname.toLowerCase().replace(/\.$/, '');
+    const host = normalizedHostname(url);
     const release = await lockHost(join(dir, 'host-locks'), lane === 'instagram' ? 'instagram' : host, signal);
     try {
       if (signal.aborted) throw new TransportError('request_cancelled');
@@ -191,7 +211,8 @@ export function offerTransport(store: CollectorStore, dir: string, proxyOverride
       if (isHostDomainStopped(store, host)) throw new TransportError('source_blocked');
       const stop = store.db.prepare('SELECT reason,until FROM offer_network_stops WHERE host=?').get(host) as { reason: string; until: number | null } | undefined;
       if (stop && (stop.until === null || stop.until > store.now())) throw new TransportError(stop.reason, stop.until ?? undefined);
-      const [selected] = await (io.addresses ?? validatedAddresses)(url);
+      const trustedForHost = laneForHost(host) === 'public' ? trustedEgress : [];
+      const [selected] = await (io.addresses ?? validatedAddresses)(url, trustedForHost);
       let tunnel: Duplex | undefined;
       if (proxy && options.lane === 'public') {
         try { tunnel = await (io.tunnel ?? proxyTunnel)(proxy, selected.address, 443, signal); }
@@ -220,6 +241,21 @@ export function offerTransport(store: CollectorStore, dir: string, proxyOverride
       }
       return result;
     } finally { await release(); }
+  };
+  return async (raw: string, options: RequestOptions): Promise<TransportResponse> => {
+    let url: URL | undefined;
+    try {
+      url = new URL(raw);
+      return await fetchOffer(url, options);
+    } catch (error) {
+      try {
+        const host = (url && normalizedHostname(url)) || 'unknown_host';
+        const code = fetchFailureCode(error);
+        const hour = recordOfferFetchFailure(store, host, code);
+        if (hour) console.error(`offer_fetch_failed hour=${hour} code=${code}`);
+      } catch { /* Preserve the original rejection and its retry deadline. */ }
+      throw error;
+    }
   };
 }
 export type OfferTransport = ReturnType<typeof offerTransport>;

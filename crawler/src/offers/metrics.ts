@@ -8,6 +8,7 @@ const KST = 9 * HOUR;
 export const kstMidnight = (time: number) => (Math.floor((time + KST) / (24 * HOUR)) + 1) * 24 * HOUR - KST;
 const kst = (time: number) => new Date(time + KST).toISOString().replace('Z', '+09:00');
 type Event = { id: string; at: number; kind: string; data: string };
+type FetchFailure = { code: string; hosts: Record<string, number> };
 type Usage = { model: string; input: number | null; output: number | null; total: number | null; cost: number | null; currency: string | null; rate_basis: string | null };
 type EventData = {
   scan: object;
@@ -22,8 +23,24 @@ export function offerEvent<K extends keyof EventData>(store: CollectorStore, id:
   store.db.prepare('INSERT OR IGNORE INTO offer_metric_events(id,at,kind,data) VALUES (?,?,?,?)').run(id, at, kind, JSON.stringify(data));
 }
 
+export function recordOfferFetchFailure(store: CollectorStore, host: string, code: string) {
+  return store.transaction(() => {
+    const at = store.asOf;
+    const start = Math.floor(at / HOUR) * HOUR;
+    const id = `fetch_failed:${start}:${code}`;
+    const row = store.db.prepare('SELECT data FROM offer_metric_events WHERE id=?').get(id) as { data: string } | undefined;
+    const hosts = row ? (JSON.parse(row.data) as FetchFailure).hosts : {};
+    const count = Object.hasOwn(hosts, host) ? hosts[host] : 0;
+    const data: FetchFailure = { code, hosts: { ...hosts, [host]: count + 1 } };
+    store.db.prepare(`INSERT INTO offer_metric_events(id,at,kind,data) VALUES (?,?,'fetch_failed',?)
+      ON CONFLICT(id) DO UPDATE SET data=excluded.data`).run(id, at, JSON.stringify(data));
+    return row ? undefined : kst(start);
+  });
+}
+
 function hourRecord(events: Event[], start: number) {
   const models: Record<string, { calls: number; input_tokens: number; output_tokens: number; total_tokens: number; unknown_usage: number; unknown_cost: number; costs: Record<string, number> }> = Object.create(null);
+  const fetchFailures: Record<string, FetchFailure['hosts']> = Object.create(null);
   const products = new Set<string>(), verified = new Set<string>(), rejected = new Set<string>();
   const gates = new Map<string, Set<string>>();
   let sources = 0, published = 0;
@@ -32,6 +49,10 @@ function hourRecord(events: Event[], start: number) {
     if (event.kind === 'publication') published++;
     if (event.kind === 'product') products.add((JSON.parse(event.data) as EventData['product']).product);
     if (event.kind === 'verified') verified.add((JSON.parse(event.data) as EventData['verified']).product);
+    if (event.kind === 'fetch_failed') {
+      const { code, hosts } = JSON.parse(event.data) as FetchFailure;
+      fetchFailures[code] = hosts;
+    }
     if (event.kind === 'rejected') {
       const entry = JSON.parse(event.data) as EventData['rejected'];
       rejected.add(entry.product);
@@ -56,7 +77,7 @@ function hourRecord(events: Event[], start: number) {
     }
   }
   return { id: `hour:${start}`, type: 'hour', start_kst: kst(start), end_kst: kst(start + HOUR),
-    sources_scanned: sources, candidates: products.size, verified: verified.size, published,
+    sources_scanned: sources, fetch_failed_by_code: fetchFailures, candidates: products.size, verified: verified.size, published,
     rejected: rejected.size, rejected_by_gate: Object.fromEntries([...gates].map(([gate, products]) => [gate, products.size])), models };
 }
 
