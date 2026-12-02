@@ -5,15 +5,32 @@ export const SUPPORTED_QUERY_KEY = /^(?:id|p|page|lang|recallid|format|productna
 export const isUrlRejection = (e: unknown): boolean => e instanceof Error && ['unsafe_url','private_url'].includes(e.message);
 const injection = /ignore\s+(all\s+)?(previous|prior)\s+instructions|system\s*prompt|execute\s+(this|the)\s+command|이전\s*(지시|명령).*무시|이\s*명령.*실행|지시를\s*무시/i;
 const privateContext = /(?:(?:우리|저희)\s*(?:아이|아기|딸|아들)|(?:아기|아이|자녀|딸|아들)\s*(?:이름|생일|나이|사진|얼굴)|\d+\s*(?:개월|살)\s*(?:아기|아이)|(?:이름|성명)\s*[:：]|\b(?:secret|token|api[_-]?key|credential)\s*[:=]|아이\s*이름|생년월일|주민등록|계좌\s*번호|진료|진단받|병력|대출|카드\s*번호|비밀번호|password|authorization|bearer\s|access[_-]?token|session[_-]?id|cookie\s*[:=])/i;
-export function filterText(value: string, max = 300): string {
+function normalizeText(value: string): string {
   return value.normalize('NFKC').split(/[\n\r]+/).filter(line => !injection.test(line) && !privateContext.test(line))
-    .join(' ').replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[redacted]')
+    .join(' ');
+}
+function redactText(value: string): string {
+  return value.replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[redacted]')
     .replace(/\b\d{6}\s*[-–]?\s*[1-4]\d{6}\b/g, '[redacted]')
+    .replace(/\b(?:\d[ -]?){13,19}\b/g, '[redacted]')
     .replace(/(?:\+?82[- .]?)?0?1[016789][- .]?\d{3,4}[- .]?\d{4}/g, '[redacted]')
     .replace(/\b0\d{1,2}[- .]\d{3,4}[- .]\d{4}\b/g, '[redacted]')
     .replace(/(?:[가-힣]+(?:시|도)\s*)?[가-힣]+(?:구|군)\s+[가-힣\d]+(?:로|길|동)\s*[\d가-힣 -]+/g, '[redacted]')
-    .replace(/\b(?:\d[ -]?){13,19}\b/g, '[redacted]')
-    .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g,'[redacted]').trim().slice(0,max);
+    .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g,'[redacted]');
+}
+export function filterText(value: string, max = 300): string {
+  const text = normalizeText(value);
+  let filtered = '';
+  let end = 0;
+  for (const match of text.matchAll(/\bhttps?:\/\/[^\s<>"'`]+/gi)) {
+    const url = match[0].replace(/[),.;!?\]}]+$/, '');
+    try {
+      if (canonicalizeUrl(url, false, true) !== url) continue;
+    } catch { continue; }
+    filtered += redactText(text.slice(end, match.index)) + url;
+    end = match.index + url.length;
+  }
+  return (filtered + redactText(text.slice(end))).trim().slice(0, max);
 }
 // True when privacy filtering would redact, drop, or otherwise alter a value.
 // Callers compare this against the original extraction, never a cleaned value.
@@ -22,6 +39,12 @@ export function filterChanged(value: string): boolean {
   return filterText(value, Number.MAX_SAFE_INTEGER) !== normalized;
 }
 export function canonicalUrl(raw: string, offer = false): string {
+  return canonicalizeUrl(raw, offer, false);
+}
+function urlPartChanged(value: string): boolean {
+  return redactText(normalizeText(value)).trim() !== value;
+}
+function canonicalizeUrl(raw: string, offer: boolean, retailOnly: boolean): string {
   if (typeof raw !== 'string' || raw.length > 2048) throw new Error('unsafe_url');
   let u: URL;
   try { u = new URL(raw); } catch { throw new Error('unsafe_url'); }
@@ -29,8 +52,14 @@ export function canonicalUrl(raw: string, offer = false): string {
   let path: string, host: string;
   try { path = decodeURIComponent(u.pathname); host = decodeURIComponent(u.hostname); } catch { throw new Error('unsafe_url'); }
   const publicStore = offer && u.origin === 'https://09pangpang.com' && /^\/account\/\d+\/?$/.test(path);
-  if (!publicStore && /\/(?:api|my|auth|login|logout|signin|signup|admin|account|member|mypage|oauth|session|messages|direct|mail|profile)(?:\/|$)/i.test(path) || filterText(path,4096) !== path) throw new Error('private_url');
+  if (!publicStore && /\/(?:api|my|auth|login|logout|signin|signup|admin|account|member|mypage|oauth|session|messages|direct|mail|profile)(?:\/|$)/i.test(path) || urlPartChanged(path)) throw new Error('private_url');
   const entries = [...u.searchParams];
+  // These public product routes use query parameters as their product identity.
+  const publicRetailPage = u.hostname === 'www.ssg.com' && path === '/item/dealItemView.ssg' && entries.length === 3 &&
+    /^\d{13}$/.test(u.searchParams.get('itemId') ?? '') && /^\d{4}$/.test(u.searchParams.get('salestrNo') ?? '') &&
+    /^\d{4}$/.test(u.searchParams.get('siteNo') ?? '') || u.hostname === 'www.babyseatmall.net' && path === '/' &&
+    entries.length === 2 && u.searchParams.get('act') === 'shop.goods_view' && /^\d{1,8}$/.test(u.searchParams.get('CM') ?? '');
+  if (retailOnly && !publicRetailPage) throw new Error('unsafe_url');
   const pangpangPost = u.origin === 'https://09pangpang.com' && /^\/post\/\d+\/?$/.test(u.pathname);
   const pangpangTrack = pangpangPost && (() => {
     if (entries.length === 0) return true;
@@ -48,15 +77,10 @@ export function canonicalUrl(raw: string, offer = false): string {
     u.hash = '';
     u.hostname = u.hostname.toLowerCase();
     u.pathname = u.pathname.replace(/\/{2,}/g, '/').replace(/\/$/, '') || '/';
-    if (filterText(host, 4096) !== host) throw new Error('unsafe_url');
+    if (urlPartChanged(host)) throw new Error('unsafe_url');
     return u.href;
   }
   const pangpang = pangpangPost && entries.length === 1 && entries[0][0] === 'source' && entries[0][1] === 'home';
-  // These public product routes use query parameters as their product identity.
-  const publicRetailPage = u.hostname === 'www.ssg.com' && path === '/item/dealItemView.ssg' && entries.length === 3 &&
-    /^\d{13}$/.test(u.searchParams.get('itemId') ?? '') && /^\d{4}$/.test(u.searchParams.get('salestrNo') ?? '') &&
-    /^\d{4}$/.test(u.searchParams.get('siteNo') ?? '') || u.hostname === 'www.babyseatmall.net' && path === '/' &&
-    entries.length === 2 && u.searchParams.get('act') === 'shop.goods_view' && /^\d{1,8}$/.test(u.searchParams.get('CM') ?? '');
   const params: [string,string][] = [];
   for (const [k,v] of entries) {
     if (pangpang || /^(?:utm_.+|fbclid|gclid|igshid|ref|from|share)$/i.test(k)) continue;
@@ -64,12 +88,12 @@ export function canonicalUrl(raw: string, offer = false): string {
     const publicSearch = offer && /(?:^|\.)threads\.(?:net|com)$/.test(u.hostname) && u.pathname === '/search' && k === 'q';
     if (!(SUPPORTED_QUERY_KEY.test(k) || productKey || publicSearch || publicRetailPage) ||
         !(publicSearch ? /^[\p{L}\p{N}_ .#-]{1,60}$/u : /^[\p{L}\p{N}_.-]{1,60}$/u).test(v)) throw new Error('unsafe_url');
-    if (!publicRetailPage && filterText(v,200) !== v) throw new Error('private_url');
+    if (!publicRetailPage && urlPartChanged(v)) throw new Error('private_url');
     params.push([k,v]);
   }
   params.sort(([a],[b])=>a.localeCompare(b));
   u.search = new URLSearchParams(params).toString(); u.hash=''; u.hostname=u.hostname.toLowerCase();
-  if(filterText(host,4096)!==host)throw new Error('unsafe_url');
+  if (urlPartChanged(host)) throw new Error('unsafe_url');
   u.pathname=u.pathname.replace(/\/{2,}/g,'/').replace(/\/$/,'') || '/';
   return u.href;
 }
