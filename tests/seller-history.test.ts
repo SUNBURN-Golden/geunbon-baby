@@ -26,7 +26,7 @@ import SellerPage from '../app/sellers/[handle]/page';
 import ModelPage from '../app/models/[id]/page';
 import { api, execute, migrate } from './helpers/deal-timestamps';
 import { checkedAt, exampleEvidence, mockReading, offerHtml, officialScope, officialUrl } from './helpers/verified-deal-prices';
-import { requestClaim, seal, verifiedFixture } from './helpers/verified-offer';
+import { fixtureCatalog, requestClaim, seal, verifiedFixture } from './helpers/verified-offer';
 import { memoryD1 } from './helpers/sqlite';
 import * as publication from '../lib/deal-publication';
 
@@ -61,10 +61,9 @@ async function publish(db: D1Database, offer: VerifiedOffer, id: string) {
   expect(result.status,await result.text()).toBe(200);
   return 'deal-' + id;
 }
-async function updateOffer(amount: number, revision: number, expected: number, time: string, round?: string) {
-  const {offer,id,scope} = await verifiedFixture(amount,430000,'','2026-10-31T15:00:00.000Z');
+async function updateOffer(amount: number, revision: number, expected: number, time: string, db = memory.db) {
+  const {offer,id,scope} = await verifiedFixture(amount,430000,'','2026-10-31T15:00:00.000Z', { catalog: await fixtureCatalog(db) });
   const proof = offer.price_evidence;
-  if (round) proof.offer!.source.text += '\n공구 회차: ' + round;
   proof.offer!.source.hash = await digest(proof.offer!.source.text);
   proof.offer!.source.observed_at = time;
   proof.official!.source.observed_at = time;
@@ -208,7 +207,7 @@ test('populated 0018 upgrade replays committed receipts and leaves old SQL contr
   const old = memoryD1();
   try {
     await migrate(old.db,'0018');
-    const {offer,id,scope} = await updateOffer(390000,1,0,checkedAt);
+    const {offer,id,scope} = await updateOffer(390000,1,0,checkedAt,old.db);
     await scopes(old.db,scope);
     // The 0018 writer committed the offer without a separate publication price record.
     const hookWrite = vi.spyOn(publication, 'recordPublishedPrice').mockReturnValueOnce(old.db.prepare('SELECT 1'));

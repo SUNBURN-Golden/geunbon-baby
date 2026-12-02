@@ -3,21 +3,34 @@ import {
   catalogIdentity, OFFER_KIND, offerCandidateId, offerDigestFields, offerHash, offerKeyFields, offerRegionDigest, PROMOTE_OFFER,
   type OfferClaim, type OfferPayload, type VerifiedOffer,
 } from '../../shared/verified-offer';
+import { migrate } from './deal-timestamps';
+import { memoryD1 } from './sqlite';
 import { checkedAt, exampleEvidence, mockReading, officialScope } from './verified-deal-prices';
 
 export const verifiedFixtureModel = { id: 'model-1', brand: 'Test brand', name: 'Test model', category: 'high_chair' as const };
 const model = verifiedFixtureModel;
-const gyms = [
-  { id: 'model-42', brand: '하베브릭스', name: '바람개비 아기체육관', category: 'play_gym' },
-  { id: 'model-43', brand: 'Lovevery', name: 'The Play Gym', category: 'play_gym' },
-];
+type Catalog = Parameters<typeof catalogIdentity>[0];
+let defaultCatalogRevision: Promise<string> | undefined;
+export async function fixtureCatalog(db: D1Database): Promise<Catalog> {
+  const { results } = await db.prepare('SELECT id, brand, name, category FROM models').all<Catalog[number]>();
+  return results;
+}
+async function migratedCatalogRevision() {
+  const { db, close } = memoryD1();
+  try {
+    await migrate(db);
+    return offerHash(catalogIdentity(await fixtureCatalog(db)));
+  } finally {
+    close();
+  }
+}
 export async function seal<T extends OfferPayload>(offer: T): Promise<T> {
   const { digest: _, ...body } = offer;
   void _;
   return { ...offer, digest: await offerHash(offerDigestFields(body)) };
 }
 export async function verifiedFixture(deal = 390000, list = 430000, sibling = '', starts_at: string | null = null,
-  schedule: { checked?: string; ends?: string; catalog?: Parameters<typeof catalogIdentity>[0]; seller?: string; source?: string; round?: string; configuration?: Partial<Configuration> } = {}) {
+  schedule: { checked?: string; ends?: string; catalog?: Catalog; seller?: string; source?: string; round?: string; configuration?: Partial<Configuration> } = {}) {
   const checked = schedule.checked ?? checkedAt;
   const url = schedule.source ?? 'https://seller.example.com/round-1';
   const seller = schedule.seller ?? 'https://seller.example.com/shop' + sibling;
@@ -56,10 +69,13 @@ export async function verifiedFixture(deal = 390000, list = 430000, sibling = ''
   const liveness = { url, seller_url: seller, locator, availability_badge: null };
   const image = 'https://seller.example.com/a.jpg';
   const content_digest = await offerRegionDigest(evidence.offer!.source.text, liveness, image);
+  const catalog_revision = await (schedule.catalog
+    ? offerHash(catalogIdentity(schedule.catalog))
+    : (defaultCatalogRevision ??= migratedCatalogRevision()));
   const payload: VerifiedOffer = await seal({
     kind: OFFER_KIND, offer_id: await offerHash(['fixture', offer_key]), offer_key, campaign_key: await offerHash(keys.campaign), digest: '',
     expected_version: 0, revision: 1, checked_at: checked, locator,
-    catalog_revision: await offerHash(catalogIdentity(schedule.catalog ?? [model, ...gyms])), content_digest,
+    catalog_revision, content_digest,
     facts: { ...prices, model_id: model.id, brand: model.brand, model: model.name, category: model.category, seller_handle: new URL(seller).pathname.slice(1),
       seller_url: seller, source_url: url, title: 'Verified fixture', starts_at,
       availability: starts_at && starts_at > checked ? 'scheduled' : 'unknown',

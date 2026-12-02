@@ -1,3 +1,6 @@
+// Tests that supply their own catalog rows can omit these data-only migrations.
+export const catalogDataMigrations = new Set(['0018_play_gyms.sql', '0021_daiichi_official.sql']);
+
 // D1 prepare takes a complete statement, including the semicolons inside a trigger.
 export function migrationStatements(sql: string) {
   const statements: string[] = [];

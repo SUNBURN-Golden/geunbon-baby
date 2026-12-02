@@ -1,5 +1,5 @@
 import { seedPublicPrice } from './helpers/public-deal-fixture';
-import { migrationStatements } from './helpers/migrations';
+import { catalogDataMigrations, migrationStatements } from './helpers/migrations';
 import { readdir, readFile } from 'node:fs/promises';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -35,7 +35,7 @@ const insertDeal = async (id: string, model: string, price: number | null, start
 beforeAll(async () => {
   context.db = memory.db;
   const dir = new URL('../migrations/', import.meta.url);
-  for (const file of (await readdir(dir)).filter(f => f.endsWith('.sql') && !f.startsWith('0018_')).sort()) {
+  for (const file of (await readdir(dir)).filter(f => f.endsWith('.sql') && !catalogDataMigrations.has(f)).sort()) {
     const schema = await readFile(new URL(file, dir), 'utf8');
     for (const sql of migrationStatements(schema)) await memory.db.prepare(sql).run();
   }
