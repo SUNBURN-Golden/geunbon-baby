@@ -143,10 +143,10 @@ function sourceLine(capture: Capture, span: Span): string {
   const next = capture.text.indexOf('\n', span.start + span.quote.length);
   return capture.text.slice(from, next < 0 ? undefined : next).normalize('NFKC').trim();
 }
-const offerLabel = /^(?:(?:전체|총액|세트|묶음|번들)\s*)?(?:공구가|공동\s*구매가|공구\s*가격|공동\s*구매\s*가격|group.buy price)\s*[:：]?\s*/i;
-const regularLabel = /^(?:정가|정상가|소비자가|공식가|regular price|msrp)\s*[:：]?\s*/i;
+const offerLabel = /^(?:(?:전체|총액|세트|묶음|번들)\s*)?(?:공구\s*가격|공동\s*구매\s*가격|공구가|공동\s*구매가|판매가(?:격)?|group.buy price)\s*[:：]?\s*/i;
+const regularLabel = /^(?:정가|정상가(?:격)?|소비자가|공식가|regular price|msrp)\s*[:：]?\s*/i;
 const deadlineLabel = /^(?:공구\s*)?(?:마감일(?:시)?|종료일(?:시)?|마감|종료|deadline|ends at)\s*[:：]?\s*/i;
-const rangeLabel = /^(?:(?:공동\s*구매|공구|판매)\s*기간|기간(?=\s*[:：])|offer period)\s*[:：]?\s*/i;
+const rangeLabel = /^(?:(?:공동\s*구매|공구|판매)\s*기간|기간(?=\s*[:：]|\s*\[?\s*\d{1,2}\/)|offer period)\s*[:：]?\s*/i;
 const closureLine = /^(?:(?:안내|상태|notice|status)\s*[:：]\s*)?(?:(?:공동\s*구매|공구|판매)\s*)?(?:마감(?:\s*(?:됨|완료|되었습니다|했습니다))?|종료(?:\s*(?:됨|완료|되었습니다|했습니다))?|closed|ended)[.!！。]*$/i;
 export const withoutStandaloneClosure = (text: string) => text.split('\n').filter(line =>
   !closureLine.test(line.normalize('NFKC').trim().replace(/^\[(.*)\]$/, '$1'))).join('\n');
@@ -183,7 +183,7 @@ function lineContext(capture: Capture, span: Span) {
   const before = capture.text.slice(0, span.start).split('\n');
   const line = sourceLine(capture, span);
   const item = [...before.slice(0, -1)].reverse().find(value => itemBoundary.test(value)) ?? '';
-  const heading = [...before].reverse().find(value => value.startsWith('[상품] ')) ?? '';
+  const heading = line.startsWith('[상품] ') ? line : [...before].reverse().find(value => value.startsWith('[상품] ')) ?? '';
   return { line, item, heading, structured: capture.text.startsWith('[상품] ') || capture.text.includes('\n[상품] ') };
 }
 function labeledAmount(capture: Capture, reading: Reading, official: boolean) {
@@ -224,22 +224,44 @@ function parseWrittenDate(value: string, endOfDay = true) {
   const timestamp = new Date(instantMs).toISOString();
   return instant(timestamp) ? { timestamp, precision } : null;
 }
-function writtenDeadline(value: string | null) {
+const rangeSeparator = /\s*[~–—]\s*|\s+-\s+|\s*부터\s*/;
+const monthDayRange = /^(\d{1,2})\/(\d{1,2})(?:\s*[~–—]\s*|\s+-\s+)\s*(\d{1,2})\/(\d{1,2})$/;
+const bracketedRange = /^(?:\[상품\] )?\[([^\[\]\n]+)\](?:[ \t]+.+)?$/;
+function monthDayPeriod(value: string) {
+  return monthDayRange.exec((bracketedRange.exec(value)?.[1] ?? value).trim());
+}
+function observedPeriodEnd(period: RegExpExecArray, observedAt?: string) {
+  if (!instant(observedAt)) return null;
+  const [, startMonth, startDay, endMonth, endDay] = period;
+  const monthDay = (month: number, day: number) => month * 100 + day;
+  const wrapsYear = monthDay(+startMonth, +startDay) > monthDay(+endMonth, +endDay);
+  const kst = new Date(Date.parse(observedAt) + 9 * 60 * 60 * 1000);
+  const beforeStart = monthDay(kst.getUTCMonth() + 1, kst.getUTCDate()) < monthDay(+startMonth, +startDay);
+  const year = kst.getUTCFullYear() - Number(wrapsYear && beforeStart);
+  const start = parseWrittenDate(`${year}/${startMonth}/${startDay}`, false);
+  const end = parseWrittenDate(`${year + Number(wrapsYear)}/${endMonth}/${endDay}`);
+  // The capture must fall inside the written period to anchor an omitted year.
+  return start && end && start.timestamp <= observedAt && observedAt <= end.timestamp ? end : null;
+}
+function writtenDeadline(value: string | null, observedAt?: string) {
   if (!value) return null;
   if (deadlineLabel.test(value)) return parseWrittenDate(value.replace(deadlineLabel, ''));
+  const range = value.replace(rangeLabel, '');
+  const period = monthDayPeriod(range);
+  if (period) return observedPeriodEnd(period, observedAt);
   if (!rangeLabel.test(value)) return null;
-  const parts = value.replace(rangeLabel, '').split(/\s*[~–—]\s*|\s+-\s+|\s*부터\s*/);
+  const parts = range.split(rangeSeparator);
   if (parts.length !== 2) return null;
   const start = parseWrittenDate(parts[0], false), end = parseWrittenDate(parts[1]);
   return start && end && start.timestamp <= end.timestamp ? end : null;
 }
-export function offerDeadlinePrecision(reading: Reading | null) {
-  return writtenDeadline(reading?.deadline?.quote.normalize('NFKC').trim() ?? null)?.precision ?? null;
+export function offerDeadlinePrecision(reading: Reading | null, observedAt?: string) {
+  return writtenDeadline(reading?.deadline?.quote.normalize('NFKC').trim() ?? null, observedAt)?.precision ?? null;
 }
 export function metadataStart(quote: string) {
   const line = quote.normalize('NFKC').trim();
   if (rangeLabel.test(line)) {
-    const parts = line.replace(rangeLabel, '').split(/\s*[~–—]\s*|\s+-\s+|\s*부터\s*/);
+    const parts = line.replace(rangeLabel, '').split(rangeSeparator);
     return parts.length === 2 ? parseWrittenDate(parts[0], false)?.timestamp ?? null : null;
   }
   const label = /^(?:공구\s*)?(?:시작일(?:시)?|시작|오픈일(?:시)?|오픈|starts at)\s*[:：]\s*/i;
@@ -249,18 +271,21 @@ const sameDeadline = (a: NonNullable<ReturnType<typeof writtenDeadline>>, b: Non
   a.timestamp === b.timestamp && a.precision === b.precision;
 function supportedDeadline(capture: Capture, reading: Reading) {
   const span = reading.deadline;
-  const stated = writtenDeadline(exactSpan(capture, span));
-  if (!span || !stated || !reading.price) return null;
+  const quote = exactSpan(capture, span);
+  const stated = writtenDeadline(quote, capture.observed_at);
+  if (!span || !quote || !stated || !reading.price) return null;
   const context = sourceLine(capture, span);
   const price = lineContext(capture, reading.price);
   const deadline = lineContext(capture, span);
   if (context.startsWith(optionRow) ? context !== price.line :
       deadline.item.startsWith('[항목] ') || deadline.heading !== price.heading) return null;
-  if (context !== exactSpan(capture, span) && !(context.startsWith(optionRow) && context.split(' | ').slice(1).includes(exactSpan(capture, span)!))) return null;
+  const titlePeriod = bracketedRange.exec(context)?.[1];
+  if (context !== quote && !(context.startsWith(optionRow) && context.split(' | ').slice(1).includes(quote)) &&
+      !(titlePeriod && quote === `[${titlePeriod}]` && monthDayRange.test(titlePeriod.trim()))) return null;
   const lines = capture.text.normalize('NFKC').split('\n').map(line => line.trim())
-    .filter(line => !closureLine.test(line) && (deadlineLabel.test(line) || rangeLabel.test(line)));
+    .filter(line => !closureLine.test(line) && (deadlineLabel.test(line) || rangeLabel.test(line) || monthDayPeriod(line)));
   return lines.every(line => {
-    const other = writtenDeadline(line);
+    const other = writtenDeadline(line, capture.observed_at);
     return other && sameDeadline(other, stated);
   }) ? stated : null;
 }
@@ -334,7 +359,8 @@ export function assessPriceEvidence(evidence: PriceEvidence): PriceResult {
   if (a.amount !== b.amount || a.price?.start !== b.price?.start) return { outcome: 'offer_price_disagreement' };
   if (!labeledAmount(offer.source, a, false) || !labeledAmount(offer.source, b, false)) return { outcome: 'unsupported_offer_price' };
   if (!a.deadline || !b.deadline) return { outcome: 'missing_deadline' };
-  const endA = writtenDeadline(a.deadline.quote.normalize('NFKC').trim()), endB = writtenDeadline(b.deadline.quote.normalize('NFKC').trim());
+  const endA = writtenDeadline(a.deadline.quote.normalize('NFKC').trim(), offer.source.observed_at);
+  const endB = writtenDeadline(b.deadline.quote.normalize('NFKC').trim(), offer.source.observed_at);
   if (endA && endB && !sameDeadline(endA, endB)) return { outcome: 'deadline_disagreement' };
   const checkedEnd = supportedDeadline(offer.source, a);
   if (!checkedEnd || !supportedDeadline(offer.source, b)) return { outcome: 'unsupported_deadline' };

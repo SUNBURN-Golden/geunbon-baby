@@ -5,7 +5,7 @@ import { expect, test, vi } from 'vitest';
 import { createPriceVerifier, productText, type PriceCompletion } from '../crawler/src/deal-prices/verify';
 import { backfillApi, runPriceBackfill, type BackfillApi } from '../crawler/src/deal-prices/backfill';
 import { collectThreadsPost, fetchThreadsPost } from '../crawler/src/deal-prices/threads';
-import { assessPriceEvidence, parsePriceEvidence, PRICE_MODELS, type Reading } from '../shared/deal-price-evidence';
+import { assessPriceEvidence, digest, offerDeadlinePrecision, parsePriceEvidence, PRICE_MODELS, type Reading } from '../shared/deal-price-evidence';
 import { checkedAt, endsAt, exampleEvidence, mockReading, offerHtml, officialHtml, officialUrl, officialScope } from './helpers/verified-deal-prices';
 import { preparePage } from '../crawler/src/deepseek-web/page-content';
 import { checkExtraction, validateExtraction } from '../crawler/src/deepseek-web/extract';
@@ -110,6 +110,87 @@ test('a fully dated range verifies its inclusive KST end, while partial and conf
   }
   expect(assessPriceEvidence(await verify(offer, range.replace('~ 2026년', '~'), at)).outcome).toBe('unsupported_deadline');
   expect(assessPriceEvidence(await verify(offer, range + '\n마감일: 2026년 11월 25일', at)).outcome).toBe('unsupported_deadline');
+});
+
+const campaignUrl = 'https://www.ssg.com/item/dealItemView.ssg?itemId=1000886333521&salestrNo=1002&siteNo=6009';
+const daiichiUrl = 'https://www.babyseatmall.net/?act=shop.goods_view&CM=11695';
+const campaignAt = '2026-12-02T12:30:00.000Z';
+const campaignEnd = '2026-12-06T14:59:59.999Z';
+const campaignTitle = '[11/27~12/06] 다이치 카시트/유모차/아기침대 특가전';
+
+async function campaignEvidence({ sale = '판매가격698,000원', regular = '소비자가 990,000원',
+  period = campaignTitle, periodQuote = '', observedAt = campaignAt } = {}) {
+  const evidence = await exampleEvidence(campaignUrl, 698000, 990000);
+  for (const kind of ['offer', 'official'] as const) {
+    const source = evidence[kind]!;
+    const inHeading = kind === 'offer' && period.startsWith('[상품] ');
+    const original = inHeading ? source.source.text.replace(/^\[상품\] .+/, period) : source.source.text;
+    const reading = mockReading(original, kind === 'official');
+    const text = original.slice(0, reading.price!.start) +
+      (kind === 'offer' ? [sale, '정상가격990,000원', ...(inHeading ? [] : [period])].join('\n') : regular);
+    const span = (quote: string) => ({ start: text.indexOf(quote), quote });
+    const updated = { ...reading, price: span(kind === 'offer' ? sale.split('\n').at(-1)! : regular),
+      deadline: kind === 'offer' ? span(periodQuote || period) : null };
+    source.source = { ...source.source, url: kind === 'offer' ? campaignUrl : daiichiUrl, text, hash: await digest(text), observed_at: observedAt };
+    source.readings = [updated, structuredClone(updated)];
+  }
+  return evidence;
+}
+
+test.each([
+  ['판매가격698,000원', '정상가격990,000원'],
+  ['판매가 698,000원', '정상가격 990,000원'],
+  ['판매가격 698,000원', '소비자가 990,000원'],
+])('verifies %s with %s on the approved list-price source', async (sale, regular) => {
+  const evidence = await campaignEvidence({ sale, regular });
+  expect(await parsePriceEvidence(evidence)).toEqual(evidence);
+  expect(assessPriceEvidence(evidence)).toMatchObject({ outcome: 'verified', facts: {
+    deal_price_krw: 698000, list_price_krw: 990000, ends_at: campaignEnd, list_price_source_url: daiichiUrl,
+  } });
+  expect(assessPriceEvidence({ ...evidence, official: null, official_approval: null })).toEqual({ outcome: 'missing_official_coverage' });
+});
+
+test.each([
+  [campaignTitle, '[11/27~12/06]'],
+  ['[상품] ' + campaignTitle, '[11/27~12/06]'],
+  ['[11/27~12/06]', '[11/27~12/06]'],
+  ['11/27~12/06', '11/27~12/06'],
+  ['기간 11/27~12/06', '기간 11/27~12/06'],
+  ['판매 기간: 11/27~12/06', '판매 기간: 11/27~12/06'],
+  ['공구 기간 [11/27~12/06]', '공구 기간 [11/27~12/06]'],
+])('a written %s period ends at the last millisecond of the KST day', async (period, periodQuote) => {
+  const evidence = await campaignEvidence({ period, periodQuote });
+  expect(assessPriceEvidence(evidence).facts?.ends_at).toBe(campaignEnd);
+  expect(offerDeadlinePrecision(evidence.offer!.readings[0], evidence.offer!.source.observed_at)).toBe('day');
+});
+
+test('an omitted year is anchored to the KST capture, including at midnight and across New Year', async () => {
+  expect(assessPriceEvidence(await campaignEvidence({ observedAt: campaignEnd })).facts?.ends_at).toBe(campaignEnd);
+  expect(assessPriceEvidence(await campaignEvidence({ observedAt: '2026-12-06T15:00:00.000Z' })).outcome).toBe('unsupported_deadline');
+  for (const observedAt of ['2026-12-31T14:59:59.999Z', '2026-12-31T15:00:00.000Z']) {
+    expect(assessPriceEvidence(await campaignEvidence({ period: '[12/29~01/03]', observedAt })).facts?.ends_at).toBe('2027-01-03T14:59:59.999Z');
+  }
+  for (const period of ['[12/03~12/06]', '[11/31~12/06]', '[12/06~11/27]', '안내 [11/27~12/06]', '마감일: 12/06']) {
+    expect(assessPriceEvidence(await campaignEvidence({ period })).outcome).toBe('unsupported_deadline');
+  }
+});
+
+test('the retail labels still require exact, unambiguous product prices and dates', async () => {
+  for (const sale of ['698,000원', '배송비 698,000원', '할부 판매가격698,000원', '액세서리\n판매가격698,000원']) {
+    expect(assessPriceEvidence(await campaignEvidence({ sale })).outcome).toBe('unsupported_offer_price');
+  }
+  for (const regular of ['990,000원', '판매가 990,000원']) {
+    expect(assessPriceEvidence(await campaignEvidence({ regular })).outcome).toBe('unsupported_list_price');
+  }
+  const evidence = await campaignEvidence();
+  for (const reading of evidence.offer!.readings) reading!.amount = 698001;
+  expect(assessPriceEvidence(evidence).outcome).toBe('unsupported_offer_price');
+  const inventedDate = await campaignEvidence({ periodQuote: '[11/27~12/07]' });
+  for (const reading of inventedDate.offer!.readings) reading!.deadline!.start = inventedDate.offer!.source.text.indexOf(campaignTitle);
+  expect(assessPriceEvidence(inventedDate).outcome).toBe('unsupported_deadline');
+  expect(assessPriceEvidence(await campaignEvidence({
+    period: `${campaignTitle}\n판매 기간: 11/27~12/07`, periodQuote: '[11/27~12/06]',
+  })).outcome).toBe('unsupported_deadline');
 });
 
 test('Threads verifies exact author and post ID, rejects login walls, and checks authority before redirects', async () => {

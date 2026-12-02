@@ -52,14 +52,19 @@ export function canonicalUrl(raw: string, offer = false): string {
     return u.href;
   }
   const pangpang = pangpangPost && entries.length === 1 && entries[0][0] === 'source' && entries[0][1] === 'home';
+  // These public product routes use query parameters as their product identity.
+  const publicRetailPage = u.hostname === 'www.ssg.com' && path === '/item/dealItemView.ssg' && entries.length === 3 &&
+    /^\d{13}$/.test(u.searchParams.get('itemId') ?? '') && /^\d{4}$/.test(u.searchParams.get('salestrNo') ?? '') &&
+    /^\d{4}$/.test(u.searchParams.get('siteNo') ?? '') || u.hostname === 'www.babyseatmall.net' && path === '/' &&
+    entries.length === 2 && u.searchParams.get('act') === 'shop.goods_view' && /^\d{1,8}$/.test(u.searchParams.get('CM') ?? '');
   const params: [string,string][] = [];
   for (const [k,v] of entries) {
     if (pangpang || /^(?:utm_.+|fbclid|gclid|igshid|ref|from|share)$/i.test(k)) continue;
     const productKey = offer && /^(?:product_?id|product_no|goods_?no|item_?id|pack_content_id|iniCategory|thisCategory|variant|sku|option_id|categoryId|nt_detail)$/i.test(k);
     const publicSearch = offer && /(?:^|\.)threads\.(?:net|com)$/.test(u.hostname) && u.pathname === '/search' && k === 'q';
-    if (!(SUPPORTED_QUERY_KEY.test(k) || productKey || publicSearch) ||
+    if (!(SUPPORTED_QUERY_KEY.test(k) || productKey || publicSearch || publicRetailPage) ||
         !(publicSearch ? /^[\p{L}\p{N}_ .#-]{1,60}$/u : /^[\p{L}\p{N}_.-]{1,60}$/u).test(v)) throw new Error('unsafe_url');
-    if (filterText(v,200) !== v) throw new Error('private_url');
+    if (!publicRetailPage && filterText(v,200) !== v) throw new Error('private_url');
     params.push([k,v]);
   }
   params.sort(([a],[b])=>a.localeCompare(b));

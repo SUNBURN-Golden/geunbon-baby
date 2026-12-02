@@ -258,7 +258,7 @@ export function evaluateProduct(input: {
     if (start && start >= prices.ends_at) failures.add('schedule_unproven');
   }
   if (region.badge?.value === 'closed' || prices && Date.parse(prices.ends_at) < input.now) failures.add('ended');
-  const deadline = offerDeadlinePrecision(priceEvidence?.offer?.readings[0] ?? null);
+  const deadline = offerDeadlinePrecision(priceEvidence?.offer?.readings[0] ?? null, priceEvidence?.offer?.source.observed_at);
   const facts: OfferFacts | null = model && seller && offer && prices && deadline ? {
     ...prices, model_id: model.id, brand: model.brand, model: model.name, category: model.category,
     title: [model.brand, model.name].join(' ').slice(0, 200), seller_url: seller, seller_handle: sellerHandle(seller), source_url: offer,

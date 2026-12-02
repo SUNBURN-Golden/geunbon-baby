@@ -143,7 +143,7 @@ export async function importHistory(db: D1Database, raw: unknown) {
       (id,target_kind,target_id,target_revision,outcome,body,created_at,observed_at)
       VALUES (?,'deal',?,?,'verified',?,?,?)`,recordedProof,id,source.revision_key,JSON.stringify(proof),now,offer.observed_at));
     const payload = { title, source_url:source.source_url, locator, seller_url:sellerUrl, evidence_ref:offer.hash, round,
-      scope:component ? 'component' : undefined, deadline:facts.ends_at, precision:offerDeadlinePrecision(proof.offer.readings[0]),
+      scope:component ? 'component' : undefined, deadline:facts.ends_at, precision:offerDeadlinePrecision(proof.offer.readings[0], offer.observed_at),
       ...(source.precision === 'day' ? { observed_day:source.observed_at } : {}) };
     if (!instant(decisionAt)) return reject('invalid_observation_date');
     writes.push(statement(db,`INSERT INTO history_operations
