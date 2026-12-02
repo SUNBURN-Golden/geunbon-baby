@@ -1,6 +1,7 @@
 import { expect, test } from 'vitest';
 import { privacyFilter, aiData } from '../crawler/src/privacy-filter';
-import { canonicalUrl, filterText } from '../shared/privacy-rules';
+import { canonicalUrl, filterChanged, filterText } from '../shared/privacy-rules';
+import { offerText } from '../shared/verified-offer';
 import { extractFacts } from '../shared/fact-extract';
 import { dedupKey } from '../crawler/src/dedup';
 import { intake, fixture, price, source } from './helpers/collector';
@@ -16,12 +17,39 @@ test('every persisted field and AI data boundary removes private data and comman
 });
 
 test.each(['https://gear.example.org/direct/secret','https://127.0.0.1/x','https://gear.example.org/user/private@example.org','https://gear.example.org/model/010-1234-5678','https://user:secret@gear.example.org/a'])('unsafe candidate URL is rejected: %s',url=>expect(()=>canonicalUrl(url)).toThrow());
+const ssgCampaign = 'https://www.ssg.com/item/dealItemView.ssg?itemId=1000886333521&salestrNo=1002&siteNo=6009';
+const babyseatmallProduct = 'https://www.babyseatmall.net/?act=shop.goods_view&CM=11695';
 test.each([
  ['https://www.ssg.com/item/dealItemView.ssg?siteNo=6009&salestrNo=1002&itemId=1000886333521',
-  'https://www.ssg.com/item/dealItemView.ssg?itemId=1000886333521&salestrNo=1002&siteNo=6009'],
- ['https://www.babyseatmall.net/?CM=11695&act=shop.goods_view', 'https://www.babyseatmall.net/?act=shop.goods_view&CM=11695'],
+  ssgCampaign],
+ ['https://www.babyseatmall.net/?CM=11695&act=shop.goods_view', babyseatmallProduct],
 ])('public product query parameters preserve the product identity', (input, expected) => {
  expect(canonicalUrl(input)).toBe(expected);
+});
+test.each([ssgCampaign, babyseatmallProduct, ssgCampaign.replace('1000886333521', '0101234567890')])(
+ 'canonical public product URLs pass text and offer metadata filtering: %s', url => {
+  expect(filterText(url)).toBe(url);
+  expect(filterChanged(url)).toBe(false);
+  expect(offerText(url, 2048)).toBe(true);
+  expect(filterText(`상품 (${url}), 4111 1111 1111 1111`)).toBe(`상품 (${url}), [redacted]`);
+ },
+);
+test.each(['1000886333521', '4111111111111111', '4111 1111 1111 1111'])('standalone card-shaped text is redacted: %s', value => {
+ expect(filterText(value)).toBe('[redacted]');
+ expect(filterChanged(value)).toBe(true);
+ expect(offerText(value, 2048)).toBe(false);
+});
+test.each([
+ ssgCampaign.replace('/item/dealItemView.ssg', '/item/itemView.ssg'),
+ ssgCampaign.replace('www.ssg.com', 'www.ssg.com.example.org'),
+ `${ssgCampaign}&id=4111111111111111`,
+ `${ssgCampaign}#4111111111111111`,
+ `https://example.org/?next=${ssgCampaign}`,
+])('unapproved URL text still redacts card-shaped numbers: %s', url => {
+ expect(filterText(url)).toContain('[redacted]');
+ expect(filterText(url)).not.toContain('1000886333521');
+ expect(filterText(url)).not.toContain('4111111111111111');
+ expect(offerText(url, 2048)).toBe(false);
 });
 test.each([
  'https://www.ssg.com/item/itemView.ssg?itemId=1000886333521&salestrNo=1002&siteNo=6009',
