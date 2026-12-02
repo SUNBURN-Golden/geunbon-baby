@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { digest, PRICE_MODELS, PRICE_VERIFIER, type Configuration, type PriceEvidence, type Reading } from '../../shared/deal-price-evidence';
+import { digest, PRICE_MODELS, PRICE_VERIFIER, type Configuration, type PriceEvidence, type Reading, type Span } from '../../shared/deal-price-evidence';
 import { productText } from '../../crawler/src/deal-prices/verify';
 
 const fixture = (name: string) => readFileSync(new URL(`../fixtures/verified-deal-prices/${name}.html`, import.meta.url), 'utf8');
@@ -19,7 +19,7 @@ export function mockReading(text: string, official: boolean): Reading {
     return { start: text.indexOf(quote), quote };
   };
   const labels = { brand: '브랜드', model: '모델', generation: '세대', option: '옵션', quantity: '수량', bundle: '구성' };
-  const identity = Object.fromEntries(Object.entries(labels).map(([key, label]) => [key, span(label + ':')])) as NonNullable<Reading['identity']>;
+  const identity = Object.fromEntries(Object.entries(labels).map(([key, label]) => [key, span(label + ':')])) as Record<keyof Configuration, Span>;
   const configuration = Object.fromEntries(Object.entries(identity).map(([key, evidence]) => [key, evidence.quote.split(': ')[1]])) as Configuration;
   const price = span(official ? '정가:' : text.includes('전체 공구가:') ? '전체 공구가:' : '공구가:');
   const deadlineLabel = ['마감일:', '공구기간:', '기간:'].find(label => text.split('\n').some(line => line.startsWith(label)));
