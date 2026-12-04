@@ -1,6 +1,7 @@
+import { setTimeout as wait } from 'node:timers/promises';
 import { digest } from '../../../shared/deal-price-evidence';
 import {
-  CLOSE_OFFER, INVALIDATE_OFFER, offerCandidateId, offerDigestFields, offerHash, offerRegionDigest, PROMOTE_OFFER, RETAIL_RECHECK_BATCH,
+  CLOSE_OFFER, INVALIDATE_OFFER, OFFER_FRESHNESS_MS, offerCandidateId, offerDigestFields, offerHash, offerRegionDigest, PROMOTE_OFFER, RETAIL_RECHECK_BATCH,
   type OfferClaim, type OfferPayload, type RetailRecheckTarget, type VerifiedOffer,
 } from '../../../shared/verified-offer';
 import type { CollectorStore } from '../store';
@@ -42,6 +43,13 @@ export async function runRetailRecheck({ store, config, origin, transport, site:
   const readRetail = publicReader(store, config, requests);
   const readWithRobots = publicReader(store, config, requests, 'AgamajungCollector');
   const now = () => new Date(store.now()).toISOString();
+  let siteClockLag = 0;
+  const commitWhenCurrent = async (offer: OfferPayload, action: OfferClaim['action']) => {
+    const delay = Date.parse(offer.checked_at) + siteClockLag - store.now();
+    // Preserve the capture timestamps and wait for the site's clock before sending.
+    if (delay > 0) await wait(delay, undefined, { signal });
+    return commit(site, offer, action, signal);
+  };
   const fetchDocument = async (url: string, official = false) => {
     const { hostname } = new URL(url);
     if (sourceLimits(config, hostname).max_pages === 0) throw new TransportError('source_blocked');
@@ -73,13 +81,13 @@ export async function runRetailRecheck({ store, config, origin, transport, site:
       signal?.throwIfAborted();
       if (!target.needs_hide) return gate;
       const checked_at = now();
-      const result = await commit(site, await seal({
+      const result = await commitWhenCurrent(await seal({
         kind: prior.kind, offer_id: prior.offer_id, offer_key: prior.offer_key, campaign_key: prior.campaign_key,
         ...version, digest: '', locator: prior.locator, checked_at, content_digest: await offerHash([urls.offer, gate, checked_at]),
         previous_digest: target.digest,
         failure: { title: prior.facts.title, source_url: urls.offer, gates: [gate], evidence: '',
           retry_at: new Date(store.now() + RETAIL_RECHECK_POLL_MS).toISOString() },
-      }), INVALIDATE_OFFER, signal);
+      }), INVALIDATE_OFFER);
       return result === 'committed' ? gate : result;
     };
     let sales: Awaited<ReturnType<typeof retailOffer>>;
@@ -100,7 +108,7 @@ export async function runRetailRecheck({ store, config, origin, transport, site:
         closure: { text: sales.closure, hash: await digest(sales.closure) },
         liveness: { ...closedRegion, checked_at, product_digest: content_digest },
       });
-      const result = await commit(site, closed, CLOSE_OFFER, signal);
+      const result = await commitWhenCurrent(closed, CLOSE_OFFER);
       return result === 'committed' ? 'source_ended' : result;
     }
     if (!('offer' in sales) || !sales.offer) return failure('offer_quotes_unverified');
@@ -125,7 +133,7 @@ export async function runRetailRecheck({ store, config, origin, transport, site:
       price_evidence: prices.evidence, metadata,
       liveness: { ...region, checked_at, product_digest: content_digest },
     });
-    const result = await commit(site, offer, PROMOTE_OFFER, signal);
+    const result = await commitWhenCurrent(offer, PROMOTE_OFFER);
     return result === 'committed' ? changed ? 'updated' : 'verified' : result;
   }
 
@@ -139,6 +147,9 @@ export async function runRetailRecheck({ store, config, origin, transport, site:
     if (response.status !== 200 || !Array.isArray(response.data)) throw new Error('retail_recheck_targets_unavailable');
     const targets = response.data as RetailRecheckTarget[];
     if (!targets.length) break;
+    const siteTime = Date.parse(response.date ?? '');
+    if (Number.isFinite(siteTime)) siteClockLag = Math.max(0, store.now() - siteTime);
+    if (siteClockLag >= OFFER_FRESHNESS_MS) throw new Error('retail_recheck_site_clock');
     if (!catalogRevision) {
       const catalog = await requests(new URL('/api/v1/models', origin).href, { lane: 'service', signal });
       const snapshot = catalog.status === 200 && catalogSnapshot(JSON.parse(catalog.body).data);
