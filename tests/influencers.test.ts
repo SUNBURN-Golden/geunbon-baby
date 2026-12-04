@@ -45,6 +45,24 @@ function expectPublicCopy(html: string) {
   expect(decoded.replace(/<[^>]*>/gu, '') + accessible).not.toMatch(/검수|게시|목록|\uacc4\uae09|사업자\s*(?:등록|번호)|대표자|[#＃]|인공지능|AI 생성|AI가/iu);
 }
 
+// Link names come from their contents: visible text stays in order and hidden context only adds words.
+function expectLinkName(html: string, href: string, visible: string, accessible: string) {
+  const links = [...html.matchAll(/<a\b[^>]*>[\s\S]*?<\/a>/gu)]
+    .map(match => match[0]).filter(link => link.includes(`href="${href}"`));
+  expect(links).toHaveLength(1);
+  const link = links[0];
+  expect(link).not.toContain('aria-label=');
+  const contents = link.replace(/<span[^>]*aria-hidden="true"[^>]*>[\s\S]*?<\/span>/gu, '');
+  const text = (markup: string) => markup.replace(/<[^>]*>/gu, '')
+    .replace(/&#(?:x([a-f0-9]+)|([0-9]+));/giu, (_, hex, decimal) =>
+      String.fromCodePoint(parseInt(hex ?? decimal, hex ? 16 : 10)))
+    .replace(/&quot;/gu, '"').replace(/&amp;/gu, '&').replace(/&lt;/gu, '<').replace(/&gt;/gu, '>')
+    .replace(/\s+/gu, ' ').trim();
+  const visibleContents = contents.replace(new RegExp(`<span class="${styles.srOnly}">[^<]*</span>`, 'gu'), ' ');
+  expect(text(visibleContents)).toBe(visible);
+  expect(text(contents)).toBe(accessible);
+}
+
 test('follower counts go in descending bands and missing counts go last', () => {
   expect([1_000_000, 999_999, 500_000, 499_999, 300_000, 299_999, 200_000, 199_999, 150_000, 149_999,
     100_000, 99_999, 70_000, 69_999, 50_000, 49_999, 30_000, 29_999, 20_000, 19_999, 10_000, 9_999, 0, null]
@@ -118,7 +136,7 @@ test('the rendered pyramid links to every profile and public metadata avoids for
     if (name) expect(heading).toContain(`>${name}</span>`);
   }
   // Per-person dates/categories moved off the pyramid; the observed date remains on the profile.
-  expect(html).toContain('aria-label="주원맘, 팔로워 12.3만"');
+  expectLinkName(html, influencerHref('oxo._.dduddu'), '주원맘 12.3만', '주원맘 팔로워 12.3만');
   expect(html).toContain('>12.3만</span>');
   expect(html).not.toContain('<time');
   expect(html).not.toMatch(/약 |2,331,200/u);
@@ -142,10 +160,11 @@ test('the rendered pyramid links to every profile and public metadata avoids for
     const link = InfluencerChip({ account });
     expect(link.props.prefetch).toBe(false);
     expect(link.props.title).toBe(influencerName(account));
-    expect(link.props['aria-label']).toBe(influencerProfileLabel(influencerShortName(account),
-      account.followers === null ? influencerBandLabels.range.label : compactFollowers(account)));
+    // Cover all 60 tiles, including unknown counts, without replacing any visible name or number.
+    expectLinkName(renderToStaticMarkup(link), influencerHref(handle),
+      `${influencerShortName(account)} ${compactFollowers(account)}`,
+      `${influencerShortName(account)} ${followersLabel} ${compactFollowers(account)}`);
     expectPublicCopy(renderToStaticMarkup(link));
-    expect(link.props['aria-label']).not.toMatch(/[#＃]/u);
     expect(JSON.stringify(await generateMetadata(pageProps(handle)))).not.toMatch(forbidden);
   }
 });
@@ -172,6 +191,8 @@ test('pages, navigation, sitemap and metadata exclude the retired naming', async
       expect(detailMetadata).toMatchObject({ title, openGraph: { title }, twitter: { title } });
       expect(profile).not.toMatch(legacyNaming);
       expect(JSON.stringify(detailMetadata)).not.toMatch(legacyNaming);
+      expectLinkName(profile, `https://www.instagram.com/${handle}/`, `@${handle} ↗`,
+        `@${handle} ↗ · Instagram, 새 창에서 열려요`);
       expectPublicCopy(profile);
     }
     expect(influencerProfileLabel('샘플', '12.3만')).toBe(`샘플, ${followersLabel} 12.3만`);
@@ -227,7 +248,7 @@ test('live deals join via Instagram ownership, with friendly empty results and l
     expect(page).toContain('<dt>정가</dt><dd><s>400,000원</s></dd>');
     expect(page).toContain('<span aria-hidden="true"><strong>20%</strong><span>싸요</span></span>');
     expect(page.match(/정가보다 20% 싸요/gu)).toHaveLength(1);
-    expect(page).toContain('>구매하기</a>');
+    expectLinkName(page, 'https://www.instagram.com/p/live/', '구매하기', '구매하기 · 아기 의자, 새 창에서 열려요');
     expect(page).toContain(`<small>${dealsCopy.ad}</small>`);
     expect(page).toContain('href="https://www.instagram.com/p/live/" target="_blank" rel="nofollow noopener"');
     expectPublicCopy(page);
@@ -281,7 +302,7 @@ test.each(['유모차 계급도', 'AI가 추천하는 아기 의자', '인공지
   'deal title %s uses safe copy in the heading and purchase label', title => {
     const html = renderDeal({ title });
     expect(html).toContain('<h3>육아용품</h3>');
-    expect(html).toContain('aria-label="육아용품, 구매하기, 새 창에서 열려요"');
+    expectLinkName(html, presentationDeal.source_url, '구매하기', '구매하기 · 육아용품, 새 창에서 열려요');
     expectPublicCopy(html);
   },
 );
@@ -290,7 +311,7 @@ test.each(['아기 의자', 'Baby chair', 'Air 유모차'])(
   'deal title %s remains intact in the heading and purchase label', title => {
     const html = renderDeal({ title });
     expect(html).toContain(`<h3>${title}</h3>`);
-    expect(html).toContain(`aria-label="${title}, 구매하기, 새 창에서 열려요"`);
+    expectLinkName(html, presentationDeal.source_url, '구매하기', `구매하기 · ${title}, 새 창에서 열려요`);
     expectPublicCopy(html);
   },
 );
@@ -330,7 +351,7 @@ test('deal presentation keeps discounts accessible once, including fractional an
   for (const deal_price_krw of [40_000, 45_000]) {
     const html = renderDeal({ deal_price_krw });
     expect(html).not.toMatch(/정가보다|싸요|저렴해요/u);
-    expect(html).toContain('>구매하기</a>');
+    expectLinkName(html, presentationDeal.source_url, '구매하기', '구매하기 · 아기 의자, 새 창에서 열려요');
   }
   expect(renderDeal({ title: '대표자 홍길동 #공구' })).not.toMatch(forbidden);
   expect(renderDeal({ title: '' })).toContain('<h3>육아용품</h3>');

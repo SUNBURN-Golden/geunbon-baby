@@ -7,7 +7,7 @@ import {
   canShowInfluencerDeals, compactFollowers, findInfluencer, influencerHref, influencerName, tierBandKey,
 } from '../../../lib/influencers';
 import {
-  followersLabel, influencerInstagramLabel, influencerProfileDescription, influencersBackLink,
+  followersLabel, influencerProfileDescription, influencersBackLink,
   influencersTitle, shortFollowersFootnote,
 } from '../../../lib/influencer-labels';
 import { siteOrigin } from '../../../lib/public-xml';
@@ -47,9 +47,8 @@ export default async function InfluencerDetailPage({ params }: PageProps) {
       <Avatar account={account} size="profile" />
       <div className={styles.profileInfo}>
         <h1>{influencerName(account)}</h1>
-        <a className={styles.instagram} href={`https://www.instagram.com/${account.handle}/`} target="_blank" rel="noopener"
-          aria-label={influencerInstagramLabel(account.handle)}>
-          @{account.handle} ↗
+        <a className={styles.instagram} href={`https://www.instagram.com/${account.handle}/`} target="_blank" rel="noopener">
+          @{account.handle} ↗<span className={styles.srOnly}> · Instagram, 새 창에서 열려요</span>
         </a>
         <p className={styles.followerTotal}>{followersLabel}
           <strong data-uncounted={account.followers === null || undefined}>{compactFollowers(account)}</strong>

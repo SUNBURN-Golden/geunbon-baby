@@ -3,7 +3,7 @@ import { money } from '../../lib/data';
 import { formatDealDate, priceGap, type InfluencerDeal } from '../../lib/deals';
 import { dealsCopy } from '../../lib/deals-copy';
 import { compactFollowers, influencerHref, influencerInitial, influencerName, influencerShortName, tierBandKey, type Influencer } from '../../lib/influencers';
-import { influencerBandLabels, influencerProfileLabel } from '../../lib/influencer-labels';
+import { followersLabel } from '../../lib/influencer-labels';
 import { cleanInfluencerText } from '../../shared/influencer-copy.mjs';
 import styles from './influencers.module.css';
 
@@ -29,11 +29,10 @@ export function InfluencerChip({ account }: { account: Influencer }) {
   const name = influencerShortName(account);
   const followers = compactFollowers(account);
   return <Link className={styles.chip} href={influencerHref(account.handle)} prefetch={false}
-    data-band={tierBandKey(account)} title={influencerName(account)}
-    aria-label={influencerProfileLabel(name, account.followers === null ? influencerBandLabels.range.label : followers)}>
+    data-band={tierBandKey(account)} title={influencerName(account)}>
     <Avatar account={account} />
     <strong>{name}</strong>
-    <span className={styles.followers}>{followers}</span>
+    <span className={styles.followers}><span className={styles.srOnly}> {followersLabel} </span>{followers}</span>
   </Link>;
 }
 
@@ -81,8 +80,9 @@ export function InfluencerDeals({ deals }: { deals: InfluencerDeal[] }) {
               <DealTime value={deal.ends_at} includeYear={includeYear} />
             </p>
             <div className={styles.purchase}>
-              <a className={styles.buy} href={deal.source_url} target="_blank" rel="nofollow noopener"
-                aria-label={`${title}, 구매하기, 새 창에서 열려요`}>구매하기</a>
+              <a className={styles.buy} href={deal.source_url} target="_blank" rel="nofollow noopener">
+                구매하기<span className={styles.srOnly}> · {title}, 새 창에서 열려요</span>
+              </a>
               <small>{dealsCopy.ad}</small>
             </div>
           </li>;
