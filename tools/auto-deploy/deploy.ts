@@ -1,17 +1,18 @@
 import { randomUUID } from 'node:crypto';
-import { lstatSync, readFileSync, rmSync } from 'node:fs';
+import { lstatSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   atomicWrite, DeployError, errorCode, finishAppend, isSha, readState, prepareAppend,
   type Attempt, type CrawlerSnapshot, type Migration, type Phase,
 } from './state';
 import { runtimePath } from './git';
+import { isRuntimePath } from './runtime';
 import { uploadVersion } from './site';
 
 export type Adapters = {
   prepare(path: string, sha: string): Promise<void>;
   verify(path: string, sha: string): Promise<void>;
-  remove(path: string, sha: string): Promise<void>;
+  remove(path: string, current: Adapters['current']): Promise<boolean>;
   fetch(): Promise<string>;
   validate(path: string, report: (name: string) => void): Promise<void>;
   copy(before: string | null, after: string): Promise<string>;
@@ -111,23 +112,45 @@ export function deployer(root: string, runtime: string, ops: Adapters, log: (cod
     }
   }
 
-  async function retain(sha: string | null) {
+  function retainedPaths() {
+    if (state.attempt || !state.lastDeployed ||
+        state.lastSite !== state.lastDeployed || state.lastCrawler !== state.lastDeployed) return null;
     const current = ops.current();
-    const keep = new Set(state.successful.filter(path => path !== current).slice(0, 3));
-    if (current) keep.add(current);
-    if (sha && (state.retry?.sha === sha || state.lastSite === sha && state.lastCrawler !== sha)) keep.add(runtimePath(runtime, sha));
-    if (state.attempt) {
-      keep.add(state.attempt.path);
-      const snapshot = state.attempt.crawler;
-      if (snapshot?.link) keep.add(snapshot.link);
-      for (const app of snapshot?.apps ?? []) keep.add(app.root);
-    }
-    if (state.instagramRoot) keep.add(state.instagramRoot);
-    for (const [path, sha] of Object.entries(state.owned)) {
-      if (keep.has(path)) continue;
-      await ops.remove(path, sha);
+    if (current !== runtimePath(runtime, state.lastDeployed)) return null;
+    const rollback = state.successful.find(path => isRuntimePath(runtime, path) && path !== current);
+    return new Set([current, rollback, state.instagramRoot]);
+  }
+
+  async function finishPrune(path: string) {
+    const keep = retainedPaths();
+    const removed = keep && !keep.has(path) && isRuntimePath(runtime, path) && await ops.remove(path, ops.current);
+    if (removed) {
+      const sha = state.owned[path] ?? null;
       delete state.owned[path];
-      save();
+      if (state.prune === path) {
+        state.event = { text: JSON.stringify({ status: 'runtime_pruned', path, sha }) + '\n' };
+      }
+    }
+    if (state.prune === path) delete state.prune;
+    save();
+  }
+
+  async function retain() {
+    const keep = retainedPaths();
+    if (!keep) return;
+    const directories = new Set(readdirSync(runtime, { withFileTypes: true })
+      .filter(entry => entry.isDirectory()).map(entry => join(runtime, entry.name)));
+    const candidates = new Set([...directories, ...Object.keys(state.owned)]);
+    for (const path of candidates) {
+      if (keep.has(path) || !isRuntimePath(runtime, path)) continue;
+      if (directories.has(path)) {
+        // Persist the deletion intent before touching the tree so a restart
+        // can finish the owned-map update and append one audit record.
+        state.prune = path;
+        save();
+      }
+      await finishPrune(path);
+      flushEvent();
     }
   }
 
@@ -278,6 +301,14 @@ export function deployer(root: string, runtime: string, ops: Adapters, log: (cod
         state.rejected = null;
         save();
       }
+      if (state.prune && !state.attempt) {
+        try { await finishPrune(state.prune); }
+        catch (error) {
+          if (error instanceof StateWriteError) throw error;
+          log('runtime_retention_pending');
+        }
+        flushEvent();
+      }
       let a = state.attempt;
       if (a && sha && sha !== a.sha && ['prepare', 'crawler'].includes(a.phase)) {
         terminal(a, 'superseded');
@@ -293,12 +324,15 @@ export function deployer(root: string, runtime: string, ops: Adapters, log: (cod
         state.attempt = a;
         save();
       }
+      const lastDeployed = state.lastDeployed;
       if (a && !(state.retry?.sha === a.sha && state.retry.at > now()) && (sha || recoverablePhases.has(a.phase))) {
         await processAttempt(a);
         flushEvent();
       }
-      try { await retain(sha); }
-      catch { log('runtime_retention_pending'); }
+      if (!state.prune && (sha === state.lastDeployed || lastDeployed !== state.lastDeployed)) {
+        try { await retain(); }
+        catch { log('runtime_retention_pending'); }
+      }
     },
   };
 }

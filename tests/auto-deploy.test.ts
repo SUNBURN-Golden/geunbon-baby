@@ -9,6 +9,7 @@ import { deployer, type Adapters } from '../tools/auto-deploy/deploy';
 import { command, type Command } from '../tools/auto-deploy/command';
 import { crawlerAdapter, currentTarget, quietWindow, switchRuntime } from '../tools/auto-deploy/crawler';
 import { gitAdapter, runtimePath } from '../tools/auto-deploy/git';
+import { hasRuntimeMount, runtimeInUse } from '../tools/auto-deploy/runtime';
 import { siteAdapter, siteProbe, uploadVersion } from '../tools/auto-deploy/site';
 import { atomicWrite, DeployError, readState } from '../tools/auto-deploy/state';
 import { loadCrawlerEnv, readCrawlerEnv } from '../crawler/managed-env.mjs';
@@ -29,7 +30,7 @@ function fixture() {
     fetch: vi.fn(async () => sha),
     prepare: vi.fn<Adapters['prepare']>(async () => {}),
     verify: vi.fn<Adapters['verify']>(async () => {}),
-    remove: vi.fn<Adapters['remove']>(async () => {}),
+    remove: vi.fn<Adapters['remove']>(async () => true),
     validate: vi.fn(async (_path: string, report: (step: string) => void) => { report('tests'); }),
     copy: vi.fn<Adapters['copy']>(async () => '\nChanged copy\n'),
     serving: vi.fn(async () => version),
@@ -39,7 +40,7 @@ function fixture() {
     promote: vi.fn<Adapters['promote']>(async (_, promoted) => { version = promoted; }),
     health: vi.fn<Adapters['health']>(async () => true),
     rollback: vi.fn(async () => { version = previous; }),
-    preflight: vi.fn(async () => snapshot),
+    preflight: vi.fn<Adapters['preflight']>(async () => snapshot),
     current: vi.fn<Adapters['current']>(() => null),
     cutover: vi.fn(async () => {}),
     restore: vi.fn(async () => {}),
@@ -200,19 +201,101 @@ test('a crawler failure restores the prior runtime while keeping the site health
   expect(f.state().lastDeployed).toBe(first);
 });
 
-test('retains the current and three previous successful runtimes and removes only recorded paths', async () => {
+test('prunes after verified cutover and keeps the current and previous successful releases', async () => {
   const f = fixture(), state = f.state();
-  const releases = ['a', 'b', 'c', 'd', 'e'].map(character => character.repeat(40));
-  const paths = releases.map(sha => runtimePath(f.runtime, sha));
-  state.lastSite = first;
-  state.lastCrawler = first;
-  state.lastDeployed = first;
-  state.successful = paths.slice(0, 4);
-  for (const [i, path] of paths.entries()) state.owned[path] = releases[i];
-  f.ops.current.mockReturnValue(paths[0]);
+  const older = 'c'.repeat(40), stale = 'd'.repeat(40);
+  const [current, rollback, old, missing] = [first, second, older, stale].map(sha => runtimePath(f.runtime, sha));
+  const orphan = join(f.runtime, 'main-orphan'), outside = join(f.root, 'main-outside');
+  for (const path of [rollback, old, orphan, outside, join(f.runtime, 'backups')]) mkdirSync(path);
+  const link = join(f.runtime, 'main-alias');
+  symlinkSync(outside, link);
+  state.lastSite = state.lastCrawler = state.lastDeployed = second;
+  state.successful = [rollback, old];
+  state.owned = { [rollback]: second, [old]: older, [missing]: stale, [outside]: stale, [link]: stale };
+  f.ops.current.mockReturnValue(rollback);
+  f.ops.cutover.mockImplementationOnce(async () => {
+    expect(f.ops.remove).not.toHaveBeenCalled();
+    mkdirSync(current);
+    f.ops.current.mockReturnValue(current);
+  });
+  f.ops.remove.mockImplementation(async path => {
+    if (path === link) return false;
+    rmSync(path, { recursive: true, force: true });
+    return true;
+  });
   atomicWrite(join(f.root, 'state.json'), state);
   await f.deployment().poll();
-  expect(f.ops.remove.mock.calls).toEqual([[paths[4], releases[4]]]);
+  expect(f.ops.remove.mock.calls.map(([path]) => path).sort()).toEqual([old, orphan, missing, link].sort());
+  expect(readdirSync(f.runtime).sort()).toEqual(['backups', basename(link), basename(current), basename(rollback)].sort());
+  expect(f.state().owned).toEqual({ [current]: first, [rollback]: second, [outside]: stale, [link]: stale });
+  expect(f.events()).toMatchObject([
+    { status: 'deployed', sha: first },
+    { status: 'runtime_pruned', sha: older, path: old },
+    { status: 'runtime_pruned', sha: null, path: orphan },
+  ]);
+  expect(existsSync(outside)).toBe(true);
+});
+
+test('retries a busy runtime on a later idle poll without blocking other deletions', async () => {
+  const f = fixture(), state = f.state();
+  const current = runtimePath(f.runtime, first), busy = join(f.runtime, 'main-busy'), stale = join(f.runtime, 'main-stale');
+  for (const path of [current, busy, stale]) mkdirSync(path);
+  state.lastSite = state.lastCrawler = state.lastDeployed = first;
+  state.successful = [current];
+  f.ops.current.mockReturnValue(current);
+  let inUse = true;
+  f.ops.remove.mockImplementation(async path => {
+    if (inUse && path === busy) return false;
+    rmSync(path, { recursive: true, force: true });
+    return true;
+  });
+  atomicWrite(join(f.root, 'state.json'), state);
+  await f.deployment().poll();
+  expect(f.events().map(event => event.path)).toEqual([stale]);
+  expect(existsSync(busy)).toBe(true);
+  inUse = false;
+  await f.deployment().poll();
+  expect(f.events().map(event => event.path)).toEqual([stale, busy]);
+  expect(readdirSync(f.runtime)).toEqual([basename(current)]);
+});
+
+test('does not prune during an attempt or after a rejected cutover', async () => {
+  const f = fixture(), state = f.state();
+  const current = runtimePath(f.runtime, first), preparing = runtimePath(f.runtime, second);
+  mkdirSync(current); mkdirSync(preparing); mkdirSync(join(f.runtime, 'main-stale'));
+  state.lastSite = state.lastCrawler = state.lastDeployed = first;
+  state.successful = [current];
+  state.attempt = { id: 'attempt', sha: second, path: preparing, phase: 'prepare', started: 0, steps: [], rollback: null };
+  state.retry = { sha: second, count: 1, at: 100 };
+  state.owned[preparing] = second;
+  f.setHead(second);
+  f.ops.current.mockReturnValue(current);
+  atomicWrite(join(f.root, 'state.json'), state);
+  await f.deployment().poll();
+  expect(f.state().attempt?.path).toBe(preparing);
+  expect(f.ops.remove).not.toHaveBeenCalled();
+  f.advance();
+  f.ops.preflight.mockResolvedValue({ link: current, apps: [], instagramRoot: null });
+  f.ops.cutover.mockRejectedValueOnce(new DeployError('crawler_cutover_waiting_for_jobs'));
+  await f.deployment().poll();
+  expect(f.events()).toMatchObject([{ status: 'partial' }]);
+  expect(f.ops.remove).not.toHaveBeenCalled();
+});
+
+test('reconciles a pruned tree and writes one audit record after a restart', async () => {
+  const f = fixture(), state = f.state();
+  const current = runtimePath(f.runtime, first), removed = runtimePath(f.runtime, second);
+  state.lastSite = state.lastCrawler = state.lastDeployed = first;
+  state.successful = [current];
+  state.owned[removed] = second;
+  state.prune = removed;
+  f.ops.current.mockReturnValue(current);
+  atomicWrite(join(f.root, 'state.json'), state);
+  await f.deployment().poll();
+  await f.deployment().poll();
+  expect(f.ops.remove).toHaveBeenCalledTimes(1);
+  expect(f.state().owned).toEqual({});
+  expect(f.events()).toEqual([{ status: 'runtime_pruned', sha: second, path: removed }]);
 });
 
 test.each([0, 5, 200])('recovers a staged audit append without duplication (%i bytes)', async count => {
@@ -392,7 +475,7 @@ test('copy audit includes changed Korean text, removed files, and the first snap
   rmSync(join(root, 'lib/auth-copy.ts'));
   writeFileSync(join(root, 'lib/site-copy.ts'), 'export const next = "새 문구";\n');
   git('add', '.'); git('commit', '-qm', 'fixture update');
-  const head = git('rev-parse', 'HEAD'), adapter = gitAdapter(command, join(root, '.git'), join(root, 'runtime'));
+  const head = git('rev-parse', 'HEAD'), adapter = gitAdapter(mockProcScan, join(root, '.git'), join(root, 'runtime'));
   const diff = await adapter.copy(base, head);
   for (const item of [base, head, 'rename from lib/copy/기존.ts', 'rename to lib/copy/이동.ts', '이전 문구', '새 문구']) expect(diff).toContain(item);
   expect(await adapter.copy(null, head)).toContain('First snapshot (no previous site SHA)');
@@ -400,8 +483,81 @@ test('copy audit includes changed Korean text, removed files, and the first snap
   await adapter.prepare(release, head);
   expect(readFileSync(join(release, 'lib/site-copy.ts'), 'utf8')).toContain('새 문구');
   await expect(adapter.verify(release, base)).rejects.toThrow('worktree_identity_mismatch');
-  await adapter.remove(release, head);
+  expect(await adapter.remove(release, () => null)).toBe(true);
   expect(existsSync(release)).toBe(false);
+});
+
+const mockProcScan: Command = (exe, args, options) => {
+  if (exe === '/usr/bin/sudo' || exe === '/usr/bin/python3') return Promise.resolve({ code: 0, stdout: 'clear\n' });
+  return command(exe, args, options);
+};
+
+test('git pruning preserves operator locks and recovers an incomplete add with an empty lock', async () => {
+  const root = tmp(), store = join(root, '.git'), runtime = join(root, 'runtime');
+  const git = (...args: string[]) => {
+    const result = spawnSync('git', ['-C', root, ...args], { encoding: 'utf8' });
+    expect(result.status, result.stderr).toBe(0);
+    return result.stdout.trim();
+  };
+  git('init', '-q');
+  git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'fixture', '--allow-empty');
+  const head = git('rev-parse', 'HEAD'), release = runtimePath(runtime, head);
+  const adapter = gitAdapter(mockProcScan, store, runtime);
+  await adapter.prepare(release, head);
+  git('worktree', 'lock', '--reason', 'operator', release);
+  expect(await adapter.remove(release, () => null)).toBe(false);
+  expect(existsSync(release)).toBe(true);
+  const metadata = join(store, 'worktrees', basename(release));
+  writeFileSync(join(metadata, 'locked'), '');
+  rmSync(join(metadata, 'HEAD'));
+  expect(await adapter.remove(release, () => null)).toBe(true);
+  expect(existsSync(release)).toBe(false);
+  expect(existsSync(metadata)).toBe(false);
+});
+
+test('prunes a plain runtime without following nested or top-level symlinks', async () => {
+  const root = tmp(), runtime = join(root, 'runtime'), outside = join(root, 'main-outside');
+  const release = join(runtime, 'main-old'), alias = join(runtime, 'main-alias');
+  mkdirSync(release, { recursive: true }); mkdirSync(outside);
+  symlinkSync(outside, alias);
+  symlinkSync(outside, join(release, 'nested'));
+  const adapter = gitAdapter(mockProcScan, join(root, '.git'), runtime);
+  await expect(adapter.remove(outside, () => null)).rejects.toThrow('runtime_path_invalid');
+  expect(await adapter.remove(alias, () => null)).toBe(false);
+  expect(await adapter.remove(release, () => release)).toBe(false);
+  expect(await adapter.remove(release, () => null)).toBe(true);
+  expect(readdirSync(runtime)).toEqual(['main-alias']);
+  expect(existsSync(outside)).toBe(true);
+});
+
+test.each(['cwd', 'exe', 'fd/7'])('checks procfs %s paths, including deleted references', async ref => {
+  const root = tmp(), release = join(root, 'main-old'), proc = join(root, 'proc');
+  const task = join(proc, '12/task/34');
+  mkdirSync(join(task, 'fd'), { recursive: true });
+  const run: Command = (_, args, options) => {
+    const pythonArgs = args.slice(args.indexOf('-I'));
+    pythonArgs[4] = proc;
+    return command('/usr/bin/python3', pythonArgs, options);
+  };
+  expect(await runtimeInUse(run, release)).toBe(false);
+  symlinkSync(release + '-other/file', join(task, ref));
+  expect(await runtimeInUse(run, release)).toBe(false);
+  rmSync(join(task, ref));
+  symlinkSync(ref === 'cwd' ? release + ' (deleted)' : join(release, 'file (deleted)'), join(task, ref));
+  expect(await runtimeInUse(run, release)).toBe(true);
+});
+
+test('keeps runtimes when the process scan is unavailable or finds a reference', async () => {
+  const root = tmp(), runtime = join(root, 'runtime'), release = join(runtime, 'main-old');
+  mkdirSync(release, { recursive: true });
+  const store = join(root, 'store');
+  const busy = gitAdapter(async () => ({ code: 0, stdout: 'busy\n' }), store, runtime);
+  const unavailable = gitAdapter(async () => ({ code: 1, stdout: '' }), store, runtime);
+  expect(await busy.remove(release, () => null)).toBe(false);
+  await expect(unavailable.remove(release, () => null)).rejects.toThrow('runtime_proc_scan_failed');
+  expect(existsSync(release)).toBe(true);
+  expect(hasRuntimeMount('/runtime/main-old', String.raw`1 0 0:1 / /runtime/main-old/dir\040with\040space rw`)).toBe(true);
+  expect(hasRuntimeMount('/runtime/main-old', '1 0 0:1 / /runtime/main-old-other rw')).toBe(false);
 });
 
 test('install dry run needs neither a repository nor a reachable PM2', () => {

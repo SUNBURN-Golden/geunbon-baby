@@ -46,6 +46,7 @@ export type State = {
   retry: { sha: string; count: number; at: number } | null;
   copy: Copy[];
   event: { text: string; append?: Append } | null;
+  prune?: string;
 };
 
 export function syncDirectory(path: string) {
