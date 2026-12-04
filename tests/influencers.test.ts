@@ -1,13 +1,17 @@
+import { readFileSync } from 'node:fs';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { expect, test, vi } from 'vitest';
 import InfluencersPage, { metadata } from '../app/influencers/page';
 import InfluencerDetailPage, { generateMetadata } from '../app/influencers/[handle]/page';
-import { discountText, noInfluencerDeals } from '../app/influencers/_components';
+import { Avatar, FollowerObservation, InfluencerChip, InfluencerDeals, discountText, noInfluencerDeals } from '../app/influencers/_components';
 import { GET as sitemap } from '../app/sitemap.xml/route';
 import publicData from '../data/influencer-tiers.json';
-import { activeDealsForInstagram } from '../lib/deals';
-import { followerBand, followersFootnote, influencerBands, influencerHref, influencers } from '../lib/influencers';
+import { influencerShortName, shortFollowersFootnote, tierBandKey } from '../app/influencers/_tiers';
+import styles from '../app/influencers/influencers.module.css';
+import { dealsCopy } from '../lib/deals-copy';
+import { activeDealsForInstagram, type InfluencerDeal } from '../lib/deals';
+import { compactFollowers, followerBand, influencerBands, influencerHref, influencerInitial, influencerName, influencers } from '../lib/influencers';
 import { assertPublicInfluencers, buildPublicInfluencers } from '../scripts/sync-influencers.mjs';
 import { legacy, migrate } from './helpers/deal-timestamps';
 import { seedPublicPrice } from './helpers/public-deal-fixture';
@@ -22,6 +26,15 @@ vi.mock('next/navigation', () => ({ notFound: () => { throw new Error('NEXT_NOT_
 
 const forbidden = /검수|게시|목록|사업자\s*(?:등록|번호)|대표자/u;
 const pageProps = (handle: string) => ({ params: Promise.resolve({ handle }) });
+
+function expectPublicCopy(html: string) {
+  expect(html).not.toMatch(forbidden);
+  const decoded = html.replace(/&#(?:x([a-f0-9]+)|([0-9]+));/giu, (_, hex, decimal) =>
+    String.fromCodePoint(parseInt(hex ?? decimal, hex ? 16 : 10)))
+    .replace(/&quot;/gu, '"').replace(/&amp;/gu, '&');
+  const accessible = [...decoded.matchAll(/(?:aria-label|alt|title)="([^"]*)"/gu)].map(match => match[1]).join(' ');
+  expect(decoded.replace(/<[^>]*>/gu, '') + accessible).not.toMatch(/검수|게시|목록|사업자\s*(?:등록|번호)|대표자|[#＃]|인공지능|AI 생성|AI가/iu);
+}
 
 test('follower counts go in descending bands and missing counts go last', () => {
   expect([1_000_000, 999_999, 500_000, 499_999, 300_000, 299_999, 200_000, 199_999, 150_000, 149_999,
@@ -85,12 +98,29 @@ test('the public snapshot and regenerated data exclude private fields and text',
 test('the rendered pyramid links to every profile and public metadata avoids forbidden copy', async () => {
   const html = renderToStaticMarkup(createElement(InfluencersPage));
   expect(html).toContain('<h1>육아용품 인플루언서 계급도</h1>');
-  expect(html).toContain('팔로워 약 12.3만 · <time dateTime="2026-12-04">12/4</time> 기준');
-  expect(html).toContain(followersFootnote);
-  expect(html).not.toMatch(forbidden);
+  // Per-person dates/categories moved off the pyramid; the observed date remains on the profile.
+  expect(html).toContain('aria-label="주원맘, 팔로워 12.3만"');
+  expect(html).toContain('>12.3만</span>');
+  expect(html).not.toContain('<time');
+  expect(html).not.toMatch(/약 |2,331,200/u);
+  expect(html).toContain(shortFollowersFootnote);
+  const visibleText = html.replace(new RegExp(`<span class="${styles.srOnly}">[^<]*</span>`, 'gu'), '')
+    .replace(/<[^>]*>/gu, '').replace(/&amp;/gu, '&').replace(/&#x27;/gu, "'").replace(/&quot;/gu, '"').replace(/\s/gu, '');
+  expect(visibleText.length).toBeLessThanOrEqual(1000);
+  expect(visibleText).not.toMatch(/[#＃]|인공지능|AI 생성|AI가/iu);
+  expect((html.match(/<a /gu) ?? []).length).toBe(60);
+  expect((html.match(/<section /gu) ?? []).length).toBe(influencerBands(influencers).length);
+  expectPublicCopy(html);
   expect(JSON.stringify(metadata)).not.toMatch(forbidden);
   for (const { handle } of influencers) {
-    expect(html).toContain(`href="${influencerHref(handle)}"`);
+    expect(html.split(`href="${influencerHref(handle)}"`).length - 1).toBe(1);
+    const account = influencers.find(account => account.handle === handle)!;
+    const link = InfluencerChip({ account });
+    expect(link.props.prefetch).toBe(false);
+    expect(link.props.title).toBe(influencerName(account));
+    expect(link.props['aria-label']).toBe(`${influencerShortName(account)}, 팔로워 ${account.followers === null ? '구간만 확인' : compactFollowers(account)}`);
+    expectPublicCopy(renderToStaticMarkup(link));
+    expect(link.props['aria-label']).not.toMatch(/[#＃]/u);
     expect(JSON.stringify(await generateMetadata(pageProps(handle)))).not.toMatch(forbidden);
   }
 });
@@ -132,15 +162,32 @@ test('live deals join via Instagram ownership, with friendly empty results and l
     expect(page).toContain('320,000원');
     expect(page).toContain('400,000원');
     expect(page).toContain('정가보다 20% 싸요');
-    expect(page).toContain('2026.12.01 09:00</time> ~ <time');
-    expect(page).toContain('2026.12.05 09:00</time>');
+    // Public queries normalize ISO timestamps; preserve those instants and full KST information for assistive tech.
+    expect(page).toContain(`dateTime="${new Date(start).toISOString()}" title="2026.12.01 09:00" aria-label="2026.12.01 09:00, 한국 시간">12.1</time> ~ <time`);
+    expect(page).toContain(`dateTime="${new Date(end).toISOString()}" title="2026.12.05 09:00" aria-label="2026.12.05 09:00, 한국 시간">12.5</time>`);
+    expect(page).toContain('<time dateTime="2026-12-04">2026-12-04</time>');
+    expect(page).toContain(`<h1>${influencerName(influencers.find(account => account.handle === 'oxo._.dduddu')!)}</h1>`);
+    expect(page).toContain('<dt>공구가</dt>');
+    expect(page).toContain('<dt>정가</dt><dd><s>400,000원</s></dd>');
+    expect(page).toContain('<span aria-hidden="true"><strong>20%</strong><span>싸요</span></span>');
+    expect(page.match(/정가보다 20% 싸요/gu)).toHaveLength(1);
+    expect(page).toContain('>구매하기</a>');
+    expect(page).toContain(`<small>${dealsCopy.ad}</small>`);
     expect(page).toContain('href="https://www.instagram.com/p/live/" target="_blank" rel="nofollow noopener"');
-    expect(page).not.toMatch(forbidden);
+    expectPublicCopy(page);
     expect(page).not.toContain('#공구');
 
+    for (const account of influencers) {
+      const profile = renderToStaticMarkup(await InfluencerDetailPage(pageProps(account.handle)));
+      expect(profile).toContain(`<h1>${influencerName(account)}</h1>`);
+      expect(profile).toContain(`data-band="${tierBandKey(account)}"`);
+      expectPublicCopy(profile);
+      expect(profile.replace(/<[^>]*>/gu, '')).not.toMatch(/[#＃]|인공지능|AI 생성|AI가/iu);
+    }
     const empty = renderToStaticMarkup(await InfluencerDetailPage(pageProps('diaryrang')));
     expect(empty).toContain(noInfluencerDeals);
-    expect(empty).not.toMatch(forbidden);
+    expect(empty).toContain('data-uncounted="true">구간만</strong>');
+    expectPublicCopy(empty);
     const unconfirmed = renderToStaticMarkup(await InfluencerDetailPage(pageProps('maybe_yeon')));
     expect(unconfirmed).toContain('지금 연결된 상품이 없어요.');
     expect(unconfirmed).not.toMatch(/공구|공동구매|아기 의자/u);
@@ -163,4 +210,103 @@ test('discount text uses the comparable regular price', () => {
   expect(discountText(39_999, 40_000)).toBe('정가보다 0.1% 미만 저렴해요');
   expect(discountText(40_000, 40_000)).toBeNull();
   expect(discountText(45_000, 40_000)).toBeNull();
+});
+
+const presentationDeal: InfluencerDeal = {
+  id: 'presentation', title: '아기 의자', source_url: 'https://example.com/buy',
+  deal_price_krw: 30_000, list_price_krw: 40_000,
+  starts_at: '2026-12-01T00:00:00Z', ends_at: '2026-12-05T00:00:00Z',
+};
+const renderDeal = (overrides: Partial<InfluencerDeal> = {}) => renderToStaticMarkup(createElement(InfluencerDeals, {
+  deals: [{ ...presentationDeal, ...overrides }],
+}));
+
+test('initials, observed precision and short names preserve source identities', async () => {
+  const sample = influencers[0];
+  for (const [display_name, handle, expected] of [
+    ['IMHYEYEON 유은우', 'maybe_yeon', 'I'], [' (표기명 미확인)', 'example', '표'],
+    ['가나다', 'example', '가'], ['', '_example', 'E'], ['🎈', '99_parent', '9'], ['', '__', '?'],
+  ]) expect(influencerInitial({ ...sample, display_name, handle })).toBe(expected);
+  expect(compactFollowers({ ...sample, followers: 950_000, followers_label: '약 95.0만' })).toBe('95.0만');
+  expect(compactFollowers({ ...sample, followers: null })).toBe('구간만');
+  expect(renderToStaticMarkup(createElement(FollowerObservation, { account: { ...sample, follower_date: '', follower_source: '' } })))
+    .toBe('확인일 미확인 · 출처 미확인');
+  const portrait = renderToStaticMarkup(createElement(Avatar, { account: sample }));
+  expect(portrait).toContain('aria-hidden="true"');
+  expect(portrait).not.toContain('<img');
+  // An unconfirmed profile must not need a database connection at all.
+  for (const account of influencers.filter(account => account.tier === 1 && !account.gonggu_verified)) {
+    const profile = renderToStaticMarkup(await InfluencerDetailPage(pageProps(account.handle)));
+    expect(profile).toContain(`<h1>${influencerName(account)}</h1>`);
+    expect(profile).toContain(`data-band="${tierBandKey(account)}"`);
+    expect(profile).not.toContain('id="influencer-deals"');
+  }
+});
+
+test('deal presentation keeps discounts accessible once, including fractional and missing discounts', () => {
+  const fractional = renderDeal({ deal_price_krw: 39_999 });
+  expect(fractional.match(/정가보다 0.1% 미만 저렴해요/gu)).toHaveLength(1);
+  expect(fractional).toContain('<span aria-hidden="true"><strong>0.1% 미만</strong><span>저렴해요</span></span>');
+  for (const deal_price_krw of [40_000, 45_000]) {
+    const html = renderDeal({ deal_price_krw });
+    expect(html).not.toMatch(/정가보다|싸요|저렴해요/u);
+    expect(html).toContain('>구매하기</a>');
+  }
+  expect(renderDeal({ title: '대표자 홍길동 #공구' })).not.toMatch(forbidden);
+  expect(renderDeal({ title: '' })).toContain('<h3>육아용품</h3>');
+});
+
+test('compact periods use KST, retain both instants, and disambiguate cross-year dates', () => {
+  const midnight = renderDeal({ starts_at: '2026-12-01T15:00:00Z' });
+  expect(midnight).toContain('dateTime="2026-12-01T15:00:00Z" title="2026.12.02 00:00" aria-label="2026.12.02 00:00, 한국 시간">12.2</time>');
+  const crossYear = renderDeal({ starts_at: '2026-12-31T14:00:00Z', ends_at: '2026-12-31T15:00:00Z' });
+  expect(crossYear).toContain('>2026.12.31</time> ~ <time');
+  expect(crossYear).toContain('title="2027.01.01 00:00" aria-label="2027.01.01 00:00, 한국 시간">2027.1.1</time>');
+  const missing = renderDeal({ starts_at: null });
+  expect(missing).toContain('시작일 미확인 ~ <time');
+  expect(missing).toContain('>12.5</time>');
+});
+
+test('all thirteen bands have stable distinct colors with AA contrast in both schemes', () => {
+  const css = readFileSync(new URL('../app/influencers/influencers.module.css', import.meta.url), 'utf8');
+  const globals = readFileSync(new URL('../app/globals.css', import.meta.url), 'utf8');
+  const token = (name: string, source = css) => {
+    const hex = source.match(new RegExp(`${name}: #([a-f0-9]+);`, 'u'))?.[1];
+    if (!hex) throw new Error(`Missing ${name}`);
+    return (hex.length === 3 ? [...hex].map(char => char + char).join('') : hex).match(/../gu)!.map(byte => parseInt(byte, 16));
+  };
+  const luminance = (rgb: number[]) => rgb.map(byte => {
+    const value = byte / 255;
+    return value <= .04045 ? value / 12.92 : ((value + .055) / 1.055) ** 2.4;
+  }).reduce((sum, value, index) => sum + value * [.2126, .7152, .0722][index], 0);
+  const contrast = (a: number[], b: number[]) => {
+    const [light, dark] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+    return (light + .05) / (dark + .05);
+  };
+  const bands = [
+    [1_000_000, 'clay'], [500_000, 'terracotta'], [300_000, 'ochre'], [200_000, 'olive'],
+    [150_000, 'moss'], [100_000, 'sage'], [70_000, 'forest'], [50_000, 'teal'],
+    [30_000, 'petrol'], [20_000, 'slate'], [10_000, 'steel'], [0, 'rust'], [null, 'stone'],
+  ] as const;
+  const solidColors = { light: new Set<string>(), dark: new Set<string>() };
+  for (const [followers, key] of bands) {
+    const account = { ...influencers[0], followers };
+    const minimum = followers ?? 'range';
+    expect(tierBandKey(account)).toBe(String(minimum));
+    expect(css).toContain(`[data-band="${minimum}"] { --tier-fill: var(--tier-${key}); }`);
+    expect(InfluencerChip({ account }).props['data-band']).toBe(String(minimum));
+    for (const dark of [false, true]) {
+      const fill = token(`--${dark ? 'dark-' : ''}tier-${key}`);
+      const foreground = dark ? token('--dark-bg', globals) : token('--tier-label');
+      expect(contrast(fill, foreground), `${key} solid ${dark ? 'dark' : 'light'}`).toBeGreaterThanOrEqual(4.5);
+      solidColors[dark ? 'dark' : 'light'].add(fill.join(','));
+      const bg = token(dark ? '--dark-bg' : '--bg', globals);
+      const muted = token(dark ? '--dark-muted' : '--muted', globals);
+      const weight = dark ? .14 : .1;
+      const tint = bg.map((value, index) => value * (1 - weight) + fill[index] * weight);
+      expect(contrast(tint, muted), `${key} secondary ${dark ? 'dark' : 'light'}`).toBeGreaterThanOrEqual(4.5);
+    }
+  }
+  expect(solidColors.light.size).toBe(13);
+  expect(solidColors.dark.size).toBe(13);
 });
