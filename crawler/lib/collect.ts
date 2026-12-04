@@ -52,13 +52,23 @@ async function postMetadata(page: Page): Promise<Record<string, unknown>[]> {
   return records;
 }
 
-export async function readCaption(page: Page): Promise<string> {
+export async function readCaption(page: Page, { strict = false } = {}): Promise<string> {
   const heading = await page.locator('article h1').first().innerText({ timeout: 4000 }).catch(error => { propagateMediaInterruption(error); return ''; });
   if (heading.trim()) return heading.slice(0, 6000);
+  const current = strict ? canonicalPost(page.url()) : null;
   for (const record of await postMetadata(page)) {
+    if (strict && !metadataMatches(record, current)) continue;
     for (const value of [record.articleBody, record.caption]) {
       if (typeof value === 'string' && value.trim()) return value.slice(0, 6000);
     }
+  }
+  if (strict) {
+    for (const selector of ['meta[name="description"]', 'meta[property="og:description"]']) {
+      const text = await page.locator(selector).first().getAttribute('content', { timeout: 1000 }).catch(error => { propagateMediaInterruption(error); return ''; });
+      const caption = text && /^(?:[^:]*? - [A-Za-z0-9._]+ on [^:]+):\s*["“]?([\s\S]*?)["”]?$/.exec(text)?.[1];
+      if (caption) return caption.slice(0, 6000);
+    }
+    return '';
   }
   for (const selector of ['article', 'main, [role="main"]']) {
     const text = await page.locator(selector).first().innerText({ timeout: 4000 }).catch(error => { propagateMediaInterruption(error); return ''; });
@@ -82,6 +92,19 @@ function metadataMatches(record: Record<string, unknown>, current: string | null
     const id = typeof value === 'string' ? value : value && typeof value === 'object' ? (value as Record<string, unknown>)['@id'] : undefined;
     return typeof id === 'string' && current !== null && canonicalPost(id) === current;
   });
+}
+export async function postPublishedAt(page: Page, canonical: string) {
+  const timestamps = await page.locator('article time[datetime], meta[property="article:published_time"]').evaluateAll(elements =>
+    elements.map(element => ({ date: element.getAttribute('datetime') ?? element.getAttribute('content'),
+      href: element.closest('a[href]')?.getAttribute('href'), meta: element.tagName === 'META' })));
+  const candidates = timestamps.filter(item => item.meta || item.href && canonicalPost(item.href) === canonical).map(item => item.date);
+  for (const record of await postMetadata(page)) {
+    if (metadataMatches(record, canonical) && typeof record.datePublished === 'string') candidates.push(record.datePublished);
+  }
+  // A comment's timestamp is not evidence for inferring the post's year.
+  const times = new Set(candidates.flatMap(value => typeof value === 'string' && /T.*(?:Z|[+-]\d\d:\d\d)$/i.test(value) &&
+    Number.isFinite(Date.parse(value)) ? [new Date(value).toISOString()] : []));
+  return times.size === 1 ? [...times][0] : null;
 }
 export async function postAuthorDetailed(page: Page): Promise<AuthorResult> {
   try {

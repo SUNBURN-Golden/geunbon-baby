@@ -16,14 +16,14 @@ import { loadGeunbonCatalog } from '../deepseek-web/catalog';
 import { offerEvent } from './metrics';
 import { instagramStopped } from './transport';
 
-function socialEvidence(text: string) {
+export function socialEvidence(text: string) {
   return text.split(/[\r\n]+/).map(line => filterText(line, 6000)).filter(line => !!line && !line.includes('[redacted]')).join('\n').slice(0, 6000);
 }
 export async function assertOfficialAccount(page: Page) {
   await assertHuman(page);
   if (await profileLink(page) !== 'agamajung') throw new HaltError('challenge');
 }
-export function recordSocial(store: CollectorStore, item: SocialItem) {
+export function recordSocial(store: CollectorStore, item: SocialItem, onRecord?: (id: string) => void) {
   const url = offerUrl(item.source_url);
   const seller = item.account.toLowerCase();
   const evidence = socialEvidence(item.text);
@@ -39,6 +39,7 @@ export function recordSocial(store: CollectorStore, item: SocialItem) {
   store.transaction(() => {
     store.db.prepare('INSERT OR IGNORE INTO offer_social_observations(id,url,kind,seller,evidence,image_url,observed_at,digest) VALUES (?,?,?,?,?,?,?,?)')
       .run(id, url, item.kind, seller, evidence, image, at, digest);
+    onRecord?.(id);
   });
   return id;
 }

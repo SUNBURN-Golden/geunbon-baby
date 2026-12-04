@@ -81,7 +81,7 @@ function dateTokens(text: string): Token<CheckedDate>[] {
     if (hour === 12 && /오전/.test(raw)) hour = 0;
     const value: CheckedDate = { year: m[1] ? +m[1] : null, month: +m[2], day: +m[3], hour, minute: m[5] != null || m[7] != null ? +(m[5] ?? m[7]) : null, second: m[6] != null ? +m[6] : null, precision: hour === null ? 'day' : m[6] != null ? 'second' : m[5] != null || m[7] != null ? 'minute' : 'hour' };
     const before = s.slice(Math.max(s.lastIndexOf('\n', start - 1) + 1, start - 20), start), after = s.slice(end, end + 12);
-    const role = /(?:마감|종료|까지|end)\s*[:：]?\s*$/i.test(before) ? 'end' : /(?:시작|오픈|start)\s*[:：]?\s*$/i.test(before) ? 'start' : /^[ \t]*(?:\([월화수목금토일](?:요일)?\))?[ \t]*(?:까지|마감|종료)/.test(after) ? 'end' : /^[ \t]*(?:\([월화수목금토일](?:요일)?\))?[ \t]*(?:부터|시작|오픈)/.test(after) ? 'start' : null;
+    const role = /(?:마감|종료|까지|end)(?:\s*(?:일시?|시간))?\s*[:：]?\s*$/i.test(before) ? 'end' : /(?:시작|오픈|start)(?:\s*(?:일시?|시간))?\s*[:：]?\s*$/i.test(before) ? 'start' : /^[ \t]*(?:\([월화수목금토일](?:요일)?\))?[ \t]*(?:까지|마감|종료)/.test(after) ? 'end' : /^[ \t]*(?:\([월화수목금토일](?:요일)?\))?[ \t]*(?:부터|시작|오픈)/.test(after) ? 'start' : null;
     out.push({ value, start, end, role });
   }
   for (let i = 0; i + 1 < out.length; i++) {
@@ -227,6 +227,24 @@ export function interpretSchedule(check: FactCheck) {
     return { at: ambiguous ? null : dateTimestamp({ ...d, year: d.year ?? check.observation_year_kst }, isEnd), year_ambiguous: ambiguous };
   }
   return { start: interpret(start), end: interpret(end, true) };
+}
+export function readCaptionSchedule(text: string, observedAt: string | null) {
+  const dates = dateTokens(text.normalize('NFKC'));
+  const unique = (role: 'start' | 'end') => {
+    const values = dates.filter(date => date.role === role).map(date => date.value);
+    return values.length && validDate(values[0]) && values.every(value => sameDate(value, values[0])) ? values[0] : null;
+  };
+  const start = unique('start'), end = unique('end');
+  const capturedDate = observedAt ? kstDate(observedAt) : null;
+  const month = capturedDate ? Number(capturedDate.slice(5, 7)) : null;
+  const year = capturedDate ? Number(capturedDate.slice(0, 4)) : null;
+  const crossYear = start && end && end.month < start.month && (start.year === null || end.year === null);
+  const resolve = (date: CheckedDate | null, inclusive: boolean) => {
+    if (!date || date.year === null && (year === null || crossYear || month === 12 && date.month === 1 || month === 1 && date.month === 12)) return null;
+    return publishDate({ ...date, year: date.year ?? year }, inclusive);
+  };
+  const starts_at = resolve(start, false), ends_at = resolve(end, true);
+  return starts_at && ends_at && starts_at > ends_at ? { starts_at: null, ends_at: null } : { starts_at, ends_at };
 }
 export function validFactCheck(raw: unknown): raw is FactCheck {
   try {

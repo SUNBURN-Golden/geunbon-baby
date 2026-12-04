@@ -11,18 +11,33 @@ import { hasSessionCookie, loadSession, saveSession, SessionError } from './sess
 import { QuietWindowError } from './quiet-window';
 
 export class HaltError extends Error {
-  constructor(public reason: 'challenge' | 'blocked' | 'login') { super(`halt:${reason}`); }
+  constructor(public reason: 'challenge' | 'blocked' | 'login', public detail?: string, public url?: string) { super('halt:' + reason); }
 }
-// 챌린지 화면/차단 안내를 감지한다. 차단 문구는 UI 변화를 감안해 넉넉한 후보로 걸러둔다.
+// 챌린지 화면과 차단 안내를 감지한다.
 export async function assertHuman(page: Page, { allowLogin = false } = {}) {
   const url = page.url();
-  if (/\/auth_platform\/codeentry(?:\/|\?|$)|\/(challenge|checkpoint)(?:\/|\?|$)|\/accounts\/(?:login\/two_factor|two_factor)/i.test(url) || await emailCodeChallenge(page) || await hasText(page, /Enter (the )?security code|two.factor authentication|security check|CAPTCHA|보안 (?:코드|확인)|인증 코드|본인 확인|로봇이 아닙니다/i) ||
-    await firstVisible([page.locator('input[name="verificationCode"], input[name="security_code"], input[autocomplete="one-time-code"], iframe[src*="captcha" i]')])) throw new HaltError('challenge');
-  if (await hasText(page, /Action Blocked|We restrict|temporarily blocked|일시적으로 (사용|차단|제한)|행동이 제한|활동이 제한|게시물에 대한 활동이 마음에 들지 않는지|잠시 차단/i)) throw new HaltError('blocked');
-  if (!allowLogin && (/\/accounts\/login/.test(url) || await firstVisible(loginInputs(page)))) throw new HaltError('login');
+  if (/\/two_factor(?:\/|\?|$)/i.test(url)) throw new HaltError('challenge', 'two_factor', url);
+  if (/\/(?:challenge|checkpoint|auth_platform\/codeentry)(?:\/|\?|$)/i.test(url)) throw new HaltError('challenge', 'checkpoint', url);
+  if (/\/accounts\/(?:suspended|disabled)(?:\/|\?|$)/i.test(url) || await hasText(page, /(?:your|this) account (?:has been |is )(?:disabled|suspended)|we (?:disabled|suspended) your account|계정(?:이|을)\s*(?:비활성화|정지)|회원님의 계정을 일시 정지/i)) throw new HaltError('blocked', 'account_disabled', url);
+  if (await hasText(page, /Suspicious login|unusual login attempt|의심스러운 로그인|비정상적인 로그인/i)) throw new HaltError('challenge', 'suspicious_login', url);
+  if (await hasText(page, /CAPTCHA|로봇이 아닙니다/i) ||
+    await firstVisible([page.locator('iframe[src*="captcha" i]')])) throw new HaltError('challenge', 'captcha', url);
+  if (await emailCodeChallenge(page) || await hasText(page, /Enter (the )?security code|two.factor authentication|security check|보안 (?:코드|확인)|인증 코드|본인 확인/i) ||
+    await firstVisible([page.locator('input[name="verificationCode"], input[name="security_code"], input[autocomplete="one-time-code"]')])) throw new HaltError('challenge', 'security_code', url);
+  if (await hasText(page, /Try again later|rate limit(?:ed| exceeded)?|나중에 다시 시도|요청이 너무 많/i)) throw new HaltError('blocked', 'rate_limited', url);
+  if (await hasText(page, /Action Blocked|We restrict|temporarily blocked|일시적으로 (사용|차단|제한)|행동이 제한|활동이 제한|게시물에 대한 활동이 마음에 들지 않는지|잠시 차단/i)) throw new HaltError('blocked', 'access_blocked', url);
+  if (!allowLogin && (/\/accounts\/login/.test(url) || await firstVisible(loginInputs(page)) ||
+    await hasText(page, /Log in to (?:continue|see (?:photos|more|this))|(?:계속하려면|더 보려면).*로그인|로그인하여 (?:계속|더 보기)/i))) throw new HaltError('login', 'login_wall', url);
 }
 
-export async function launchBrowser(crawlerDir: string, check: () => void = () => {}, mediation?: { launch: typeof import('../src/offers/browser').isolatedBrowser; context: typeof import('../src/offers/browser').isolatedContext; install: (context: BrowserContext) => Promise<void> }): Promise<{ browser: Browser; context: BrowserContext; page: Page; diagnosticPage: Page; sessionFile: string }> {
+type BrowserOptions = {
+  launch?: Parameters<typeof chromium.launch>[0];
+  context?: Parameters<Browser['newContext']>[0];
+  install?: (context: BrowserContext) => Promise<void>;
+  beforeContext?: (browser: Browser) => Promise<void>;
+  sessionName?: 'state' | 'research';
+};
+export async function launchBrowser(crawlerDir: string, check: () => void = () => {}, mediation?: BrowserOptions): Promise<{ browser: Browser; context: BrowserContext; page: Page; diagnosticPage: Page; sessionFile: string }> {
   check();
   const sessionDir = resolve(crawlerDir, '.session');
   const cacheDir = resolve(crawlerDir, '.cache');
@@ -32,18 +47,19 @@ export async function launchBrowser(crawlerDir: string, check: () => void = () =
   } catch { throw new SessionError(); }
   await mkdir(cacheDir, { recursive: true, mode: 0o700 });
   await chmod(cacheDir, 0o700).catch(() => {});
-  const sessionFile = resolve(sessionDir, 'state.json');
+  const sessionFile = resolve(sessionDir, (mediation?.sessionName ?? 'state') + '.json');
   const storageState = await loadSession(sessionFile);
   check();
   const browser = await chromium.launch({ headless: process.env.AGAMAJUNG_HEADLESS !== '0', ...mediation?.launch });
   // 한국어 UI·KST 시각을 고정한다(셀렉터의 한글 버튼명·날짜 해석 전제).
   try {
     check();
+    await mediation?.beforeContext?.(browser);
     let context: BrowserContext;
     try { context = await browser.newContext({ storageState, locale: 'ko-KR', timezoneId: 'Asia/Seoul', ...mediation?.context }); }
     catch { throw new SessionError(); }
     check();
-    if (mediation) await mediation.install(context);
+    await mediation?.install?.(context);
     const page = await context.newPage();
     check();
     page.setDefaultTimeout(15000);
@@ -193,7 +209,7 @@ async function completeLogin(context: BrowserContext, originalPage: Page, settin
     }
     awaitingPrompt = undefined;
     if (form) {
-      if (revisited) throw new HaltError('login');
+      if (revisited) throw new HaltError('login', 'login_wall', page.url());
       if (!submitted) {
         const password = process.env.AGAMAJUNG_IG_PASSWORD;
         if (!password) throw new Error('AGAMAJUNG_IG_PASSWORD 환경변수가 필요합니다.');

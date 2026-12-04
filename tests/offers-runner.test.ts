@@ -1,4 +1,8 @@
 import { expect, test, vi } from 'vitest';
+import { loadGeunbonCatalog } from '../crawler/src/deepseek-web/catalog';
+import { productText } from '../crawler/src/deal-prices/verify';
+import { readCaptionOffer } from '../crawler/src/ig-research/parse';
+import { submitInstagramResearch } from '../crawler/src/offers/instagram-research';
 import { offerConfig } from '../crawler/src/offers/config';
 import type { SiteClient } from '../crawler/src/offers/delivery';
 import { catalogSnapshot, emptyExtraction } from '../crawler/src/offers/evidence';
@@ -178,3 +182,53 @@ test('a site-approved scope survives source backoff and stale or empty snapshot 
     expect(await (await call(scopesPath)).json()).toMatchObject({ data: { revision: checkedAt, approved_scopes: [scope] } });
   } finally { f.close(); close(); }
 });
+
+test.each(['verified', 'missing_price', 'missing_end', 'stale'] as const)(
+  'research captures use verified_offer_v2 and keep unverified posts private (%s)', async outcome => {
+    const { db, close } = memoryD1();
+    vi.spyOn(Date, 'now').mockReturnValue(now);
+    const url = 'https://www.instagram.com/p/Fixture/';
+    const sellerUrl = 'https://www.instagram.com/store_example';
+    const site = testSite(db);
+    const complete = vi.fn<ProviderClients>(async (_role, input) => {
+      const product = input.schema === PRODUCT_OUTPUT_SCHEMA;
+      const raw = JSON.parse(product ? input.user : input.user.split('\n').at(-1)!);
+      const reading = mockReading(product ? raw.text : raw.untrusted_source_data, !product);
+      const metadata = { ...emptyExtraction, seller: { value: sellerUrl, quote: sellerUrl },
+        offer: { value: raw.source, quote: raw.source }, brand: { value: 'Test brand', quote: '브랜드: Test brand' },
+        model: { value: 'Test model', quote: '모델: Test model' } };
+      return { content: JSON.stringify(product ? { metadata, price_reading: reading } : reading), model: CODEX_MODEL,
+        finish_reason: 'stop', usage: { prompt_tokens: null, completion_tokens: null, total_tokens: null } };
+    });
+    const f = setup(url, 404, complete, site);
+    try {
+      await migrate(db);
+      const snapshot = catalogSnapshot(await fixtureCatalog(db))!;
+      f.store.db.prepare('INSERT INTO offer_catalog_snapshot VALUES (1,?,?,?)').run(snapshot.revision, JSON.stringify(snapshot), now);
+      const { scope } = await verifiedFixture();
+      const call = api(db);
+      expect((await call(scopesPath, { observed_at: checkedAt, scopes: [scope] })).status).toBe(200);
+      const base = productText(offerHtml, detail);
+      const caption = outcome === 'missing_price' ? base.replace(/^공구가:.*$/m, '공구가: 문의') :
+        outcome === 'missing_end' ? base.replace(/^마감일:.*$/m, '마감일: 추후 공지') : base;
+      const capture = readCaptionOffer(caption, checkedAt, loadGeunbonCatalog())!;
+      const captured = outcome === 'stale' ? new Date(now - 7 * 60_000).toISOString() : checkedAt;
+      submitInstagramResearch(f.store, url, caption, captured, { ...capture, source_type: 'instagram_post',
+        seller_handle: 'store_example', published_at: checkedAt, caption_excerpt: '공구' });
+      await f.runner.tick();
+      expect(f.transport.mock.calls.some(([target]) => new URL(target).hostname.endsWith('instagram.com'))).toBe(false);
+      const row = f.store.db.prepare('SELECT evidence,failures FROM offer_product_revisions').get() as { evidence: string; failures: string };
+      expect(JSON.parse(row.evidence)).toMatchObject({ instagram: { source_type: 'instagram_post', seller_handle: 'store_example' } });
+      if (outcome === 'verified') {
+        expect(JSON.parse(row.failures)).toEqual([]);
+        expect(complete).toHaveBeenCalledTimes(4);
+        expect(await db.prepare('SELECT d.deal_price_krw,d.list_price_krw,d.ends_at,s.handle FROM deals d JOIN sellers s ON s.id=d.seller_id').first())
+          .toEqual({ deal_price_krw: 390000, list_price_krw: 430000, ends_at: endsAt, handle: 'store_example' });
+      } else {
+        expect(complete).not.toHaveBeenCalled();
+        expect(await db.prepare('SELECT COUNT(*) n FROM deals').first()).toEqual({ n: 0 });
+        expect(await db.prepare('SELECT state FROM verified_offer_candidates').first()).toEqual({ state: 'review' });
+      }
+    } finally { f.close(); close(); }
+  },
+);
