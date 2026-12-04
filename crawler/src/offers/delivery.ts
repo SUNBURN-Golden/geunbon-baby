@@ -17,7 +17,7 @@ export function siteOrigin(value = process.env.AGAMAJUNG_API_URL ?? process.env.
   return url.origin;
 }
 
-type SiteResponse = { status: number; data: unknown };
+type SiteResponse = { status: number; data: unknown; date?: string };
 export type SiteClient = (path: string, method: 'POST' | 'GET', input: unknown, signal?: AbortSignal) => Promise<SiteResponse>;
 export function publicationClient(origin: string, transport: OfferTransport, readToken = async (path: string) => (await readFile(path, 'utf8')).trim()): SiteClient {
   const base = siteOrigin(origin);
@@ -37,7 +37,7 @@ export function publicationClient(origin: string, transport: OfferTransport, rea
     if (result.status >= 300 && result.status < 400) return { status: result.status, data: undefined };
     let response: { data?: unknown };
     try { response = JSON.parse(result.body); } catch { response = {}; }
-    return { status: result.status, data: response?.data };
+    return { status: result.status, data: response?.data, ...(recheckEndpoint ? { date: result.headers.date } : {}) };
   };
 }
 

@@ -67,18 +67,23 @@ async function original(db: D1Database) {
   return candidate;
 }
 
-test.each(['renew', 'change', 'press_denied', 'retail_403', 'expired_failure', 'redirect', 'closed'] as const)('rechecks a site-owned verified offer (%s)', async scenario => {
+test.each(['renew', 'change', 'press_denied', 'retail_403', 'expired_failure', 'redirect', 'closed', 'clock_lag'] as const)('rechecks a site-owned verified offer (%s)', async scenario => {
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(at);
   const { db, close } = memoryD1();
-  const collector = temporaryOfferStore(Date.now);
+  const clockLag = scenario === 'clock_lag' ? 100 : 0;
+  let collectorBase = at;
+  let clockStartedAt = performance.now();
+  const collector = temporaryOfferStore(() => clockLag ? collectorBase + Math.floor(performance.now() - clockStartedAt) : Date.now());
   try {
     await migrate(db);
     const id = await original(db);
     const request = api(db);
     const site: SiteClient = async (path, method, input) => {
+      if (clockLag) vi.setSystemTime(collector.store.now() - clockLag);
       const result = await request(path.replace('/api/v1/', ''), method === 'POST' ? input : undefined);
-      return { status: result.status, data: (await result.json<{ data: unknown }>()).data };
+      return { status: result.status, data: (await result.json<{ data: unknown }>()).data,
+        date: clockLag ? new Date().toISOString() : undefined };
     };
     const catalog = JSON.stringify({ data: await fixtureCatalog(db) });
     const fetched: string[] = [];
@@ -108,8 +113,10 @@ test.each(['renew', 'change', 'press_denied', 'retail_403', 'expired_failure', '
     const expiry = at + OFFICIAL_PRICE_MAX_AGE_MS;
     const failed = ['press_denied', 'retail_403', 'expired_failure', 'redirect'].includes(scenario);
     vi.setSystemTime(expiry + (scenario === 'expired_failure' || scenario === 'closed' ? 1000 : -1000));
+    collectorBase = Date.now();
+    clockStartedAt = performance.now();
     const expected = { renew: 'verified', change: 'updated', press_denied: 'robots_denied', retail_403: 'http_403',
-      expired_failure: 'http_429', redirect: 'unsafe_redirect', closed: 'source_ended' };
+      expired_failure: 'http_429', redirect: 'unsafe_redirect', closed: 'source_ended', clock_lag: 'verified' };
     expect(await run()).toMatchObject([{ id, outcome: expected[scenario] }]);
     if (failed && scenario !== 'expired_failure') expect(await activeDealCount(db, Date.now())).toBe(0);
     vi.setSystemTime(expiry + 1001);
