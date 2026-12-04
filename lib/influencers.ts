@@ -32,10 +32,19 @@ export function influencerBands(accounts: readonly Influencer[]) {
 export const compactFollowers = (account: Influencer) => account.followers === null
   ? uncountedFollowersLabel : account.followers_label.replace(/^약\s+/u, '');
 
+export function isForbiddenCopy(value: string) {
+  return /계급|사업자|인공지능|\bAI\b/iu.test(value.normalize('NFKC').replace(/[_-]+/gu, ' '));
+}
+
 export function influencerShortName(account: Influencer) {
   const name = influencerShortNames[account.handle] ?? account.display_name
     .replace(/\s*\([^()]*\p{Script=Latin}[^()]*\)\s*$/u, '').trim();
-  return !name || /표기명\s*미확인/u.test(name) ? `@${account.handle}` : name;
+  return !name || /표기명\s*미확인/u.test(name) || isForbiddenCopy(name) ? `@${account.handle}` : name;
+}
+
+export function influencerPublicDescription(account: Influencer, fallback: string) {
+  const text = account.public_description.trim();
+  return text && !isForbiddenCopy(text) ? text : fallback;
 }
 
 export const tierBandKey = (account: Influencer) => String(followerBand(account.followers).minimum ?? 'range');

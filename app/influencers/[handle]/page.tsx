@@ -4,7 +4,7 @@ import { notFound } from 'next/navigation';
 import { environment } from '../../../lib/db';
 import { activeDealsForInstagram } from '../../../lib/deals';
 import {
-  canShowInfluencerDeals, compactFollowers, findInfluencer, influencerHref, influencerShortName, tierBandKey,
+  canShowInfluencerDeals, compactFollowers, findInfluencer, influencerHref, influencerPublicDescription, influencerShortName, tierBandKey,
 } from '../../../lib/influencers';
 import {
   followersLabel, influencerInstagramLabel, influencerProfileDescription, influencersBackLabel, influencersTitle,
@@ -21,7 +21,7 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
   const account = findInfluencer((await params).handle);
   if (!account) notFound();
   const title = `${influencerShortName(account)} · ${influencersTitle}`;
-  const description = account.public_description || influencerProfileDescription(account.handle);
+  const description = influencerPublicDescription(account, influencerProfileDescription(account.handle));
   const url = siteOrigin + influencerHref(account.handle);
   return {
     title,
