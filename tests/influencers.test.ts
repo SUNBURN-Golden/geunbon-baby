@@ -260,7 +260,8 @@ test('live deals join via Instagram ownership, with friendly empty results and l
     // Public queries normalize ISO timestamps; preserve those instants and full KST information for assistive tech.
     expect(page).toContain(`<p class="${styles.srOnly}"><time dateTime="${new Date(start).toISOString()}">2026.12.01 09:00, 한국 시간</time> ~ `
       + `<time dateTime="${new Date(end).toISOString()}">2026.12.05 09:00, 한국 시간</time></p>`);
-    expect(visibleText(page)).not.toMatch(/진행 중인 공동구매|공구가|정가|싸요|12\.1(?!\d|만)|12\.5(?!\d|만)|2026/u);
+    expect(visibleText(page)).not.toMatch(/진행 중인 공동구매|공구가|정가|싸요/u);
+    expect(visibleText(page)).toContain('2026.12.01 ~ 2026.12.05');
     expect(page).toContain('<h1>주원맘</h1>');
     expect(page).toContain(`<dt class="${styles.srOnly}">공구가</dt><dd class="${styles.offerPrice}">320,000원</dd>`);
     expect(page).toContain(`<dt class="${styles.srOnly}">정가</dt><dd><s>400,000원</s></dd>`);
@@ -398,8 +399,13 @@ test('screen-reader periods use KST, retain both instants, and disambiguate cros
     + '<time dateTime="2026-12-31T15:00:00Z">2027.01.01 00:00, 한국 시간</time></p>');
   const missing = renderDeal({ starts_at: null });
   expect(missing).toContain(`<p class="${styles.srOnly}">시작일 미확인 ~ <time dateTime="2026-12-05T00:00:00Z">2026.12.05 09:00, 한국 시간</time></p>`);
-  for (const html of [midnight, crossYear, missing]) {
-    expect(visibleText(html)).toBe(`아기 의자 25% 30,000원 40,000원 구매하기 ${dealsCopy.ad}`);
+  for (const [html, period] of [
+    [midnight, '2026.12.02 ~ 2026.12.05'],
+    [crossYear, '2026.12.31 ~ 2027.01.01'],
+    [missing, '2026.12.05'],
+  ]) {
+    expect(html).toContain(`<p class="${styles.period}" aria-hidden="true">${period}</p>`);
+    expect(visibleText(html.replace(/></gu, '> <'))).toBe(`아기 의자 25% 30,000원 40,000원 ${period} 구매하기 ${dealsCopy.ad}`);
   }
 });
 
@@ -431,7 +437,7 @@ test('all thirteen bands have stable distinct colors with AA contrast in both sc
   expect(bandWeights).toHaveLength(2);
   expect(chipWeights).toHaveLength(2);
   expect(css).toContain('background: color-mix(in srgb, var(--tier-fill) var(--chip-tint-weight), var(--bg));');
-  expect(css).toMatch(/\.followers, \.handle \{[^}]*color: var\(--muted\);/u);
+  expect(css).toMatch(/\.followers, \.handle \{[^}]*color: var\(--text\);/u);
   const bandColors = { light: new Set<string>(), dark: new Set<string>() };
   for (const [followers, key] of bands) {
     const account = { ...influencers[0], followers };
@@ -449,8 +455,7 @@ test('all thirteen bands have stable distinct colors with AA contrast in both sc
       const tint = (weight: number) => bg.map((value, channel) => value * (1 - weight) + fill[channel] * weight);
       const bandTint = tint(bandWeights[index]);
       const chipTint = tint(chipWeights[index]);
-      expect(contrast(chipTint, text), `${key} chip name in ${scheme}`).toBeGreaterThanOrEqual(4.5);
-      expect(contrast(chipTint, muted), `${key} chip count and handle in ${scheme}`).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(chipTint, text), `${key} chip name, count and handle in ${scheme}`).toBeGreaterThanOrEqual(7);
       expect(contrast(bandTint, muted), `${key} band tint in ${scheme}`).toBeGreaterThanOrEqual(4.5);
       expect(contrast(bandTint, fill), `${key} chip border in ${scheme}`).toBeGreaterThanOrEqual(3);
       bandColors[scheme].add(bandTint.map(Math.round).join(','));

@@ -44,6 +44,7 @@ export function InfluencerDeals({ deals }: { deals: InfluencerDeal[] }) {
       <ul className={styles.products} role="list">
         {deals.map(deal => {
           const discount = discountText(deal.deal_price_krw, deal.list_price_krw);
+          const period = [formatDealDate(deal.starts_at), formatDealDate(deal.ends_at)].filter(Boolean).join(' ~ ');
           const cleanedTitle = cleanInfluencerText(deal.title)
             .replace(/\s*\([^()]*\p{Script=Latin}[^()]*\)\s*$/u, '').trim();
           const title = cleanedTitle && !/계급|사업자|인공지능|\bAI\b/iu.test(cleanedTitle.normalize('NFKC').replace(/[_-]+/gu, ' ')) ? cleanedTitle : '육아용품';
@@ -62,6 +63,7 @@ export function InfluencerDeals({ deals }: { deals: InfluencerDeal[] }) {
               {' ~ '}
               <DealTime value={deal.ends_at} />
             </p>
+            <p className={styles.period} aria-hidden="true">{period}</p>
             <div className={styles.purchase}>
               <a className={styles.buy} href={deal.source_url} target="_blank" rel="nofollow noopener">
                 구매하기<span className={styles.srOnly}> · {title}, 새 창에서 열려요</span>

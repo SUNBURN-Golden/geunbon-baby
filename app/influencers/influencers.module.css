@@ -27,6 +27,15 @@
   --dark-tier-stone: #c4bcac;
   --tier-tint-weight: 10%;
   --chip-tint-weight: 18%;
+  --type-chip-name: 600 18px/24px var(--font-sans);
+  --type-chip-count: 500 14px/20px var(--font-sans);
+  --type-chip-handle: 400 14px/20px var(--font-sans);
+  --type-deal-title: 600 20px/28px var(--font-sans);
+  --type-deal-discount: 600 40px/48px var(--font-sans);
+  --type-deal-offer-price: 600 32px/40px var(--font-sans);
+  --type-deal-list-price: 400 16px/24px var(--font-sans);
+  --type-deal-period: 500 14px/20px var(--font-sans);
+  --type-deal-ad: 400 14px/20px var(--font-sans);
   color: var(--text);
   font-size: 16px;
   word-break: keep-all;
@@ -53,7 +62,7 @@
 }
 
 .intro { margin: 0 auto var(--s-5); text-align: center; }
-.intro h1, .profile h1, .product h3 {
+.intro h1, .profile h1 {
   font-family: var(--font-display);
   font-weight: 400;
   font-synthesis: none;
@@ -75,29 +84,30 @@
   padding: var(--s-2);
 }
 .chips, .products { padding: 0; list-style: none; }
-.chips { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--s-2); margin: 0; }
+.chips { display: flex; flex-wrap: wrap; align-items: stretch; justify-content: center; gap: var(--s-3); margin: 0; }
 .chips > li { max-width: 100%; min-width: 44px; }
 .chip {
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
+  gap: var(--s-1);
   height: 100%;
   min-height: 44px;
   min-width: 44px;
-  padding: var(--s-2);
+  padding: var(--s-2) var(--s-3);
   border: 1px solid var(--tier-fill);
   border-radius: var(--r-pill);
   background: color-mix(in srgb, var(--tier-fill) var(--chip-tint-weight), var(--bg));
   color: var(--text);
   text-align: center;
   text-decoration: none;
-  overflow-wrap: anywhere;
   transition: transform 150ms var(--ease-out);
 }
-.chip strong { max-width: 100%; font: 600 16px/24px var(--font-sans); }
-.followers, .handle { max-width: 100%; color: var(--muted); font-size: 12px; line-height: 16px; }
-.followers { font-variant-numeric: tabular-nums; }
+.chip strong { max-width: 100%; font: var(--type-chip-name); overflow-wrap: break-word; }
+.followers, .handle { max-width: 100%; color: var(--text); }
+.followers { font: var(--type-chip-count); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.handle { font: var(--type-chip-handle); overflow-wrap: break-word; }
 :global(.page).detailPage { width: 100%; max-width: 760px; padding: var(--s-5) var(--s-4) var(--s-8); }
 .back, .instagram {
   display: inline-grid;
@@ -122,15 +132,17 @@
 .products { display: grid; gap: var(--s-4); margin: 0; }
 .product, .empty { min-width: 0; padding: var(--s-5); border: 1px solid var(--border); border-radius: var(--r-lg); background: var(--surface); }
 .empty { margin: var(--s-6) 0 0; color: var(--muted); }
-.product h3 { margin-bottom: var(--s-4); font-size: 20px; }
+.product h3 { margin-bottom: var(--s-4); font: var(--type-deal-title); }
 .discount { width: fit-content; max-width: 100%; margin: 0 0 var(--s-4); padding: var(--s-2) var(--s-4); border-radius: var(--r-md); background: var(--surface-2); }
-.discount strong { font: 600 40px/1.15 var(--font-sans); font-variant-numeric: tabular-nums; }
-.prices { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--s-4); margin: 0 0 var(--s-4); }
-.prices dd { margin: 0; font-size: 16px; color: var(--muted); font-variant-numeric: tabular-nums; }
-.prices .offerPrice { color: var(--text); font-size: 32px; line-height: 1.5; font-weight: 600; }
+.discount strong { font: var(--type-deal-discount); font-variant-numeric: tabular-nums; }
+.prices { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--s-4); margin: 0 0 var(--s-2); }
+.prices dd { margin: 0; }
+.offerPrice { color: var(--text); font: var(--type-deal-offer-price); font-variant-numeric: tabular-nums; }
+.prices s { color: var(--muted); font: var(--type-deal-list-price); font-variant-numeric: tabular-nums; text-decoration: line-through currentColor 1px; }
+.period { margin: 0 0 var(--s-4); color: var(--text); font: var(--type-deal-period); font-variant-numeric: tabular-nums; }
 .purchase { display: grid; justify-items: center; gap: var(--s-2); }
 .buy { display: inline-flex; justify-content: center; align-items: center; width: 100%; min-width: 44px; min-height: 48px; padding: var(--s-2) var(--s-5); border-radius: var(--r-pill); background: var(--accent); color: var(--on-accent); text-decoration: none; font-weight: 600; }
-.purchase small { color: var(--muted); font-size: 12px; line-height: 16px; }
+.purchase small { color: var(--muted); font: var(--type-deal-ad); }
 .chip:focus-visible, .back:focus-visible, .instagram:focus-visible, .buy:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
 .srOnly { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
 
@@ -146,10 +158,9 @@
   .intro h1, .profile h1 { font-size: 42px; }
   .pyramid { gap: var(--s-4); }
   .band { width: calc(44% + 56% * var(--band-position)); padding: var(--s-4); }
-  .chip { padding-inline: var(--s-4); }
+  .chip { padding: var(--s-3) var(--s-4); }
   :global(.page).detailPage { padding-inline: var(--s-6); }
   .followerTotal strong { font-size: 48px; }
-  .product h3 { font-size: 22px; }
   .purchase { justify-items: start; }
   .buy { width: auto; }
 }
