@@ -44,7 +44,9 @@ export function InfluencerDeals({ deals }: { deals: InfluencerDeal[] }) {
       <ul className={styles.products} role="list">
         {deals.map(deal => {
           const discount = discountText(deal.deal_price_krw, deal.list_price_krw);
-          const period = [formatDealDate(deal.starts_at), formatDealDate(deal.ends_at)].filter(Boolean).join(' ~ ');
+          const start = formatDealDate(deal.starts_at);
+          const end = formatDealDate(deal.ends_at);
+          const period = start && end ? `${start} ~ ${end}` : start || (end && `~ ${end}`) || '';
           const cleanedTitle = cleanInfluencerText(deal.title)
             .replace(/\s*\([^()]*\p{Script=Latin}[^()]*\)\s*$/u, '').trim();
           const title = cleanedTitle && !/계급|사업자|인공지능|\bAI\b/iu.test(cleanedTitle.normalize('NFKC').replace(/[_-]+/gu, ' ')) ? cleanedTitle : '육아용품';

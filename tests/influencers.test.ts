@@ -402,7 +402,7 @@ test('screen-reader periods use KST, retain both instants, and disambiguate cros
   for (const [html, period] of [
     [midnight, '2026.12.02 ~ 2026.12.05'],
     [crossYear, '2026.12.31 ~ 2027.01.01'],
-    [missing, '2026.12.05'],
+    [missing, '~ 2026.12.05'],
   ]) {
     expect(html).toContain(`<p class="${styles.period}" aria-hidden="true">${period}</p>`);
     expect(visibleText(html.replace(/></gu, '> <'))).toBe(`아기 의자 25% 30,000원 40,000원 ${period} 구매하기 ${dealsCopy.ad}`);
