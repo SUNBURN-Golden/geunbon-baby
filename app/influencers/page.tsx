@@ -23,9 +23,9 @@ export default function InfluencersPage() {
       <h1>{influencersTitle}</h1>
     </header>
     <div className={styles.pyramid}>
-      {bands.map(({ minimum, label, name, accounts }, index) => {
+      {bands.filter(band => band.accounts.length).map(({ minimum, label, name, accounts }, index, visible) => {
         const id = `followers-${minimum ?? 'range'}`;
-        const width = { '--band-position': index / Math.max(1, bands.length - 1) } as CSSProperties;
+        const width = { '--band-position': index / Math.max(1, visible.length - 1) } as CSSProperties;
         return <section key={id} aria-labelledby={id} className={styles.band} data-band={minimum ?? 'range'} style={width}>
           <h2 id={id} className={styles.srOnly}>{[minimum !== null && followersLabel, label, name].filter(Boolean).join(' ')}</h2>
           {accounts.length > 0 && <ul className={styles.chips} role="list">

@@ -133,12 +133,13 @@ test('the rendered pyramid links to every profile and public metadata avoids for
   for (const band of influencerBands(influencers)) {
     const { label, name } = influencerBandLabels[String(band.minimum ?? 'range')];
     expect(band).toMatchObject({ label, name });
+    expect(visible).not.toContain(label);
+    if (name) expect(visible).not.toContain(name);
+    if (!band.accounts.length) continue;
     const id = `followers-${band.minimum ?? 'range'}`;
     const heading = band.minimum === null ? label : `${followersLabel} ${label}`;
     expect(html).toContain(`<section aria-labelledby="${id}"`);
     expect(html).toContain(`<h2 id="${id}" class="${styles.srOnly}">${name ? `${heading} ${name}` : heading}</h2>`);
-    expect(visible).not.toContain(label);
-    if (name) expect(visible).not.toContain(name);
   }
   expectLinkName(html, influencerHref('oxo._.dduddu'), '주원맘 12.3만', '주원맘 팔로워 12.3만');
   expectLinkName(html, influencerHref('lovemomo0209'), '러브모모 66.5만', '러브모모 팔로워 66.5만');
@@ -147,7 +148,7 @@ test('the rendered pyramid links to every profile and public metadata avoids for
   expect(visible).not.toMatch(/4명|궁금한 얼굴을 눌러 봐요\.|팔로워 수는 확인한 날 기준이에요\.|구매하기|광고|[#＃]|인공지능|\bAI\b/iu);
   expect(visible.replace(/\s/gu, '').length).toBeLessThanOrEqual(800);
   expect((html.match(/<a /gu) ?? []).length).toBe(60);
-  expect((html.match(/<section /gu) ?? []).length).toBe(influencerBands(influencers).length);
+  expect((html.match(/<section /gu) ?? []).length).toBe(influencerBands(influencers).filter(band => band.accounts.length).length);
   expectPublicCopy(html);
   expect(metadata).toMatchObject({
     title: influencersTitle, description: influencersDescription,
