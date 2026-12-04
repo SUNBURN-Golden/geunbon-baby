@@ -70,13 +70,67 @@ export async function blankLoginSurface(page: Page): Promise<boolean> {
   }
 }
 
-export const loginInputs = (page: Page) => [
-  page.getByRole('textbox', { name: /전화번호.*사용자|Phone number.*username|사용자 이름/i }),
+const usernameLabel = /^(?:phone number|username|e-?mail|전화번호|사용자\s*이름|이메일)(?:\s*(?:[,/]|or\b|또는|및).*)?$/i;
+const passwordLabel = /^(?:Password|비밀번호)$/i;
+const loginButton = /^(?:Log in|로그인)$/i;
+
+export const loginUsernameInputs = (page: Page) => [
+  page.getByRole('textbox', { name: usernameLabel }),
+  page.getByLabel(usernameLabel),
   page.locator('input[name="username"]'),
+  page.locator('input[name="email"]'),
   page.locator('input[autocomplete="username"]'),
+];
+
+export const loginPasswordInputs = (page: Page) => [
+  page.getByLabel(passwordLabel),
   page.locator('input[name="password"]'),
+  page.locator('input[name="pass"]'),
   page.locator('input[type="password"]'),
 ];
+
+export const loginInputs = (page: Page) => [...loginUsernameInputs(page), ...loginPasswordInputs(page)];
+
+export const loginSubmit = (page: Page, password: Locator) => {
+  const form = password.locator('xpath=ancestor::form[1]');
+  return firstVisible([
+    form.getByRole('button', { name: loginButton }),
+    form.locator('button[type="submit"], input[type="submit"]'),
+    page.getByRole('button', { name: loginButton }),
+    page.locator('button[type="submit"]'),
+  ]);
+};
+
+export const loginEntry = (page: Page) => firstVisible([
+  page.getByRole('link', { name: loginButton }),
+  page.getByRole('button', { name: loginButton }),
+]);
+
+export const passwordRejected = (page: Page) => firstVisible([page.getByText(
+  /(?:incorrect|wrong|invalid) password|password (?:you entered )?(?:was |is )?(?:incorrect|wrong|invalid)|잘못된 비밀번호|비밀번호(?:가|를)?\s*(?:잘못|올바르지|틀렸|일치하지)/i,
+)]);
+
+export async function loginConsent(page: Page) {
+  const dismiss = await firstVisible([
+    page.getByRole('button', { name: /^(?:Decline optional cookies|선택(?:적| 사항)? 쿠키 (?:거부|허용 안 함))$/i }),
+    page.getByRole('button', { name: /^(?:Allow all cookies|모든 쿠키 허용)$/i }),
+  ]);
+  return dismiss ? { kind: 'cookies', dismiss } : null;
+}
+
+export async function savedLoginPrompt(page: Page) {
+  const title = /^(?:Continue as\s+.+|Log in as\s+.+|.+(?:으)?로 계속(?:하기)?|.+님(?:으)?로 로그인)$/i;
+  if (!await hasText(page, title) && !await firstVisible([
+    page.getByRole('button', { name: title }),
+    page.getByRole('link', { name: title }),
+  ])) return null;
+  const switchAccount = /^(?:Switch accounts?|Use another account|Log in to (?:another|a different) account|계정 전환|다른 계정(?:으로 로그인| 사용)(?:하기)?)$/i;
+  const dismiss = await firstVisible([
+    page.getByRole('link', { name: switchAccount }),
+    page.getByRole('button', { name: switchAccount }),
+  ]);
+  return { kind: 'saved-account', dismiss };
+}
 
 export const authenticatedNavigation = (page: Page) => [
   page.getByRole('link', { name: /^(프로필|Profile)$/i }),

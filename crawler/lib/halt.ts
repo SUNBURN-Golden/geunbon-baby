@@ -12,7 +12,7 @@ export function safeHaltLocation(raw?: string) {
   try {
     const url = new URL(raw ?? '');
     if (url.protocol !== 'https:') return null;
-    const route = /^(\/(?:challenge|checkpoint|auth_platform\/codeentry|accounts\/(?:login\/two_factor|login|suspended|disabled|two_factor)))(?:\/|$)/i.exec(url.pathname);
+    const route = /^(\/(?:challenge|checkpoint|auth_platform\/codeentry|accounts\/(?:login\/two_factor|login|onetap|suspended|disabled|two_factor)))(?:\/|$)/i.exec(url.pathname);
     const safePath = /^\/(?:explore\/tags\/[^/]+\/?|(?:p|reel)\/[\w-]+\/?|[a-z\d._]{1,30}\/?)?$/i.test(url.pathname);
     return url.origin + (route?.[1] ?? (safePath ? url.pathname : '/'));
   } catch { return null; }

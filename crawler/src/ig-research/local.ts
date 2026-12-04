@@ -25,11 +25,15 @@ export const counters = {
 export type RunReport = {
   command: 'hashtags' | 'profiles'; started_at: string; completed_at: string | null;
   counts: typeof counters; status: 'complete' | 'halted' | 'failed';
-  halt?: { reason: string; url: string | null }; error?: string;
+  halt?: { reason: string; detail?: string; url: string | null }; error?: string;
 };
 export function recordHalt(report: RunReport, error: HaltError, fallback?: string) {
   report.status = 'halted';
-  report.halt = { reason: error.detail ?? error.reason, url: safeHaltLocation(error.url ?? fallback) };
+  report.halt = {
+    reason: error.reason === 'login' ? 'login' : error.detail ?? error.reason,
+    detail: error.detail,
+    url: safeHaltLocation(error.url ?? fallback),
+  };
 }
 export async function reportSummary(dir: string, limit: number) {
   const files = await readdir(dir).catch(error => {

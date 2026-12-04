@@ -54,6 +54,100 @@ test.each(['en', 'ko'] as const)('delayed login handles %s prompts before naviga
   expect(await events()).toEqual(['login_attempt', 'login_ok']);
 });
 
+test.each([
+  { consent: 'Decline optional cookies', landingRole: 'link', landingName: 'Log in', namedFields: true },
+  { consent: '모든 쿠키 허용', landingRole: 'button', landingName: '로그인', namedFields: false },
+])('dismisses $consent and opens the form via $landingName', async ({ consent, landingRole, landingName, namedFields }) => {
+  const mock = loginFixture({ prompts: false });
+  mock.setStage('unknown');
+  let consentOpen = true;
+  const order: string[] = [];
+  const allow = vi.fn();
+  const facebook = vi.fn();
+  const consentClick = vi.fn(() => { order.push('consent'); consentOpen = false; });
+  const entryClick = vi.fn(() => { order.push('landing'); mock.setStage('login'); });
+  const role = mock.page.getByRole.bind(mock.page);
+  const locator = mock.page.locator.bind(mock.page);
+  const controls = [
+    { name: consent, click: consentClick },
+    ...(namedFields ? [{ name: 'Allow all cookies', click: allow }] : []),
+  ];
+  mock.page.getByRole = vi.fn((kind, options) => {
+    if (mock.stage() !== 'unknown') return role(kind, options);
+    const landing = { name: landingName, click: entryClick };
+    const nodes = [
+      ...(kind === 'button' && consentOpen ? controls : []),
+      ...(kind === 'button' && !namedFields ? [{ name: 'Facebook으로 로그인', click: facebook }] : []),
+      ...(kind === landingRole ? [landing] : []),
+    ];
+    return mockLocator(() => nodes.filter(node => (options?.name as RegExp | undefined)?.test(node.name)));
+  });
+  mock.page.locator = vi.fn(selector => {
+    if (['input[name="username"]', 'input[name="password"]'].includes(selector)) return mockLocator(() => []);
+    if (namedFields && ['input[name="email"]', 'input[name="pass"]'].includes(selector)) {
+      return mockLocator(() => mock.stage() === 'login' ? [{ fill: mock.fill }] : []);
+    }
+    return locator(selector);
+  });
+  mock.page.getByLabel = vi.fn(label => mockLocator(() => !namedFields && mock.stage() === 'login' &&
+    ['전화번호, 사용자 이름 또는 이메일', '비밀번호'].some(name => (label as RegExp).test(name)) ? [{ fill: mock.fill }] : []));
+  mock.fill.mockImplementation(() => { order.push('fill'); });
+  const running = start(mock);
+  await vi.runAllTimersAsync();
+  await running;
+  expect(order).toEqual(['consent', 'landing', 'fill', 'fill']);
+  expect(allow).not.toHaveBeenCalled();
+  expect(facebook).not.toHaveBeenCalled();
+  expect(mock.submit).toHaveBeenCalledOnce();
+});
+
+test('dismisses a cookie overlay before filling an already visible form', async () => {
+  const mock = loginFixture({ prompts: false });
+  let consentOpen = true;
+  const allow = vi.fn(() => { consentOpen = false; });
+  const role = mock.page.getByRole.bind(mock.page);
+  mock.page.getByRole = vi.fn((kind, options) => kind === 'button' && (options?.name as RegExp | undefined)?.test('Allow all cookies')
+    ? mockLocator(() => consentOpen ? [{ click: allow }] : []) : role(kind, options));
+  mock.fill.mockImplementation(() => { expect(consentOpen).toBe(false); });
+  const running = start(mock);
+  await vi.runAllTimersAsync();
+  await running;
+  expect(allow).toHaveBeenCalledOnce();
+  expect(mock.submit).toHaveBeenCalledOnce();
+});
+
+test.each([true, false])('handles a saved-account screen with account switching available=%s', async canSwitch => {
+  const mock = loginFixture({ prompts: false });
+  mock.setStage('unknown');
+  const continueAs = vi.fn();
+  const switchAccount = vi.fn(() => mock.setStage('login'));
+  const role = mock.page.getByRole.bind(mock.page);
+  mock.page.getByRole = vi.fn((kind, options) => kind === 'button' && mock.stage() === 'unknown' ? mockLocator(() => [
+    { name: 'Continue as fixture-account', click: continueAs },
+    ...(canSwitch ? [{ name: 'Switch accounts', click: switchAccount }] : []),
+  ].filter(node => (options?.name as RegExp | undefined)?.test(node.name))) : role(kind, options));
+  const outcome = start(mock).catch(error => error);
+  await vi.runAllTimersAsync();
+  if (canSwitch) expect(await outcome).toBeUndefined();
+  else expect(await outcome).toMatchObject({ reason: 'login', detail: 'account_selection_required' });
+  expect(continueAs).not.toHaveBeenCalled();
+  expect(switchAccount).toHaveBeenCalledTimes(canSwitch ? 1 : 0);
+  expect(mock.submit).toHaveBeenCalledTimes(canSwitch ? 1 : 0);
+});
+
+test.each(['Sorry, your password was incorrect', '잘못된 비밀번호입니다.'])('classifies a visible password rejection (%s)', async text => {
+  const mock = loginFixture({ afterSubmit: 'login' });
+  const getByText = mock.page.getByText.bind(mock.page);
+  mock.page.getByText = vi.fn(pattern => (pattern as RegExp).test(text) ? mockLocator(() =>
+    mock.submit.mock.calls.length && mock.stage() === 'login' ? [{ text, visible: false }, { text }] : []) : getByText(pattern));
+  const outcome = start(mock).catch(error => error);
+  await vi.runAllTimersAsync();
+  expect(await outcome).toMatchObject({ reason: 'login', detail: 'password_rejected', url: 'https://www.instagram.com/' });
+  expect(mock.submit).toHaveBeenCalledOnce();
+  expect(mock.storageState).not.toHaveBeenCalled();
+  expect(Date.now() - new Date('2026-10-21T11:30:00Z').getTime()).toBeLessThan(10_000);
+});
+
 test('a restored authenticated session works without a password or credential submission', async () => {
   vi.stubEnv('AGAMAJUNG_IG_PASSWORD', '');
   const mock = loginFixture({ restored: true });
@@ -95,7 +189,8 @@ test('home verification still times out within its own bounded budget', async ()
     if (mock.goto.mock.calls.length === 2) mock.setStage('unknown');
   });
   const startedAt = Date.now();
-  const rejected = expect(ensureLogin(mock.context, mock.page, settings, 'offline-user', file)).rejects.toMatchObject({ reason: 'login' });
+  const rejected = expect(ensureLogin(mock.context, mock.page, settings, 'offline-user', file))
+    .rejects.toMatchObject({ reason: 'login', detail: 'login_timeout' });
   await vi.runAllTimersAsync();
   await rejected;
   expect(Date.now() - startedAt).toBe(settings.delays_ms.navigation[1] + 120_000);
@@ -145,14 +240,18 @@ test.each(['challenge', 'blocked'] as const)('%s before submission halts before 
   expect(await events()).toEqual([]);
 });
 
-test.each(['form', 'unknown', 'stuck-prompt', 'stale-cookie', 'expired-cookie', 'missing-cookie', 'bounce-home'] as const)('%s cannot produce premature success', async scenario => {
+test.each([
+  ['form', 'login_wall_after_submit'], ['unknown', 'form_not_found'], ['stuck-prompt', 'prompt_loop'],
+  ['stale-cookie', 'login_wall_after_submit'], ['expired-cookie', 'login_timeout'],
+  ['missing-cookie', 'login_timeout'], ['bounce-home', 'login_wall'],
+] as const)('%s cannot produce premature success', async (scenario, detail) => {
   const mock = loginFixture({ restored: ['expired-cookie', 'missing-cookie', 'unknown', 'bounce-home'].includes(scenario),
     afterSubmit: scenario === 'form' || scenario === 'stale-cookie' ? 'login' : undefined,
     stuckPrompt: scenario === 'stuck-prompt', staleCookie: scenario === 'stale-cookie', bounceHome: scenario === 'bounce-home' });
   if (scenario === 'unknown') mock.setStage('unknown');
   if (scenario === 'expired-cookie') mock.setCookies(sessionState().cookies.map(cookie => ({ ...cookie, expires: 1 })));
   if (scenario === 'missing-cookie') mock.setCookies([]);
-  const rejected = expect(start(mock)).rejects.toBeInstanceOf(HaltError);
+  const rejected = expect(start(mock)).rejects.toMatchObject({ reason: 'login', detail, url: 'https://www.instagram.com/' });
   await vi.runAllTimersAsync();
   await rejected;
   expect(mock.submit.mock.calls.length).toBeLessThanOrEqual(1);
@@ -239,7 +338,7 @@ test('a dismissed prompt that reappears halts without clicking it twice', async 
     mock.setStage('unknown');
     setTimeout(() => mock.setStage('save'), 1500);
   });
-  const rejected = expect(start(mock)).rejects.toBeInstanceOf(HaltError);
+  const rejected = expect(start(mock)).rejects.toMatchObject({ reason: 'login', detail: 'prompt_loop' });
   await vi.runAllTimersAsync();
   await rejected;
   expect(mock.dismiss).toHaveBeenCalledOnce();

@@ -14,6 +14,7 @@ import { submitInstagramResearch } from '../offers/instagram-research';
 import { socialEvidence } from '../offers/social';
 import { instagramStopped, lockHost, stopInstagram } from '../offers/transport';
 import { chromiumProxy, openResearchBrowser, readResearchPost, readResearchProfile, ResearchError, researchUser, tagPosts } from './browser';
+import { captureLoginDiagnostics } from './diagnostics';
 import { counters, DailyBudget, exclusiveJsonl, outputFile, recordHalt, reportSummary, writeJson, type Caps, type RunReport } from './local';
 import { parseRoster, priorityHashtags, readCaptionOffer, retierAccount } from './parse';
 import { readBioPage } from './public-page';
@@ -100,8 +101,8 @@ export async function main(argv: string[]) {
     const report: RunReport = { command, started_at: new Date().toISOString(), completed_at: null, status: 'complete', counts: { ...counters } };
     const count = report.counts;
     const output = roster ? outputFile(file, 'ig-crawl', id, overwrite) : null;
-    let page: Page | undefined;
-    let browser: Awaited<ReturnType<typeof openResearchBrowser>> | undefined;
+    let resource: { page: Page; close: () => Promise<void>; username: string } | undefined;
+    let egressIp: string | undefined;
     let store: ReturnType<typeof openRuntimeCollectorStore> | undefined;
     let release: Awaited<ReturnType<typeof lockHost>> | undefined;
     let jsonl: Awaited<ReturnType<typeof exclusiveJsonl>> | undefined;
@@ -121,9 +122,8 @@ export async function main(argv: string[]) {
         if (command === 'hashtags' || process.env.COLLECTOR_DB) store = openRuntimeCollectorStore();
         if (store && instagramStopped(store)) throw new HaltError('blocked', 'instagram_stopped');
         const { settings } = await loadConfig(crawlerDir);
-        browser = await openResearchBrowser(crawlerDir, settings, username, proxy, value => { page = value; },
-          ip => console.log(JSON.stringify({ event: 'proxy_egress', ip })));
-        const active = browser;
+        const active = await openResearchBrowser(crawlerDir, settings, username, proxy, (page, close) => { resource = { page, close, username }; },
+          ip => { egressIp = ip; });
         const profiles = new Map<string, Awaited<ReturnType<typeof readResearchProfile>>>();
         const getProfile = async (handle: string) => {
           if (profiles.has(handle)) return profiles.get(handle) ?? null;
@@ -195,8 +195,12 @@ export async function main(argv: string[]) {
       }
     } catch (error) {
       if (error instanceof HaltError) {
-        recordHalt(report, error, page?.url());
+        recordHalt(report, error, resource?.page.url());
         process.exitCode = 75;
+        if (error.reason === 'login' && resource) {
+          const paths = await captureLoginDiagnostics(join(dir, 'login-halt-' + id), resource.page, resource.username, error.url).catch(() => []);
+          for (const path of paths) console.log(path);
+        }
         if (store && error.detail !== 'instagram_stopped') {
           const stopCode = error.detail === 'rate_limited' ? 'rate_limited' : error.detail === 'two_factor' ? 'two_factor' :
             error.reason === 'challenge' ? 'checkpoint' : 'identity';
@@ -210,8 +214,8 @@ export async function main(argv: string[]) {
     } finally {
       try {
         try {
-          await browser?.close();
-          await jsonl?.close();
+          try { await resource?.close(); }
+          finally { await jsonl?.close(); }
         } finally {
           try { store?.close(); }
           finally { await release?.(); }
@@ -231,8 +235,13 @@ export async function main(argv: string[]) {
         process.exitCode ||= 1;
       } finally {
         report.completed_at = new Date().toISOString();
-        await writeJson(join(dir, 'report-' + id + '.json'), report);
-        console.log(JSON.stringify(report));
+        const reportPath = join(dir, 'report-' + id + '.json');
+        await writeJson(reportPath, report);
+        if (report.halt?.reason === 'login') console.log(reportPath);
+        else {
+          if (egressIp) console.log(JSON.stringify({ event: 'proxy_egress', ip: egressIp }));
+          console.log(JSON.stringify(report));
+        }
       }
     }
   } catch (error) {
