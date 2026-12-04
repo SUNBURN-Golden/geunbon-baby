@@ -15,6 +15,9 @@ try {
     const status = await heartbeatStatus(stateDir());
     printStatus(status, process.argv.includes('--json'));
     process.exitCode = status.exit_code;
+  } else if (command === 'retail-recheck') {
+    const { retailRecheckCli } = await import('../src/deal-prices/retail-recheck-cli.ts');
+    await retailRecheckCli(process.argv.slice(3));
   } else if (command === 'daemon' || command === 'once') {
     const { runOfferDaemon } = await import('../src/offers/runner.ts');
     await runOfferDaemon(command === 'once', process.argv.slice(3));

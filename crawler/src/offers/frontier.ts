@@ -97,7 +97,7 @@ export function activateDeferred(store: CollectorStore, config: OfferConfig) {
   });
 }
 
-export function publicReader(store: CollectorStore, config: OfferConfig, transport: OfferTransport) {
+export function publicReader(store: CollectorStore, config: OfferConfig, transport: OfferTransport, robotsAgent?: string) {
   const robots = new Map<string, ReturnType<typeof parseRobots>>();
   const { maxBytes } = new ParseBudget();
   return async ({ url, lane }: Pick<FrontierJob, 'url' | 'lane'>, signal?: AbortSignal, allow: (url: string) => boolean = () => true) => {
@@ -117,18 +117,20 @@ export function publicReader(store: CollectorStore, config: OfferConfig, transpo
       if (visited.has(pageUrl)) throw new TransportError('unsafe_redirect');
       visited.add(pageUrl);
       const press = config.press[target.hostname];
+      const key = `press:${target.hostname}`;
       if (press) {
-        const key = `press:${target.hostname}`;
         const last = store.db.prepare('SELECT value FROM offer_runtime WHERE key=?').get(key) as { value: string } | undefined;
         if (last && Number(last.value) + press.interval_ms > store.now()) throw new TransportError('press_interval', Number(last.value) + press.interval_ms);
+      }
+      if (press || robotsAgent) {
         if (!robots.has(target.origin)) {
           const response = await transport(new URL('/robots.txt', target).href, { lane: reader, signal });
           if (response.status !== 200 && response.status !== 404) throw new TransportError('robots_unavailable');
-          robots.set(target.origin, parseRobots(response.status === 404 ? '' : response.body));
+          robots.set(target.origin, parseRobots(response.status === 404 ? '' : response.body, robotsAgent));
         }
         if (!robotsAllows(robots.get(target.origin)!, target.pathname + target.search)) throw new TransportError('robots_denied');
-        store.db.prepare('INSERT INTO offer_runtime(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(key, String(store.now()));
       }
+      if (press) store.db.prepare('INSERT INTO offer_runtime(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(key, String(store.now()));
       const response = await transport(pageUrl, { lane: reader, signal, maxBytes });
       if (response.status < 300 || response.status >= 400) return { response: { ...response, finalUrl: safe }, pageUrl } as const;
       if (!response.headers.location) throw new TransportError('unsafe_redirect');

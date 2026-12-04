@@ -25,12 +25,13 @@ export function publicationClient(origin: string, transport: OfferTransport, rea
     const url = new URL(path, base);
     const ingest = method === 'POST' && url.pathname === '/api/v1/ingest' && !url.search;
     const scopeEndpoint = url.pathname === '/api/v1/admin/price-sources' && !url.search;
-    const admin = scopeEndpoint || /^\/api\/v1\/admin\/candidates\/verified-[a-f0-9]{64}(?:\/receipt)?$/.test(url.pathname)
+    const recheckEndpoint = method === 'GET' && url.pathname === '/api/v1/admin/retail-recheck';
+    const admin = scopeEndpoint || recheckEndpoint || /^\/api\/v1\/admin\/candidates\/verified-[a-f0-9]{64}(?:\/receipt)?$/.test(url.pathname)
       && (method === 'GET' ? url.pathname.endsWith('/receipt') : !url.search && !url.pathname.endsWith('/receipt'));
     if (url.origin !== base || url.hash || !(ingest || admin)) throw new Error('offer_endpoint_invalid');
     const token = await readToken(ingest ? INGEST_TOKEN : ADMIN_TOKEN);
     if (token.length < 24 || /\s/.test(token)) throw new Error('offer_token_invalid');
-    const result = await transport(url.href, { lane: 'service', method, signal, timeout: 20_000, maxBytes: scopeEndpoint ? 135_168 : 48_000,
+    const result = await transport(url.href, { lane: 'service', method, signal, timeout: 20_000, maxBytes: recheckEndpoint ? 256_000 : scopeEndpoint ? 135_168 : 48_000,
       headers: { authorization: `Bearer ${token}`, accept: 'application/json', ...(method === 'POST' ? { 'content-type': 'application/json' } : {}) },
       body: method === 'POST' ? JSON.stringify(data) : undefined });
     if (result.status >= 300 && result.status < 400) return { status: result.status, data: undefined };
@@ -91,12 +92,12 @@ export async function stageOffer(store: CollectorStore, offer: OfferPayload) {
   };
 }
 
-const exactAck = (value: unknown, offer: OfferPayload): value is OfferAck => {
+export const exactAck = (value: unknown, offer: OfferPayload): value is OfferAck => {
   const a = value as Partial<OfferAck> | null;
   return !!a && a.kind === OFFER_KIND && a.id === offerCandidateId(offer.offer_id) && a.offer_key === offer.offer_key
     && a.digest === offer.digest && a.revision === offer.revision && ('failure' in offer ? a.state === 'review' : a.state === 'eligible' || a.state === 'published');
 };
-function exactReceipt(value: unknown, claim: OfferClaim, candidate: string, version: number): value is OfferReceipt {
+export function exactReceipt(value: unknown, claim: OfferClaim, candidate: string, version: number): value is OfferReceipt {
   const r = value as Partial<OfferReceipt> | null;
   if (!r || r.kind !== OFFER_KIND || r.candidate_id !== candidate || r.promotion_id !== claim.request_id
     || !Object.entries(claim).every(([key, val]) => r[key as keyof OfferClaim] === val)

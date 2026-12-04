@@ -8,9 +8,10 @@ import {
 import {
   catalogIdentity, CLOSE_OFFER, digestId, INVALIDATE_OFFER, metadataFields, OFFER_CATEGORIES, OFFER_FRESHNESS_MS,
   OFFER_KIND, offerCandidateId, offerDigestFields, offerHash, offerImage, offerKeyFields, offerRegionDigest, offerText, offerUrl, PROMOTE_OFFER,
-  sellerHandle, type FailedOffer, type OfferAck, type OfferClaim, type OfferPayload, type OfferReceipt, type VerifiedOffer,
+  RETAIL_RECHECK_BATCH, RETAIL_RECHECK_MS, sellerHandle, type RetailRecheckTarget, type FailedOffer, type OfferAck, type OfferClaim, type OfferPayload, type OfferReceipt, type VerifiedOffer,
 } from '../shared/verified-offer';
 import { priceBindings } from './deal-price-review';
+import { publicDealEligibility } from './verified-deal-sql';
 import { officialPriceGuard } from './official-price-sources';
 
 const reply = (data: unknown, status = 200) => Response.json({ data }, { status, headers: { 'Cache-Control': 'no-store' } });
@@ -225,8 +226,9 @@ export async function mutateVerifiedOffer(db: D1Database, id: string, value: Rec
   const time = new Date(now).toISOString();
   const cutoff = new Date(now - OFFER_FRESHNESS_MS).toISOString();
   const priceCutoff = new Date(now - OFFICIAL_PRICE_MAX_AGE_MS).toISOString();
-  if (expected_version !== offer.expected_version || closed !== !!offer.closure || offer.checked_at < cutoff || f.price_checked_at <= priceCutoff
-    || !closed && f.ends_at < time) return reject('offer_evidence_expired', 409);
+  // Closure carries the exact prior proof. Its original timestamp still controls public visibility.
+  if (expected_version !== offer.expected_version || closed !== !!offer.closure || offer.checked_at < cutoff
+    || !closed && (f.price_checked_at <= priceCutoff || f.ends_at < time)) return reject('offer_evidence_expired', 409);
   const authority = officialPriceGuard(offer.price_evidence, now);
   const sellerId = 'offer-seller-' + await offerHash(f.seller_url);
   const authoritySnapshot = await db.prepare(`SELECT scope.value AS value FROM official_price_approvals a,json_each(a.scopes) scope
@@ -284,6 +286,32 @@ export async function dismissVerifiedOffer(db: D1Database, id: string, value: Re
     WHERE id=? AND revision=? AND digest=? AND state IN ('eligible','review')`)
     .bind(id, value.revision, value.digest).run();
   return result.meta.changes === 1 ? reply({ id, state: 'dismissed' }) : reject('offer_head_conflict', 409);
+}
+
+// The site owns the committed versions, including offers created outside the collector's outbox.
+export async function retailRecheckTargets(db: D1Database, cursor: string, now: number, force: boolean) {
+  const { results } = await db.prepare(`SELECT c.id,d.version,c.revision,c.digest,
+      CASE WHEN ${publicDealEligibility('d', now)} THEN 1 ELSE 0 END AS needs_hide, e.payload
+    FROM deals d
+    JOIN ingested_items i ON i.id=d.id AND i.status='approved'
+    JOIN verified_offer_candidates c ON c.id=d.verified_offer_id AND c.deal_id=d.id
+    JOIN verified_offer_operations op ON op.candidate_id=c.id
+    JOIN verified_offer_receipts r ON r.request_id=op.request_id
+    JOIN verified_offer_evidence e ON e.candidate_id=c.id AND e.revision=op.revision
+    WHERE d.status='published' AND d.source_ended=0 AND d.ends_at>? AND c.id>? AND c.state IN ('published','eligible','review')
+      AND d.source_url GLOB 'https://www.ssg.com/item/dealItemView.ssg?*'
+      AND json_extract(e.payload,'$.price_evidence.official.source.url') GLOB 'https://www.babyseatmall.net/?act=shop.goods_view&CM=*'
+      AND op.revision=(SELECT max(p.revision) FROM verified_offer_operations p
+        WHERE p.candidate_id=c.id AND p.action='promote_verified_offer_v2')
+      AND op.action='promote_verified_offer_v2'
+      AND (? OR (d.price_checked_at IS NULL OR d.price_checked_at<=?)
+        AND COALESCE(json_extract((SELECT payload FROM verified_offer_evidence head
+          WHERE head.candidate_id=c.id AND head.revision=c.revision),'$.failure.retry_at'),'')<=?)
+    ORDER BY c.id LIMIT ?`)
+    .bind(new Date(now).toISOString(), cursor, force ? 1 : 0, new Date(now - RETAIL_RECHECK_MS).toISOString(),
+      new Date(now).toISOString(), RETAIL_RECHECK_BATCH).all<Omit<RetailRecheckTarget, 'prior' | 'needs_hide'> & { payload: string; needs_hide: number }>();
+  return results.map(({ payload, needs_hide, ...row }): RetailRecheckTarget =>
+    ({ ...row, needs_hide: needs_hide === 1, prior: JSON.parse(payload) as VerifiedOffer }));
 }
 
 type ReviewRow = { id: string; title: string; source_url: string; gates: string; retry_at: string | null; checked_at: string };

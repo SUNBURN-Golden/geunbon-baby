@@ -6,6 +6,8 @@ export const PROMOTE_OFFER = 'promote_verified_offer_v2';
 export const INVALIDATE_OFFER = 'invalidate_verified_offer_v2';
 export const CLOSE_OFFER = 'close_verified_offer_v2';
 export const OFFER_FRESHNESS_MS = 5 * 60_000;
+export const RETAIL_RECHECK_MS = 12 * 60 * 60_000;
+export const RETAIL_RECHECK_BATCH = 10;
 export const OFFER_CATEGORIES = ['stroller', 'high_chair', 'car_seat', 'bouncer', 'carrier', 'play_gym'] as const;
 export type OfferCategory = typeof OFFER_CATEGORIES[number];
 export type Availability = 'open' | 'ongoing' | 'scheduled' | 'unknown' | 'closed';
@@ -35,6 +37,9 @@ export type FailedOffer = OfferIdentity & {
   previous_digest: string | null;
 };
 export type OfferPayload = VerifiedOffer | FailedOffer;
+export type RetailRecheckTarget = {
+  id: string; version: number; revision: number; digest: string; needs_hide: boolean; prior: VerifiedOffer;
+};
 export type OfferClaim = {
   action: typeof PROMOTE_OFFER | typeof INVALIDATE_OFFER | typeof CLOSE_OFFER; request_id: string;
   offer_key: string; revision: number; digest: string; expected_version: number;
