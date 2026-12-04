@@ -1,11 +1,12 @@
 import type { Metadata } from 'next';
 import type { CSSProperties } from 'react';
-import { followersFootnote, influencerBands, influencers, influencersTitle } from '../../lib/influencers';
+import { influencerBands, influencers } from '../../lib/influencers';
+import { followersLabel, influencersDescription, influencersTitle } from '../../lib/influencer-labels';
 import { siteOrigin } from '../../lib/public-xml';
 import { InfluencerChip } from './_components';
 import styles from './influencers.module.css';
 
-const description = '육아·가족 인플루언서를 Instagram 팔로워 수 구간별로 살펴봐요.';
+const description = influencersDescription;
 
 export const metadata: Metadata = {
   title: influencersTitle,
@@ -20,20 +21,18 @@ export default function InfluencersPage() {
   return <main className={`page ${styles.pyramidPage}`}>
     <header className={styles.intro}>
       <h1>{influencersTitle}</h1>
-      <p>{description} 계정을 누르면 자세한 정보를 볼 수 있어요.</p>
     </header>
     <div className={styles.pyramid}>
-      {bands.map(({ minimum, label, accounts }, index) => {
+      {bands.filter(band => band.accounts.length).map(({ minimum, label, name, accounts }, index, visible) => {
         const id = `followers-${minimum ?? 'range'}`;
-        const width = { '--band-position': index / Math.max(1, bands.length - 1) } as CSSProperties;
-        return <section key={id} aria-labelledby={id} className={styles.band} style={width}>
-          <h2 id={id}>{minimum === null ? label : `팔로워 ${label}`}</h2>
-          <ul className={styles.chips}>
+        const width = { '--band-position': index / Math.max(1, visible.length - 1) } as CSSProperties;
+        return <section key={id} aria-labelledby={id} className={styles.band} data-band={minimum ?? 'range'} style={width}>
+          <h2 id={id} className={styles.srOnly}>{[minimum !== null && followersLabel, label, name].filter(Boolean).join(' ')}</h2>
+          {accounts.length > 0 && <ul className={styles.chips} role="list">
             {accounts.map(account => <li key={account.handle}><InfluencerChip account={account} /></li>)}
-          </ul>
+          </ul>}
         </section>;
       })}
     </div>
-    <p className={styles.footnote}>{followersFootnote}</p>
   </main>;
 }
