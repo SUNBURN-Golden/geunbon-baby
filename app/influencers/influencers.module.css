@@ -79,7 +79,7 @@
   min-width: 0;
 }
 .band {
-  width: calc(64% + 36% * var(--band-position));
+  width: calc(90% + 10% * var(--band-position));
   max-width: 100%;
   padding: var(--s-2);
 }
