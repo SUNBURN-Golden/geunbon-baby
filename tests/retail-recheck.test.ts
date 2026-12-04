@@ -4,13 +4,13 @@ import { runRetailRecheck } from '../crawler/src/deal-prices/retail-recheck';
 import { offerConfig } from '../crawler/src/offers/config';
 import type { SiteClient } from '../crawler/src/offers/delivery';
 import type { OfferTransport } from '../crawler/src/offers/transport';
-import type { CollectorStore } from '../crawler/src/store';
 import { activeDealCount, dealSelect } from '../lib/deals';
 import { syncOfficialPriceScopes } from '../lib/official-price-sources';
 import { ingestVerifiedOffer, mutateVerifiedOffer } from '../lib/verified-offers';
 import { digest, OFFICIAL_PRICE_MAX_AGE_MS } from '../shared/deal-price-evidence';
 import { offerCandidateId, offerHash, offerKeyFields, offerRegionDigest, sellerHandle } from '../shared/verified-offer';
 import { api, migrate } from './helpers/deal-timestamps';
+import { temporaryOfferStore } from './helpers/offer-store';
 import { memoryD1 } from './helpers/sqlite';
 import { checkedAt } from './helpers/verified-deal-prices';
 import { fixtureCatalog, requestClaim, seal, verifiedFixture } from './helpers/verified-offer';
@@ -67,10 +67,11 @@ async function original(db: D1Database) {
   return candidate;
 }
 
-test.each(['renew', 'change', 'blocked', 'expired_failure', 'closed'] as const)('rechecks a site-owned verified offer (%s)', async scenario => {
+test.each(['renew', 'change', 'press_denied', 'retail_403', 'expired_failure', 'redirect', 'closed'] as const)('rechecks a site-owned verified offer (%s)', async scenario => {
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(at);
   const { db, close } = memoryD1();
+  const collector = temporaryOfferStore(Date.now);
   try {
     await migrate(db);
     const id = await original(db);
@@ -81,20 +82,23 @@ test.each(['renew', 'change', 'blocked', 'expired_failure', 'closed'] as const)(
     };
     const catalog = JSON.stringify({ data: await fixtureCatalog(db) });
     const fetched: string[] = [];
+    const sourceStatus: Partial<Record<typeof scenario, number>> = { retail_403: 403, expired_failure: 429, redirect: 302 };
     const transport: OfferTransport = async (url, options) => {
-      expect(options.userAgent).toContain('AgamajungCollector/1.0');
+      expect(options.userAgent).toBe('Mozilla/5.0 (compatible; AgamajungCollector/1.0; +https://agamajoong.soulbound.co.kr)');
+      expect(options.paceHost).toBe(options.lane === 'public');
       fetched.push(url);
       const robots = url.endsWith('/robots.txt');
-      const denied = scenario === 'blocked' && robots;
-      const unavailable = scenario === 'expired_failure' && url === source;
       const changed = scenario === 'change';
-      const text = robots ? 'User-agent: *\nDisallow:' + (denied ? ' /' : '') : url.endsWith('/api/v1/models') ? catalog :
+      const text = robots ? 'User-agent: *\nDisallow: /' : url.endsWith('/api/v1/models') ? catalog :
         url === source ? storefrontHtml(scenario === 'closed' ? '판매 종료' : changed ? '[11/21~11/27] Test brand event' : title,
           changed ? '375,000' : '390,000') : officialHtml(changed ? '440,000' : '430,000');
-      return { status: unavailable ? 429 : 200, headers: {}, body: text, bytes: Buffer.from(text), cookies: [], finalUrl: url };
+      const status = url === source ? sourceStatus[scenario] ?? 200 : 200;
+      const headers: Record<string, string> = status === 302 ? { location: 'https://news.example.kr/story' } : {};
+      return { status, headers, body: text, bytes: Buffer.from(text), cookies: [], finalUrl: url };
     };
-    const store = { now: Date.now } as CollectorStore;
-    const run = () => runRetailRecheck({ store, config: offerConfig(), origin: 'https://example.com', site, transport });
+    const config = offerConfig();
+    if (scenario === 'press_denied') config.press[new URL(source).hostname] = { interval_ms: 5000 };
+    const run = () => runRetailRecheck({ store: collector.store, config, origin: 'https://example.com', site, transport });
     expect(await activeDealCount(db, at)).toBe(1);
     if (scenario === 'renew') {
       vi.setSystemTime(at + 60 * 60_000);
@@ -102,14 +106,17 @@ test.each(['renew', 'change', 'blocked', 'expired_failure', 'closed'] as const)(
       expect(fetched).toEqual([]);
     }
     const expiry = at + OFFICIAL_PRICE_MAX_AGE_MS;
-    const failed = scenario === 'blocked' || scenario === 'expired_failure';
+    const failed = ['press_denied', 'retail_403', 'expired_failure', 'redirect'].includes(scenario);
     vi.setSystemTime(expiry + (scenario === 'expired_failure' || scenario === 'closed' ? 1000 : -1000));
-    const expected = { renew: 'verified', change: 'updated', blocked: 'robots_denied', expired_failure: 'http_429', closed: 'source_ended' };
+    const expected = { renew: 'verified', change: 'updated', press_denied: 'robots_denied', retail_403: 'http_403',
+      expired_failure: 'http_429', redirect: 'unsafe_redirect', closed: 'source_ended' };
     expect(await run()).toMatchObject([{ id, outcome: expected[scenario] }]);
+    if (failed && scenario !== 'expired_failure') expect(await activeDealCount(db, Date.now())).toBe(0);
     vi.setSystemTime(expiry + 1001);
     expect(await activeDealCount(db, Date.now())).toBe(failed || scenario === 'closed' ? 0 : 1);
-    if (scenario === 'blocked') expect(fetched).toEqual(['https://example.com/api/v1/models', 'https://www.ssg.com/robots.txt']);
-    if (scenario === 'expired_failure') expect(fetched).not.toContain(official);
+    const expectedRequests = scenario === 'press_denied' ? ['https://www.ssg.com/robots.txt']
+      : failed || scenario === 'closed' ? [source] : [source, official];
+    expect(fetched).toEqual(['https://example.com/api/v1/models', ...expectedRequests]);
     if (scenario === 'closed') {
       expect(await db.prepare('SELECT source_ended,price_checked_at FROM deals').first()).toEqual({ source_ended: 1, price_checked_at: checkedAt });
     }
@@ -117,6 +124,7 @@ test.each(['renew', 'change', 'blocked', 'expired_failure', 'closed'] as const)(
       scenario === 'change' ? { price: 375000, deal_price_krw: 375000, list_price_krw: 440000, ends_at: '2026-11-27T14:59:59.999Z' }
         : { deal_price_krw: 390000, list_price_krw: 430000, ends_at: '2026-11-26T14:59:59.999Z' });
   } finally {
+    collector.close();
     close();
     vi.useRealTimers();
   }

@@ -101,5 +101,6 @@
     "https://moade.app/c/yukayongpum/"
   ],
   "press": {},
+  "retail_recheck_robots_press_only": true,
   "idle_tick_ms": 1000
 }

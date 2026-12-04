@@ -7,6 +7,7 @@ import { connect, type TLSSocket } from 'node:tls';
 import type { Duplex } from 'node:stream';
 import { join } from 'node:path';
 import { once } from 'node:events';
+import { setTimeout as wait } from 'node:timers/promises';
 import { parseTrustedEgress } from '../egress';
 import { validatedAddresses } from '../scheduler';
 import { CollectorError, type CollectorStore } from '../store';
@@ -25,6 +26,7 @@ export class TransportError extends Error {
 export type RequestOptions = {
   lane: Lane; signal?: AbortSignal; maxBytes?: number; headers?: Record<string, string>;
   userAgent?: string; method?: string; body?: string | Buffer; timeout?: number;
+  paceHost?: boolean;
 };
 function laneForHost(host: string): Exclude<Lane, 'service'> {
   if (/(?:^|\.)(?:instagram\.com|cdninstagram\.com|fbcdn\.net)$/.test(host)) return 'instagram';
@@ -209,6 +211,7 @@ export function offerTransport(store: CollectorStore, dir: string, proxyOverride
     // hosts. A stop applies before the next browser route may open a socket.
     const host = normalizedHostname(url);
     const release = await lockHost(join(dir, 'host-locks'), lane === 'instagram' ? 'instagram' : host, signal);
+    let sent = false;
     try {
       if (signal.aborted) throw new TransportError('request_cancelled');
       if (isGlobalEmergencyStop(store)) throw new TransportError('emergency_stop');
@@ -225,6 +228,7 @@ export function offerTransport(store: CollectorStore, dir: string, proxyOverride
       }
       const send = io.request ?? (async (target, address, proxySocket, request, abort) =>
         requestOrigin(target, await tlsPeer(target, address, proxySocket, abort), request, abort));
+      sent = true;
       const result = await send(url, selected.address, tunnel, options, signal);
       const now = store.now();
       const challenge = lane === 'instagram' ? instagramChallenge(result) : null;
@@ -267,7 +271,11 @@ export function offerTransport(store: CollectorStore, dir: string, proxyOverride
           .run(host, 'source_backoff', nextOfferCycle(store.now()));
       }
       throw error;
-    } finally { await release(); }
+    } finally {
+      // Keep the shared host slot occupied through the retail request interval.
+      if (sent && options.paceHost) await wait(store.settings.limits.min_interval_ms);
+      await release();
+    }
   };
   return async (raw: string, options: RequestOptions): Promise<TransportResponse> => {
     let url: URL | undefined;

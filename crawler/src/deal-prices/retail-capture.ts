@@ -19,7 +19,8 @@ const exactSpan = (capture: string, quote: string) => ({ start: capture.indexOf(
 
 export function retailUrls(prior: VerifiedOffer) {
   const offer = prior.facts.source_url, official = prior.facts.list_price_source_url;
-  return /^https:\/\/www\.ssg\.com\/item\/dealItemView\.ssg\?itemId=\d{13}&salestrNo=\d{4}&siteNo=\d{4}$/.test(offer) &&
+  return offer === prior.facts.price_source_url &&
+    /^https:\/\/www\.ssg\.com\/item\/dealItemView\.ssg\?itemId=\d{13}&salestrNo=\d{4}&siteNo=\d{4}$/.test(offer) &&
     /^https:\/\/www\.babyseatmall\.net\/\?act=shop\.goods_view&CM=\d{1,10}$/.test(official) ? { offer, official } : null;
 }
 
