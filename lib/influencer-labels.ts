@@ -1,11 +1,8 @@
 // The title is a placeholder; page, navigation and band labels are all swappable here.
 export const influencersTitle = '육아 인플루언서 지도';
 export const influencersNavLabel = '인플루언서';
-export const influencersBackLink = '← 지도로 돌아가기';
-export const influencersIntro = '궁금한 얼굴을 눌러 봐요.';
+export const influencersBackLabel = '지도로 돌아가기';
 export const influencersDescription = '육아·가족 인플루언서를 Instagram 팔로워 수 구간별로 살펴봐요.';
-export const shortFollowersFootnote = '팔로워 수는 확인한 날 기준이에요.';
-export const followersFootnote = '팔로워 수는 표시된 날짜 기준이며, 공개 정보를 바탕으로 정리했어요.';
 export const followersLabel = '팔로워';
 export const uncountedFollowersLabel = '구간만';
 
@@ -27,10 +24,10 @@ export const influencerBandLabels: Readonly<Record<string, BandLabel>> = {
 };
 
 export const influencerProfileLabel = (name: string, followers: string) => `${name}, ${followersLabel} ${followers}`;
-export const influencerInstagramLabel = (handle: string) => `@${handle}, Instagram, 새 창에서 열려요`;
+export const influencerInstagramLabel = 'Instagram 프로필을 새 창에서 열어요';
 export const influencerProfileDescription = (handle: string) => `@${handle}의 Instagram 팔로워 정보를 확인해요.`;
 
-// Short tile names only; profile identities retain their full source names.
+// Display names shared by the map and profiles.
 export const influencerShortNames: Readonly<Record<string, string>> = {
   'maybe_yeon': '유은우',
   'yoo_may_': '이 진',

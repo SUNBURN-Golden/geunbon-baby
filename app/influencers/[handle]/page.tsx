@@ -4,14 +4,13 @@ import { notFound } from 'next/navigation';
 import { environment } from '../../../lib/db';
 import { activeDealsForInstagram } from '../../../lib/deals';
 import {
-  canShowInfluencerDeals, compactFollowers, findInfluencer, influencerHref, influencerName, tierBandKey,
+  canShowInfluencerDeals, compactFollowers, findInfluencer, influencerHref, influencerShortName, tierBandKey,
 } from '../../../lib/influencers';
 import {
-  followersLabel, influencerProfileDescription, influencersBackLink,
-  influencersTitle, shortFollowersFootnote,
+  followersLabel, influencerInstagramLabel, influencerProfileDescription, influencersBackLabel, influencersTitle,
 } from '../../../lib/influencer-labels';
 import { siteOrigin } from '../../../lib/public-xml';
-import { Avatar, FollowerObservation, InfluencerDeals } from '../_components';
+import { InfluencerDeals } from '../_components';
 import styles from '../influencers.module.css';
 
 export const dynamic = 'force-dynamic';
@@ -21,7 +20,7 @@ type PageProps = { params: Promise<{ handle: string }> };
 export async function generateMetadata({ params }: PageProps): Promise<Metadata> {
   const account = findInfluencer((await params).handle);
   if (!account) notFound();
-  const title = `${influencerName(account)} · ${influencersTitle}`;
+  const title = `${influencerShortName(account)} · ${influencersTitle}`;
   const description = account.public_description || influencerProfileDescription(account.handle);
   const url = siteOrigin + influencerHref(account.handle);
   return {
@@ -42,21 +41,26 @@ export default async function InfluencerDetailPage({ params }: PageProps) {
   const deals = showDeals ? await activeDealsForInstagram(environment().DB, account.handle, now) : [];
 
   return <main className={`page ${styles.detailPage}`}>
-    <Link className={styles.back} href="/influencers">{influencersBackLink}</Link>
+    <Link className={styles.back} href="/influencers" aria-label={influencersBackLabel}>
+      <span aria-hidden="true">←</span>
+    </Link>
     <article className={styles.profile} data-band={tierBandKey(account)}>
-      <Avatar account={account} size="profile" />
-      <div className={styles.profileInfo}>
-        <h1>{influencerName(account)}</h1>
-        <a className={styles.instagram} href={`https://www.instagram.com/${account.handle}/`} target="_blank" rel="noopener">
-          @{account.handle} ↗<span className={styles.srOnly}> · Instagram, 새 창에서 열려요</span>
+      <div className={styles.profileHeading}>
+        <h1>{influencerShortName(account)}</h1>
+        <a className={styles.instagram} href={`https://www.instagram.com/${account.handle}/`} target="_blank" rel="noopener"
+          aria-label={influencerInstagramLabel}>
+          <svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
+            <rect x="3" y="3" width="18" height="18" rx="5" />
+            <circle cx="12" cy="12" r="4" />
+            <circle cx="17.5" cy="6.5" r="1" fill="currentColor" stroke="none" />
+          </svg>
         </a>
-        <p className={styles.followerTotal}>{followersLabel}
-          <strong data-uncounted={account.followers === null || undefined}>{compactFollowers(account)}</strong>
-        </p>
-        <p className={styles.observation}><FollowerObservation account={account} /></p>
       </div>
+      <p className={styles.followerTotal}>
+        <span className={styles.srOnly}>{followersLabel} </span>
+        <strong data-uncounted={account.followers === null || undefined}>{compactFollowers(account)}</strong>
+      </p>
     </article>
     {showDeals ? <InfluencerDeals deals={deals} /> : <p className={styles.empty}>지금 연결된 상품이 없어요.</p>}
-    <p className={styles.footnote}>{shortFollowersFootnote}</p>
   </main>;
 }

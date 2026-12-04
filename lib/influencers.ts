@@ -1,13 +1,12 @@
 import data from '../data/influencer-tiers.json';
 import { influencerBandLabels, influencerShortNames, uncountedFollowersLabel } from './influencer-labels';
 
-export { influencersTitle, followersFootnote } from './influencer-labels';
+export { influencersTitle } from './influencer-labels';
 
 export const influencers = data.accounts;
 export type Influencer = (typeof influencers)[number];
 
 export const influencerHref = (handle: string) => `/influencers/${encodeURIComponent(handle)}`;
-export const influencerName = (account: Influencer) => account.display_name || `@${account.handle}`;
 export const findInfluencer = (handle: string) => influencers.find(account => account.handle === handle.toLowerCase());
 export const canShowInfluencerDeals = (account: Influencer) => account.tier !== 1 || account.gonggu_verified;
 
@@ -26,21 +25,17 @@ export function influencerBands(accounts: readonly Influencer[]) {
   const byMinimum = new Map(bands.map(band => [band.minimum, band.accounts]));
   const sorted = [...accounts].sort((a, b) => (b.followers ?? -1) - (a.followers ?? -1) || a.handle.localeCompare(b.handle));
   for (const account of sorted) byMinimum.get(followerBand(account.followers).minimum)!.push(account);
-  return bands.filter(band => band.accounts.length);
+  return bands;
 }
 
 // Keep the observed precision rather than recalculating from raw counts.
 export const compactFollowers = (account: Influencer) => account.followers === null
   ? uncountedFollowersLabel : account.followers_label.replace(/^약\s+/u, '');
 
-export const influencerShortName = (account: Influencer) => influencerShortNames[account.handle] ?? influencerName(account);
-export const tierBandKey = (account: Influencer) => String(followerBand(account.followers).minimum ?? 'range');
-
-export function influencerInitial(account: Influencer) {
-  const name = influencerShortName(account).normalize('NFC');
-  const initial = name.match(/[가-힣]/u)?.[0]
-    ?? name.match(/[a-z]/iu)?.[0]
-    ?? account.handle.normalize('NFC').match(/[가-힣a-z0-9]/iu)?.[0]
-    ?? '?';
-  return initial.toUpperCase();
+export function influencerShortName(account: Influencer) {
+  const name = influencerShortNames[account.handle] ?? account.display_name
+    .replace(/\s*\([^()]*\p{Script=Latin}[^()]*\)\s*$/u, '').trim();
+  return name || `@${account.handle}`;
 }
+
+export const tierBandKey = (account: Influencer) => String(followerBand(account.followers).minimum ?? 'range');
