@@ -299,8 +299,8 @@ export async function retailRecheckTargets(db: D1Database, cursor: string, now: 
     JOIN verified_offer_receipts r ON r.request_id=op.request_id
     JOIN verified_offer_evidence e ON e.candidate_id=c.id AND e.revision=op.revision
     WHERE d.status='published' AND d.source_ended=0 AND d.ends_at>? AND c.id>? AND c.state IN ('published','eligible','review')
-      AND d.source_url GLOB 'https://www.ssg.com/item/dealItemView.ssg?*'
-      AND json_extract(e.payload,'$.price_evidence.official.source.url') GLOB 'https://www.babyseatmall.net/?act=shop.goods_view&CM=*'
+      AND instr(d.source_url, 'https://www.ssg.com/item/dealItemView.ssg?')=1
+      AND instr(json_extract(e.payload,'$.price_evidence.official.source.url'), 'https://www.babyseatmall.net/?act=shop.goods_view&CM=')=1
       AND op.revision=(SELECT max(p.revision) FROM verified_offer_operations p
         WHERE p.candidate_id=c.id AND p.action='promote_verified_offer_v2')
       AND op.action='promote_verified_offer_v2'
