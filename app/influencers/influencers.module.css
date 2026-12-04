@@ -96,7 +96,8 @@
   transition: transform 150ms var(--ease-out);
 }
 .chip strong { max-width: 100%; font: 600 16px/24px var(--font-sans); }
-.followers { color: var(--muted); font-size: 12px; line-height: 16px; font-variant-numeric: tabular-nums; }
+.followers, .handle { max-width: 100%; color: var(--muted); font-size: 12px; line-height: 16px; }
+.followers { font-variant-numeric: tabular-nums; }
 :global(.page).detailPage { width: 100%; max-width: 760px; padding: var(--s-5) var(--s-4) var(--s-8); }
 .back, .instagram {
   display: inline-grid;

@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import Link from 'next/link';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { expect, test, vi } from 'vitest';
@@ -63,6 +64,7 @@ function expectLinkName(html: string, href: string, visible: string, accessible:
   const contents = link.replace(/<span[^>]*aria-hidden="true"[^>]*>[\s\S]*?<\/span>/gu, '');
   expect(visibleText(contents)).toBe(visible);
   expect(markupText(contents)).toBe(accessible);
+  return link;
 }
 
 test('follower counts go in descending bands and missing counts go last', () => {
@@ -141,12 +143,13 @@ test('the rendered pyramid links to every profile and public metadata avoids for
     expect(html).toContain(`<section aria-labelledby="${id}"`);
     expect(html).toContain(`<h2 id="${id}" class="${styles.srOnly}">${name ? `${heading} ${name}` : heading}</h2>`);
   }
-  expectLinkName(html, influencerHref('oxo._.dduddu'), '주원맘 12.3만', '주원맘 팔로워 12.3만');
-  expectLinkName(html, influencerHref('lovemomo0209'), '러브모모 66.5만', '러브모모 팔로워 66.5만');
+  expectLinkName(html, influencerHref('oxo._.dduddu'), '주원맘 12.3만 @oxo._.dduddu', '주원맘 팔로워 12.3만 @oxo._.dduddu');
+  expectLinkName(html, influencerHref('lovemomo0209'), '러브모모 66.5만 @lovemomo0209', '러브모모 팔로워 66.5만 @lovemomo0209');
   expect(html).toContain('>12.3만</span>');
   expect(html).not.toMatch(/<time|<img|aria-hidden="true"|약 |2,331,200|\(ok myeongji\)/u);
   expect(visible).not.toMatch(/4명|궁금한 얼굴을 눌러 봐요\.|팔로워 수는 확인한 날 기준이에요\.|구매하기|광고|[#＃]|인공지능|\bAI\b/iu);
-  expect(visible.replace(/\s/gu, '').length).toBeLessThanOrEqual(800);
+  expect(visible).not.toContain('구간만');
+  expect(visible.replace(/\s/gu, '').length).toBeLessThanOrEqual(1100);
   expect((html.match(/<a /gu) ?? []).length).toBe(60);
   expect((html.match(/<section /gu) ?? []).length).toBe(influencerBands(influencers).filter(band => band.accounts.length).length);
   expectPublicCopy(html);
@@ -158,13 +161,21 @@ test('the rendered pyramid links to every profile and public metadata avoids for
   expectPublicCopy(JSON.stringify(metadata));
   for (const account of influencers) {
     const name = influencerShortName(account);
+    const handle = `@${account.handle}`;
+    const nameIsHandle = [account.handle.toLowerCase(), handle.toLowerCase()].includes(name.toLowerCase());
+    const chipName = nameIsHandle ? handle : name;
     const followers = account.followers === null ? null : compactFollowers(account);
+    const handleSuffix = nameIsHandle ? '' : ` ${handle}`;
+    const href = influencerHref(account.handle);
     const link = InfluencerChip({ account });
+    expect(link.type).toBe(Link);
+    expect(link.props.href).toBe(href);
     expect(link.props.prefetch).toBe(false);
-    expect(link.props.title).toBe(name);
-    expectLinkName(html, influencerHref(account.handle),
-      followers ? `${name} ${followers}` : name,
-      followers ? `${name} ${followersLabel} ${followers}` : name);
+    expect(link.props.title).toBe(chipName);
+    const anchor = expectLinkName(html, href,
+      `${chipName}${followers === null ? '' : ` ${followers}`}${handleSuffix}`,
+      `${chipName}${followers === null ? '' : ` ${followersLabel} ${followers}`}${handleSuffix}`);
+    expect(html).toContain(`<li>${anchor}</li>`);
     const detailMetadata = await generateMetadata(pageProps(account.handle));
     const title = `${name} · ${influencersTitle}`;
     expect(detailMetadata).toMatchObject({ title, openGraph: { title }, twitter: { title } });
@@ -345,6 +356,15 @@ test('display names prefer short names and remove trailing romanizations', () =>
   expect(compactFollowers({ ...sample, followers: null })).toBe('구간만');
 });
 
+test.each(['(표기명 미확인)', 'JaeJunKang', '@JaeJunKang'])('a chip shows the handle once for the name %s', display_name => {
+  const account = { ...influencers.find(account => account.handle === 'jaejunkang')!, display_name };
+  const href = influencerHref(account.handle);
+  expectLinkName(renderToStaticMarkup(createElement(InfluencerChip, { account })),
+    href, '@jaejunkang 26.3만', '@jaejunkang 팔로워 26.3만');
+  expectLinkName(renderToStaticMarkup(createElement(InfluencerChip, { account: { ...account, followers: null } })),
+    href, '@jaejunkang', '@jaejunkang');
+});
+
 test('unconfirmed profiles render without a database connection', async () => {
   // An unconfirmed profile must not need a database connection at all.
   for (const account of influencers.filter(account => account.tier === 1 && !account.gonggu_verified)) {
@@ -410,6 +430,7 @@ test('all thirteen bands have stable distinct colors with AA contrast in both sc
   expect(bandWeights).toHaveLength(2);
   expect(chipWeights).toHaveLength(2);
   expect(css).toContain('background: color-mix(in srgb, var(--tier-fill) var(--chip-tint-weight), var(--bg));');
+  expect(css).toMatch(/\.followers, \.handle \{[^}]*color: var\(--muted\);/u);
   const bandColors = { light: new Set<string>(), dark: new Set<string>() };
   for (const [followers, key] of bands) {
     const account = { ...influencers[0], followers };
@@ -428,7 +449,7 @@ test('all thirteen bands have stable distinct colors with AA contrast in both sc
       const bandTint = tint(bandWeights[index]);
       const chipTint = tint(chipWeights[index]);
       expect(contrast(chipTint, text), `${key} chip name in ${scheme}`).toBeGreaterThanOrEqual(4.5);
-      expect(contrast(chipTint, muted), `${key} chip count in ${scheme}`).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(chipTint, muted), `${key} chip count and handle in ${scheme}`).toBeGreaterThanOrEqual(4.5);
       expect(contrast(bandTint, muted), `${key} band tint in ${scheme}`).toBeGreaterThanOrEqual(4.5);
       expect(contrast(bandTint, fill), `${key} chip border in ${scheme}`).toBeGreaterThanOrEqual(3);
       bandColors[scheme].add(bandTint.map(Math.round).join(','));

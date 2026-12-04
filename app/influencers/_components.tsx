@@ -8,13 +8,17 @@ import { cleanInfluencerText } from '../../shared/influencer-copy.mjs';
 import styles from './influencers.module.css';
 
 export function InfluencerChip({ account }: { account: Influencer }) {
-  const name = influencerShortName(account);
+  const shortName = influencerShortName(account);
+  const handle = `@${account.handle}`;
+  const nameIsHandle = shortName.replace(/^@/u, '').toLowerCase() === account.handle.toLowerCase();
+  const name = nameIsHandle ? handle : shortName;
   return <Link className={styles.chip} href={influencerHref(account.handle)} prefetch={false}
     data-band={tierBandKey(account)} title={name}>
     <strong>{name}</strong>
-    {account.followers !== null && <span className={styles.followers}>
+    {account.followers !== null && <span className={styles.followers}>{' '}
       <span className={styles.srOnly}> {followersLabel} </span>{compactFollowers(account)}
     </span>}
+    {!nameIsHandle && <span className={styles.handle}> {handle}</span>}
   </Link>;
 }
 
