@@ -69,6 +69,25 @@ test('configured storefront seeds have unique, public frontier identities', () =
   expect(offerUrl('https://shop.example.com/plan/planShop.ssg?dispCmptId=6000503177')).toBeNull();
   expect(offerUrl('https://m-shinsegaemall.ssg.com/item/itemView.ssg?dispCmptId=6000503177')).toBeNull();
   expect(offerUrl('https://m-shinsegaemall.ssg.com/plan/planShop.ssg?dispCmptId=6000503177&token=private')).toBeNull();
+  const f = temporaryOfferStore(() => 0);
+  try {
+    enqueueConfigured(f.store, parseOfferConfig(raw));
+    const active = f.store.db.prepare("SELECT url FROM offer_frontier WHERE lane='public' AND gone=0").all();
+    expect(new Set(active.map(row => row.url))).toEqual(new Set(normalized));
+  } finally { f.close(); }
+});
+
+test('Shinsegae Mall campaign links keep their identifiers and drop tracking', () => {
+  const index = 'https://shinsegaemall.ssg.com/plan/index.ssg?dispCtgId=6000163569&dispCtgZoneId=1000015806';
+  const plan = '/plan/planShop.ssg?dispCmptId=6000501324';
+  const destination = 'https://shinsegaemall.ssg.com' + plan;
+  expect(offerUrl(index + '&utm_source=fixture')).toBe(index);
+  expect(discoveryLinks(`<main><a href="${plan}&amp;fbclid=fixture">유모차 기획전</a></main>`, index))
+    .toMatchObject([{ destination }]);
+  expect(offerUrl(destination + '&dispCmptId=6000501325')).toBeNull();
+  expect(offerUrl(destination + '&token=fixture')).toBeNull();
+  expect(offerUrl(destination.replace('/plan/', '/item/'))).toBeNull();
+  expect(offerUrl(destination.replace('shinsegaemall.ssg.com', 'shop.example.com'))).toBeNull();
 });
 
 test('public runner seeds and scheduled sources keep social jobs retired and preserve official and search seeds', async () => {
