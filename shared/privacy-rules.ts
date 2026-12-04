@@ -97,7 +97,7 @@ function canonicalizeUrl(raw: string, offer: boolean, retailOnly: boolean): stri
     const publicSearch = offer && /(?:^|\.)threads\.(?:net|com)$/.test(u.hostname) && u.pathname === '/search' && k === 'q';
     if (!(SUPPORTED_QUERY_KEY.test(k) || productKey || publicSearch || publicRetailPage || publicRetailPlan) ||
         !(publicSearch ? /^[\p{L}\p{N}_ .#-]{1,60}$/u : /^[\p{L}\p{N}_.-]{1,60}$/u).test(v)) throw new Error('unsafe_url');
-    if (!publicRetailPage && urlPartChanged(v)) throw new Error('private_url');
+    if (!publicRetailPage && !publicRetailPlan && urlPartChanged(v)) throw new Error('private_url');
     params.push([k,v]);
   }
   params.sort(([a],[b])=>a.localeCompare(b));
