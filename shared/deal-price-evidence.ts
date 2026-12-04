@@ -492,12 +492,13 @@ function retailConfiguration(text: string, price: Span, catalog: CatalogIdentity
       field === 'quantity' && !writtenQuantity.test(match.quote.trim().replace(label, ''))))) return null;
     if (field === 'brand' || field === 'model') {
       const aliases = field === 'brand' ? variant?.brand_aliases : variant?.model_aliases;
+      const labeledMatches = matches.length;
       for (const name of [value, ...aliases ?? []]) {
         const index = heading.quote.indexOf(name, productHeading.length);
         if (clean(name, 100) && index >= 0 && (name === value || hasTerm(heading.quote.slice(productHeading.length), name)))
           matches.push({ start: heading.start + index, quote: name });
       }
-      if (!matches.length) return null;
+      if (matches.length === labeledMatches) return null;
     }
     const span = claimed ? claimed[field] : matches[0] ?? null;
     if (span === null ? matches.length !== 0 :
@@ -558,7 +559,7 @@ function supportedRetailConfiguration(source: Capture, reading: Reading, variant
   const catalog = variant.configuration;
   const claimed = reading.configuration;
   const aliasBound = (field: 'brand' | 'model', aliases: string[]) => {
-    const quote = reading.identity?.[field]?.quote;
+    const quote = reading.identity?.[field]?.quote.normalize('NFKC').trim().replace(labels[field], '');
     return [catalog[field], ...aliases].some(alias =>
       identityToken(alias) === identityToken(claimed[field]) && !!quote && identityToken(alias) === identityToken(quote));
   };
