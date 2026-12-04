@@ -447,6 +447,41 @@ export function publicActiveDeals(db: D1Database, nowMs: number) {
       AND (-discount_pct) IN (${discountRanks()}) ORDER BY (-discount_pct), ends_at, id`, time, time);
 }
 
+export type InfluencerDeal = {
+  id: string;
+  title: string;
+  source_url: string;
+  deal_price_krw: number;
+  list_price_krw: number;
+  starts_at: string | null;
+  ends_at: string;
+};
+
+export function activeDealsForInstagram(db: D1Database, handle: string, nowMs: number) {
+  const account = handle.trim().replace(/^@+/, '').toLowerCase();
+  // A public seller slug can also come from Threads or a storefront.
+  // Match Instagram identities and follow the same seller redirects as deal cards.
+  return publicRows<InfluencerDeal>(db, `WITH instagram_sellers AS (
+    SELECT seller_id FROM seller_identity_aliases
+    WHERE platform = 'instagram' AND lower(ltrim(trim(identity), '@')) = ?1
+    UNION
+    SELECT seller_id FROM seller_accounts WHERE lower(ltrim(trim(account), '@')) = ?1
+    UNION
+    SELECT id FROM sellers WHERE lower(rtrim(source_url, '/')) IN (
+      'https://www.instagram.com/' || ?1, 'https://instagram.com/' || ?1
+    )
+  )
+  SELECT id, title, source_url, deal_price_krw, list_price_krw, ${verifiedStart} AS starts_at, ends_at
+  FROM deals INDEXED BY verified_deal_ending
+  WHERE ${verifiedActive} AND ${publicDealEligibility('deals', '?2')} AND ends_at >= ?2 AND ${activeStart} <= ?2
+    AND seller_id IN (
+      SELECT owner.id FROM instagram_sellers instagram
+      JOIN canonical_sellers matched ON matched.id = instagram.seller_id
+      JOIN canonical_sellers owner ON owner.canonical_id = matched.canonical_id
+    )
+  ORDER BY ends_at, id`, account, new Date(nowMs).toISOString());
+}
+
 export function publicDealIds(db: D1Database, nowMs = Date.now()) {
   return publicRows<{ id: string }>(db, `SELECT id FROM deals WHERE ${publicDealEligibility('deals', nowMs)} ORDER BY id`);
 }

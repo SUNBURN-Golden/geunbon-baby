@@ -130,14 +130,19 @@ test('layout, metadata and sharing use the 아가마중 brand and new descriptio
   expect(metadata.twitter).toMatchObject({ title: siteCopy.title, description: siteCopy.description });
 });
 
-test('calendar alone is current on its route and the server fallback has all five links', () => {
+test('calendar and influencer details mark their own nav links current and the fallback has all six links', () => {
   vi.mocked(usePathname).mockReturnValueOnce('/calendar');
   const html = renderToStaticMarkup(createElement(Nav));
   expect(html.match(/aria-current="page"/g)).toHaveLength(1);
   expect(html).toMatch(/<a(?=[^>]*href="\/calendar")(?=[^>]*aria-current="page")[^>]*>/);
   const fallback = renderToStaticMarkup(createElement(NavLinks));
-  expect(fallback.match(/<a /g)).toHaveLength(5);
+  expect(fallback.match(/<a /g)).toHaveLength(6);
   expect(fallback).toContain('href="/calendar"');
+  vi.mocked(usePathname).mockReturnValueOnce('/influencers/maybe_yeon');
+  const detail = renderToStaticMarkup(createElement(Nav));
+  expect(detail.match(/aria-current="page"/g)).toHaveLength(1);
+  expect(detail).toMatch(/<a(?=[^>]*href="\/influencers")(?=[^>]*aria-current="page")[^>]*>/);
+  expect(fallback).toContain('href="/influencers"');
 });
 
 test('the same deal with a seller renders an identical card on all four routes', async () => {

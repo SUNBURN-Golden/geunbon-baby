@@ -120,10 +120,10 @@ test.each(['page_text', 'search_summary'])('models and model detail hide a store
   }
 });
 
-test('navigation includes the calendar and identifies the official-price tab', () => {
+test('navigation includes the calendar and influencer pyramid and identifies the official-price tab', () => {
   const html = renderToStaticMarkup(createElement(NavLinks, { activeHref: '/models' }));
   expect([...html.matchAll(/href="([^"]+)"/g)].map(match => match[1]))
-    .toEqual(['/deals', '/calendar', '/models?by=brand', '/models', '/#letter']);
+    .toEqual(['/deals', '/calendar', '/models?by=brand', '/models', '/influencers', '/#letter']);
   expect(html).toContain(siteCopy.modelsNav);
   expect(html).toMatch(/<a(?=[^>]*href="\/models")(?=[^>]*aria-current="page")[^>]*>/);
   expect(html).not.toContain('기준가');

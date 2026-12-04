@@ -1,0 +1,268 @@
+.pyramidPage {
+  padding-inline: clamp(10px, 4vw, 50px);
+}
+
+.intro {
+  max-width: 36rem;
+  margin: 0 auto var(--s-8);
+  text-align: center;
+}
+
+.intro h1, .profile h1 {
+  margin-bottom: var(--s-3);
+  line-height: 1.25;
+  text-wrap: balance;
+}
+
+.intro p {
+  margin: 0;
+  color: var(--muted);
+  text-wrap: pretty;
+}
+
+.pyramid {
+  display: grid;
+  justify-items: center;
+  gap: var(--s-2);
+}
+
+.band {
+  --band-color: calc(25% + var(--band-position) * 65%);
+  width: calc(40% + var(--band-position) * 60%);
+  max-width: 100%;
+  padding: var(--s-3) clamp(7px, 2vw, 24px) var(--s-4);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--sage);
+  background: color-mix(in srgb, var(--sage) var(--band-color), var(--clay));
+}
+
+.band h2 {
+  margin: 0 0 var(--s-2);
+  text-align: center;
+  font-family: var(--font-sans);
+  font-size: clamp(12px, 2vw, 16px);
+  font-weight: 700;
+}
+
+.chips, .tags, .products {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--s-2);
+}
+
+.chips > li {
+  display: flex;
+  flex: 1 1 9.75rem;
+  max-width: 12.2rem;
+  min-width: 0;
+}
+
+.chip {
+  display: grid;
+  align-content: start;
+  gap: 3px;
+  width: 100%;
+  min-height: var(--control-height);
+  padding: var(--s-2) var(--s-3);
+  border: 1px solid var(--control-border);
+  border-radius: var(--r-sm);
+  background: var(--surface);
+  text-align: center;
+  text-decoration: none;
+  transition: background-color var(--dur-fast) var(--ease-out);
+}
+
+.chip:hover {
+  background: var(--surface-2);
+}
+
+.chip:focus-visible {
+  outline-offset: 2px;
+}
+
+.chip strong {
+  font-size: 14px;
+  line-height: 1.4;
+}
+
+.followers, .categories {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.followers {
+  font-variant-numeric: tabular-nums;
+}
+
+.categories {
+  font-size: 11px;
+}
+
+.footnote {
+  margin: var(--s-6) 0 0;
+  color: var(--muted);
+  font-size: 13px;
+  text-align: center;
+}
+
+.detailPage {
+  max-width: 760px;
+}
+
+.back, .instagram {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-2);
+  min-height: var(--control-height);
+}
+
+.back {
+  margin-bottom: var(--s-2);
+  color: var(--muted);
+}
+
+.profile {
+  padding: clamp(18px, 5vw, 38px);
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  background: var(--sage);
+}
+
+.profile h1 {
+  margin-bottom: var(--s-1);
+}
+
+.instagram {
+  flex-wrap: wrap;
+  font-weight: 600;
+}
+
+.instagram span {
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.observation {
+  margin-block: var(--s-4);
+}
+
+.observation p {
+  margin: 0;
+  font-size: clamp(16px, 4vw, 21px);
+  font-weight: 700;
+}
+
+.observation small {
+  color: var(--muted);
+}
+
+.tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-2);
+}
+
+.tags li {
+  padding: var(--s-1) var(--s-2);
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: var(--surface);
+  font-size: 13px;
+}
+
+.description {
+  margin: var(--s-4) 0 0;
+}
+
+.deals {
+  margin-top: var(--s-7);
+}
+
+.deals h2 {
+  margin-bottom: var(--s-3);
+  font-size: 24px;
+}
+
+.products {
+  display: grid;
+  gap: var(--s-3);
+}
+
+.product, .empty {
+  padding: var(--s-4);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--surface);
+}
+
+.empty {
+  margin: var(--s-4) 0 0;
+  color: var(--muted);
+}
+
+.product h3 {
+  margin-bottom: var(--s-2);
+}
+
+.prices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-2) var(--s-5);
+  margin: 0;
+}
+
+.prices dt, .period {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.prices dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.offerPrice, .discount {
+  color: var(--accent);
+  font-weight: 700;
+}
+
+.discount {
+  margin: var(--s-1) 0 0;
+}
+
+.period {
+  margin: var(--s-2) 0 var(--s-4);
+}
+
+.purchase {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-3);
+  color: var(--muted);
+}
+
+@media (max-width: 600px) {
+  .band {
+    width: calc(69% + var(--band-position) * 31%);
+  }
+
+  .chips > li {
+    flex-basis: 7.2rem;
+    max-width: 10.25rem;
+  }
+
+  .chip {
+    padding-inline: var(--s-1);
+  }
+}
