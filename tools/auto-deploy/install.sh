@@ -60,7 +60,7 @@ if [[ ! -f $installation/.installed ]]; then
   trap 'rm -rf -- "$staging"' EXIT
   git_read archive "$revision" | tar -x -C "$staging" || fail 'Controller archive unavailable.'
   [[ -x $staging/tools/auto-deploy/run.sh ]] || fail 'Controller entrypoint unavailable.'
-  (cd -- "$staging" && "${service_env[@]}" CI=true npm_config_userconfig=/dev/null npm ci --include=dev) >/dev/null 2>&1 ||
+  (cd -- "$staging" && "${service_env[@]}" CI=true npm_config_userconfig=/dev/null npm_config_cache="${npm_config_cache:-$HOME/.npm}" npm ci --include=dev) >/dev/null 2>&1 ||
     fail 'Controller dependency installation failed.'
   [[ $("${service_env[@]}" "$staging/node_modules/node/bin/node" --version 2>/dev/null) == v22.* ]] || fail 'Installed Node 22 unavailable.'
   printf '%s\n' "$revision" >"$staging/.installed"
@@ -92,6 +92,14 @@ registered=$(registration) || fail 'Controller registration could not be verifie
 if [[ $registered != "$installation|running" ]]; then
   previous=${registered%|*}
   if [[ -n $registered ]]; then
+    "${service_env[@]}" "$bootstrap" -e '
+      const fs = require("node:fs");
+      try {
+        if (JSON.parse(fs.readFileSync(process.argv[1], "utf8")).attempt !== null) process.exit(1);
+      } catch (error) {
+        if (error.code !== "ENOENT") process.exit(1);
+      }
+    ' "$root/state.json" || fail 'Controller is busy or its deployment state is unreadable.'
     pm2_safe delete "$name" >/dev/null 2>&1 || fail 'Existing controller could not be stopped.'
   fi
   flock -w 610 "$root/controller.lock" true || fail 'Controller lock remained held.'
