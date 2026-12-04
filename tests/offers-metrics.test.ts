@@ -67,7 +67,7 @@ test('exports failed catalog and frontier requests by code and host and logs eac
     now += 60_000;
     const { runner } = start();
     await runner.tick();
-    expect(log).toHaveBeenCalledTimes(3);
+    expect(log).toHaveBeenCalledTimes(2);
 
     now += 3_600_000;
     await runner.tick();
@@ -80,14 +80,12 @@ test('exports failed catalog and frontier requests by code and host and logs eac
     const hours = ['2026-11-23T23:00:00.000+09:00', '2026-11-24T00:00:00.000+09:00'];
     expect(rows.map(row => row.start_kst)).toEqual(hours);
     expect(rows.map(row => row.fetch_failed_by_code)).toEqual([
-      { private_network: { 'catalog.example.com': 2, 'seller.example.com': 1 }, origin_request_failed: { 'seller.example.com': 1 },
-        source_backoff: { 'seller.example.com': 1 } },
+      { private_network: { 'catalog.example.com': 2, 'seller.example.com': 1 }, origin_request_failed: { 'seller.example.com': 1 } },
       { private_network: { 'catalog.example.com': 1, 'seller.example.com': 1 } },
     ]);
     expect(log.mock.calls).toEqual([
       [`offer_fetch_failed hour=${hours[0]} code=private_network`],
       [`offer_fetch_failed hour=${hours[0]} code=origin_request_failed`],
-      [`offer_fetch_failed hour=${hours[0]} code=source_backoff`],
       [`offer_fetch_failed hour=${hours[1]} code=private_network`],
     ]);
   } finally { f.close(); }

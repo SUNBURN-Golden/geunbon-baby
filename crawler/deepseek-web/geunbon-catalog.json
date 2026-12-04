@@ -48,6 +48,16 @@
       "search_terms": ["부가부 유모차", "Bugaboo 폭스"]
     },
     {
+      "id": "bugaboo-butterfly",
+      "category": "stroller",
+      "brand": "Bugaboo",
+      "product_line": "Butterfly 2",
+      "brand_aliases": ["부가부", "bugaboo"],
+      "ko_aliases": ["버터플라이 2", "버터플라이2"],
+      "en_aliases": ["Butterfly 2"],
+      "search_terms": ["부가부 버터플라이2"]
+    },
+    {
       "id": "cybex-sirona",
       "category": "car_seat",
       "brand": "Cybex",
@@ -126,6 +136,16 @@
       "ko_aliases": ["하베브릭스", "하베브릭스 모빌"],
       "en_aliases": ["Habebrix", "Habe"],
       "search_terms": ["하베브릭스", "하베브릭스 모빌"]
+    },
+    {
+      "id": "habebrix-pinwheel-gym",
+      "category": "play_gym",
+      "brand": "Habebrix",
+      "product_line": "바람개비 아기체육관",
+      "brand_aliases": ["하베브릭스", "habebrix"],
+      "ko_aliases": ["바람개비 아기체육관", "바람개비 아기 체육관"],
+      "en_aliases": [],
+      "search_terms": ["하베브릭스 바람개비 아기체육관"]
     },
     {
       "id": "lovevery-play-gym",

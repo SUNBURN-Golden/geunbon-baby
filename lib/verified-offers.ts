@@ -3,7 +3,7 @@ import { sellerIdentity } from '../shared/seller-identity';
 import { capturedRound } from '../shared/offer-round';
 import {
   assessPriceEvidence, COLLECTOR_PRICE_VERIFIER, digest, displayExclusion, identityToken, instant, metadataStart,
-  OFFICIAL_PRICE_MAX_AGE_MS, offerDeadlinePrecision, offerSourceClosed, parsePriceEvidence, supportedMetadataAmount, type PriceResult,
+  OFFICIAL_PRICE_MAX_AGE_MS, evidenceDeadlinePrecision, offerSourceClosed, parsePriceEvidence, supportedMetadataAmount, type PriceResult,
 } from '../shared/deal-price-evidence';
 import {
   catalogIdentity, CLOSE_OFFER, digestId, INVALIDATE_OFFER, metadataFields, OFFER_CATEGORIES, OFFER_FRESHNESS_MS,
@@ -66,9 +66,12 @@ export async function verifyBody(value: Record<string, unknown>, now: number) {
     || variant.site_model_id !== f.model_id
     || evidence.offer.source.observed_at > value.checked_at || evidence.official.source.observed_at > value.checked_at
     || f.source_url !== evidence.offer_url) return null;
+  const link = evidence.purchase_link;
+  if (link && (link.seller_handle !== f.seller_handle || link.listing.observed_at > value.checked_at ||
+      !closure && link.listing.observed_at < new Date(now - OFFER_FRESHNESS_MS).toISOString())) return null;
   const result = assessPriceEvidence(evidence, { brand: f.brand as string, model: f.model as string });
   if (!result.facts || displayExclusion(result.facts.deal_price_krw, result.facts.list_price_krw)
-    || f.deadline_precision !== offerDeadlinePrecision(evidence.offer.readings[0], evidence.offer.source.observed_at)
+    || f.deadline_precision !== evidenceDeadlinePrecision(evidence)
     || Object.entries(result.facts).some(([key, val]) => JSON.stringify(f[key]) !== JSON.stringify(val) &&
       (key !== 'configuration' || !record(f.configuration) || Object.keys(f.configuration).length !== Object.keys(result.facts.configuration).length ||
         Object.entries(result.facts.configuration).some(([field, item]) => (f.configuration as Record<string, unknown>)[field] !== item)))

@@ -35,7 +35,7 @@ function validateOfficialSources(raw: DeepSeekWebConfig): OfficialSourceConfig[]
     if (source.price_model !== undefined && (typeof source.price_model !== 'string' || !source.price_model.trim() ||
         source.price_model.length > 100 || !source.fields.includes('official_msrp'))) invalid();
     if (source.price_variants !== undefined && (!Array.isArray(source.price_variants) || !source.price_variants.length ||
-        !source.price_variants.every(variant => isPriceVariant({ ...variant, brand_aliases: [], model_aliases: [] })) ||
+        !source.price_variants.every(variant => isPriceVariant({ ...variant, brand_aliases: [], model_aliases: variant.model_aliases ?? [] })) ||
         new Set(source.price_variants.map(variant => variant.id)).size !== source.price_variants.length ||
         !source.fields?.includes('official_msrp'))) invalid();
     if (!Array.isArray(source.fields) || source.fields.length < 1 || new Set(source.fields).size !== source.fields.length) invalid();

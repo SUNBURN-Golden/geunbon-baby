@@ -8,7 +8,7 @@ import { backfillEngine } from '../crawler/src/agamajung/backfill';
 import { digest } from '../crawler/src/dedup';
 import { PRIVACY_VERSION } from '../shared/privacy-rules';
 import type { CollectionRecord } from '../shared/collection-schema';
-import { fixture, intake, source } from './helpers/collector';
+import { fixture, intake, price, source } from './helpers/collector';
 test('v2 synthetic 518 records and all legacy data survive 0003, with private backup and idempotent backfill',()=>{
  const dir=mkdtempSync(join(tmpdir(),'migration-0003-')),file=join(dir,'collector.sqlite');
  try{
@@ -25,7 +25,7 @@ test('v2 synthetic 518 records and all legacy data survive 0003, with private ba
   const quarantined=before.map(row=>({...row,data:JSON.stringify({...JSON.parse(String(row.data)),record_version:2,identity_quarantined:true})}));
   chmodSync(file,0o600);
   const store=new CollectorStore(file);try{
-   expect(store.db.prepare('PRAGMA user_version').get()).toMatchObject({user_version:10});expect(store.db.prepare('SELECT * FROM collection_records ORDER BY id').all()).toEqual(quarantined);
+   expect(store.db.prepare('PRAGMA user_version').get()).toMatchObject({user_version:11});expect(store.db.prepare('SELECT * FROM collection_records ORDER BY id').all()).toEqual(quarantined);
    const migratedGroups=store.db.prepare('SELECT * FROM dedup_groups ORDER BY id').all();
    expect(migratedGroups).toEqual(groups.map(row=>({...row,data:expect.any(String)})));
    for(const [index,row] of migratedGroups.entries())expect(JSON.parse(String(row.data))).toMatchObject({...JSON.parse(String(groups[index].data)),group_version:1,evidence_version:1,review_scope_digest:expect.any(String)});
@@ -44,4 +44,25 @@ test('backfill derives change windows only from actual supersession chains and n
   const rows=f.store.db.prepare('SELECT * FROM engine_extracted ORDER BY collected_at').all() as {collected_at:string;change_window_start:string|null;fact_status:string}[];
   expect(rows[0].change_window_start).toBeNull();expect(rows[1].change_window_start).toBe(rows[0].collected_at);expect(rows[2].change_window_start).toBe(rows[0].collected_at);expect(rows.every(r=>r.fact_status==='source_claim')).toBe(true);expect(f.store.db.prepare('SELECT * FROM engine_labels').all()).toEqual([]);
  }finally{f.close();}
+});
+
+test('restores additive offer objects without lowering an existing schema version', () => {
+  const f = fixture();
+  try {
+    const { record_id } = intake(f.store, source.origin + '/fixture', price());
+    f.store.db.exec(`DROP TABLE offer_instagram_research;
+      DROP INDEX offer_purchase_destinations;
+      PRAGMA user_version=12;`);
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const { db } = f.reopen();
+      expect(db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 12 });
+      expect(db.prepare(`SELECT name FROM sqlite_master WHERE name IN
+        ('offer_instagram_research','offer_instagram_research_pending','offer_purchase_destinations') ORDER BY name`).all()).toEqual([
+        { name: 'offer_instagram_research' }, { name: 'offer_instagram_research_pending' }, { name: 'offer_purchase_destinations' },
+      ]);
+      expect(db.prepare('SELECT id FROM collection_records WHERE id=?').get(record_id)).toEqual({ id: record_id });
+      expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+    }
+  } finally { f.close(); }
 });

@@ -71,7 +71,21 @@ export class CollectorStore {
       if(uv()<7)this.transaction(()=>{if(uv()<7)this.db.exec(readFileSync(new URL('../migrations/0007_collection_schedule.sql',import.meta.url),'utf8'));});
       if(uv()<8)this.transaction(()=>{if(uv()<8)this.db.exec(readFileSync(new URL('../migrations/0008_collection_observability.sql',import.meta.url),'utf8'));});
       if(uv()<9)this.transaction(()=>{if(uv()<9)this.db.exec(readFileSync(new URL('../migrations/0009_verified_collection.sql',import.meta.url),'utf8'));});
-      if(uv()<10)this.transaction(()=>{if(uv()<10)this.db.exec(readFileSync(new URL('../migrations/0010_instagram_research.sql',import.meta.url),'utf8'));});
+      // Some deployed databases report a newer version without these additive objects.
+      const schemaObject = this.db.prepare('SELECT 1 FROM sqlite_master WHERE name=?');
+      for (const [version, file, objects] of [
+        [10, '0010_instagram_research.sql', ['offer_instagram_research', 'offer_instagram_research_pending']],
+        [11, '0011_purchase_edges.sql', ['offer_purchase_destinations']],
+      ] as const) {
+        const installed = () => objects.every(name => schemaObject.get(name));
+        if (uv() >= version && installed()) continue;
+        this.transaction(() => {
+          const prior = uv();
+          if (prior >= version && installed()) return;
+          this.db.exec(readFileSync(new URL(`../migrations/${file}`, import.meta.url), 'utf8'));
+          if (prior > version) this.db.exec(`PRAGMA user_version=${prior}`);
+        });
+      }
       requireThat(!this.db.prepare('PRAGMA foreign_key_check').all().length,'database_foreign_key');
       requireThat((this.db.prepare('PRAGMA quick_check').get() as {quick_check:string}).quick_check==='ok','database_corrupt');
       this.secureFiles();

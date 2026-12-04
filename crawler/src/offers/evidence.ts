@@ -4,7 +4,8 @@ import { createHash } from 'node:crypto';
 import { filterText } from '../../../shared/privacy-rules';
 import { catalogIdentity, metadataFields, OFFER_CATEGORIES, offerImage, offerText, offerUrl, sellerHandle,
   type Availability, type MetadataReading, type OfferCategory, type OfferFacts } from '../../../shared/verified-offer';
-import { offerSourceClosed, assessPriceEvidence, displayExclusion, filterOfferCapture, metadataStart, offerDeadlinePrecision, type PriceEvidence } from '../../../shared/deal-price-evidence';
+import { offerSourceClosed, assessPriceEvidence, displayExclusion, filterOfferCapture, metadataStart, evidenceDeadlinePrecision,
+  isSocialOfferHost, purchaseListingUrl, type PriceEvidence } from '../../../shared/deal-price-evidence';
 import { decodeEntities, parseHtml, selectAll, type El } from '../../lib/external/parse';
 import { ParseBudget } from '../../lib/external/parse-budget';
 import { BUNDLE_HINT } from '../deepseek-web/page-content';
@@ -38,6 +39,7 @@ const ONGOING = /(?:상시\s*(?:공구|판매|구매|진행)|(?:공구|판매)\s
 const OPEN = /^(?:공구\s*)?(?:오픈|진행\s*중|판매\s*중|open)[.!]?$/i;
 export type ProductRegion = {
   locator: string; title: string; text: string; links: string[]; sellers: string[]; source: string;
+  purchaseLinks?: string[];
   badge: { value: Availability; locator: string } | null;
   digest: string; truncated: boolean; image: string | null;
 };
@@ -73,15 +75,25 @@ function sellerUrl(url: string) {
     !/^\/(?:stories|p|reels?|accounts|explore)$/i.test(target.pathname))
     return `https://www.instagram.com${target.pathname.toLowerCase()}`;
   if (/(?:^|\.)threads\.(?:com|net)$/.test(target.hostname) && /^\/@[a-z\d._]+$/i.test(target.pathname)) return `https://www.threads.net${target.pathname.toLowerCase()}`;
-  if (target.hostname === 'smartstore.naver.com' && /^\/[a-z\d_-]+(?:\/products\/\d+)?$/i.test(target.pathname))
+  if (/^(?:m\.)?smartstore\.naver\.com$/.test(target.hostname) && /^\/[a-z\d_-]+(?:\/products\/\d+)?$/i.test(target.pathname))
     return `https://smartstore.naver.com/${target.pathname.split('/')[1].toLowerCase()}`;
   if (target.origin === 'https://09pangpang.com' && /^\/account\/\d+$/.test(target.pathname)) return url;
   return null;
+}
+const purchaseLabel = /^(?:공구\s*)?(?:구매\s*(?:하러\s*가기|링크|바로가기|하기)|공구\s*(?:하러\s*가기|링크|참여하기)|buy\s*now|shop\s*now)(?:\s*[↗→›>])?$/i;
+function purchaseDestination(link: El, source: string, pageUrl: string) {
+  if (!purchaseLabel.test(clean(textOf(link), 120))) return null;
+  const url = safeLink(link.attrs.href, pageUrl);
+  if (!url || new URL(url).origin === new URL(source).origin || isSocialOfferHost(new URL(url).hostname)) return null;
+  return url;
 }
 function region(source: string, pageUrl: string, locator: string, title: string, raw: string, nodes: El[], shared: El[], image: string | null): ProductRegion {
   const all = [...nodes, ...shared];
   const links = [...new Set(all.flatMap(node => selectAll(node, 'a[href]').filter(visible).map(link => safeLink(link.attrs.href, pageUrl))).filter((link): link is string => !!link))];
   const sellerNodes = all.flatMap(node => selectAll(node, 'a[href]').filter(visible));
+  const purchaseLinks = purchaseListingUrl(source)
+    ? [...new Set(nodes.flatMap(node => selectAll(node, 'a[href]').filter(visible))
+      .flatMap(link => purchaseDestination(link, source, pageUrl) ?? []))] : [];
   const sellers = [...new Set([sellerUrl(source), ...sellerNodes.flatMap(link => {
     const url = safeLink(link.attrs.href, pageUrl);
     if (!url) return [];
@@ -99,7 +111,7 @@ function region(source: string, pageUrl: string, locator: string, title: string,
     .map(line => filterText(line, 3600)).filter(line => line && !line.includes('[redacted]'));
   if (badge?.value === 'closed' && !lines.includes('공구 종료')) lines.unshift('공구 종료');
   const text = filterOfferCapture(lines.join('\n').slice(0, 3600));
-  return { locator, title, text, links, sellers, source, badge, truncated: evidence.length > 3600, image,
+  return { locator, title, text, links, sellers, source, badge, truncated: evidence.length > 3600, image, purchaseLinks,
     digest: hash([text, locator, badge, links, sellers, image, 'product-region@1']) };
 }
 
@@ -162,6 +174,14 @@ export function prepareProductRegions(html: string, source: string, pageUrl = so
       for (const part of parts) add(part.title, decodeEntities(part.chunks.join('')), part.nodes);
     } else if (first || blocks.length) {
       add(first ? textOf(first) : '', textOf(block), [block]);
+    }
+  }
+  if (result.length === 1 && new URL(source).hostname === 'moade.app' && purchaseListingUrl(source)) {
+    const sticky = select(root, '.dbar a[href]').flatMap(link => purchaseDestination(link, source, pageUrl) ?? []);
+    if (sticky.length === 1) {
+      const item = result[0];
+      item.purchaseLinks = [...new Set([...item.purchaseLinks ?? [], ...sticky])];
+      item.digest = hash([item.digest, item.purchaseLinks]);
     }
   }
   return result;
@@ -285,7 +305,7 @@ export function evaluateProduct(input: {
   if (region.truncated) failures.add('capture_truncated');
   if (priceEvidence?.offer) {
     if (priceEvidence.offer.readings.some(r => r?.amount == null || !r.price)) failures.add('missing_offer_price');
-    if (priceEvidence.offer.readings.some(r => !r?.deadline)) failures.add('missing_deadline');
+    if (priceEvidence.offer.readings.some(r => !r?.deadline) && !priceEvidence.purchase_link?.period_quote) failures.add('missing_deadline');
   }
   if (!priceEvidence?.official && model) failures.add('missing_official_coverage');
   if (assessed && assessed.outcome !== 'verified') failures.add(assessed.outcome);
@@ -296,7 +316,7 @@ export function evaluateProduct(input: {
     if (start && start >= prices.ends_at) failures.add('schedule_unproven');
   }
   if (region.badge?.value === 'closed' || prices && Date.parse(prices.ends_at) < input.now) failures.add('ended');
-  const deadline = offerDeadlinePrecision(priceEvidence?.offer?.readings[0] ?? null, observedAt);
+  const deadline = priceEvidence ? evidenceDeadlinePrecision(priceEvidence) : null;
   const facts: OfferFacts | null = model && seller && offer && prices && deadline ? {
     ...prices, model_id: model.id, brand: model.brand, model: model.name, category: model.category,
     title: [model.brand, model.name].join(' ').slice(0, 200), seller_url: seller, seller_handle: sellerHandle(seller), source_url: offer,
@@ -313,6 +333,7 @@ export function discoveryLinks(html: string, source: string) {
     if (!destination || destination === source) return [];
     const label = clean(textOf(node), 400);
     const relation = node.tag === 'loc' ? 'sitemap' : node.tag === 'link' ? 'feed' :
+      purchaseListingUrl(source) && purchaseDestination(node, source, source) ? 'purchase' :
       /(?:^|\s)(?:seller|publisher|merchant)(?:\s|$)/i.test(node.attrs.rel ?? '') || 'data-seller' in node.attrs ? 'seller' : 'link';
     return [{ destination, label, locator: `link:${index + 1}`, relation }];
   });

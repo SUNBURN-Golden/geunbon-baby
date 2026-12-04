@@ -15,6 +15,8 @@ import { USER_AGENT } from '../../lib/external/robots';
 import { isGlobalEmergencyStop, isHostDomainStopped } from '../deepseek-web/domain-policy';
 import { offerEvent, kstMidnight, nextOfferCycle, exportOfferMetrics, recordOfferFetchFailure } from './metrics';
 
+const PUBLIC_USER_AGENT = 'Mozilla/5.0 (compatible; AgamajungCollector/1.0; +https://agamajoong.soulbound.co.kr)';
+const HOUR_MS = 3_600_000;
 export type Lane = 'public' | 'threads' | 'instagram' | 'service';
 export type TransportResponse = { status: number; headers: Record<string, string>; cookies: string[]; bytes: Buffer; body: string; finalUrl: string };
 export class TransportError extends Error {
@@ -30,7 +32,7 @@ function laneForHost(host: string): Exclude<Lane, 'service'> {
   return 'public';
 }
 export function sourceLane(raw: string): Exclude<Lane, 'service'> {
-  return laneForHost(new URL(raw).hostname);
+  return laneForHost(normalizedHostname(new URL(raw)));
 }
 const normalizedHostname = (url: URL) => url.hostname.toLowerCase().replace(/\.$/, '');
 export const isMomcalendarHost = (host: string) => /(?:^|\.)momcalendar\.com\.?$/.test(host);
@@ -122,7 +124,8 @@ async function requestOrigin(url: URL, socket: TLSSocket, options: RequestOption
   const closed = new Promise<void>(resolve => socket.once('close', () => resolve()));
   try {
     return await new Promise((resolve, reject) => {
-      const headers = { accept: '*/*', ...options.headers, 'user-agent': options.userAgent ?? USER_AGENT, 'accept-encoding': 'identity' };
+      const userAgent = options.lane === 'public' ? PUBLIC_USER_AGENT : options.userAgent ?? USER_AGENT;
+      const headers = { accept: '*/*', ...options.headers, 'user-agent': userAgent, 'accept-encoding': 'identity' };
       const request = httpsRequest(url, { agent, headers, signal, method: options.method ?? 'GET' }, response => {
         const chunks: Buffer[] = [];
         let count = 0;
@@ -200,7 +203,7 @@ export function offerTransport(store: CollectorStore, dir: string, proxyOverride
   const fetchOffer = async (url: URL, options: RequestOptions): Promise<TransportResponse> => {
     if (url.protocol !== 'https:' || url.username || url.password || url.port || url.hash) throw new TransportError('unsafe_url');
     const signal = AbortSignal.any([AbortSignal.timeout(options.timeout ?? 30_000), ...(options.signal ? [options.signal] : [])]);
-    const lane = laneForHost(url.hostname);
+    const lane = sourceLane(url.href);
     if (options.lane !== 'service' && options.lane !== lane || options.lane === 'service' && lane !== 'public') throw new TransportError('wrong_reader');
     // Serialize all Instagram resources together, including the session and CDN
     // hosts. A stop applies before the next browser route may open a socket.
@@ -233,19 +236,29 @@ export function offerTransport(store: CollectorStore, dir: string, proxyOverride
         const retry = /^\d{1,9}$/.test(raw) ? now + Number(raw) * 1000 : Date.parse(raw);
         // Service/provider deadlines come only from Retry-After. For public
         // sources, the work scheduler also defers the host to the next cycle.
-        const due = Math.max(Number.isFinite(retry) ? retry : 0, options.lane === 'public' ? nextOfferCycle(now) : 0);
+        const publicRestriction = options.lane === 'public' && [401, 403, 429].includes(result.status);
+        const scheduled = publicRestriction ? now + (stop?.reason === 'source_backoff' ? 24 : 6) * HOUR_MS :
+          options.lane === 'public' ? nextOfferCycle(now) : 0;
+        const due = Math.max(Number.isFinite(retry) ? retry : 0, scheduled);
         if (due > now) {
           store.db.prepare('INSERT INTO offer_network_stops(host,reason,until) VALUES (?,?,?) ON CONFLICT(host) DO UPDATE SET reason=excluded.reason,until=excluded.until')
             .run(host, 'source_backoff', due);
         }
       } else if (options.lane !== 'service' && lane !== 'instagram' && /html/i.test(result.headers['content-type'] ?? '')) {
         const body = result.body.replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, '');
-        const restricted = detectExplicit({ ...result, body: body.replace(/reCAPTCHA/gi, '') });
-        if (restricted === 'access_restricted') {
+        const redirectedToLogin = result.status >= 300 && result.status < 400 && result.headers.location &&
+          isAccessPath(new URL(result.headers.location, url).href);
+        // The storefront can include a passive Google legal notice alongside
+        // the public product. Keep challenge text and widget markers intact.
+        const restricted = redirectedToLogin ? 'login_required' :
+          detectExplicit({ ...result, body: body.replace(/이 웹사이트는 reCAPTCHA에 의해 보호되며/gi, '') });
+        if (restricted) {
           store.db.prepare('INSERT INTO offer_network_stops(host,reason) VALUES (?,?) ON CONFLICT(host) DO UPDATE SET reason=excluded.reason,until=NULL')
             .run(host, restricted);
+          throw new TransportError(restricted);
         }
-        if (restricted) throw new TransportError(restricted);
+        if (result.status === 200 && stop?.reason === 'source_backoff')
+          store.db.prepare('DELETE FROM offer_network_stops WHERE host=?').run(host);
       }
       return result;
     } catch (error) {

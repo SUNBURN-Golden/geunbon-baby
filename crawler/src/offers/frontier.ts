@@ -19,7 +19,7 @@ export function enqueueSource(store: CollectorStore, config: OfferConfig, input:
   const lane = sourceLane(url);
   if (publicOnly && lane !== 'public') return;
   const { max_queue_urls, max_depth } = sourceLimits(config, input.source);
-  store.db.prepare('INSERT OR IGNORE INTO offer_discovery_edges(parent,destination,relation,locator,observed_at) VALUES (?,?,?,?,?)')
+  const added = store.db.prepare('INSERT OR IGNORE INTO offer_discovery_edges(parent,destination,relation,locator,observed_at) VALUES (?,?,?,?,?)')
     .run(input.parent, url, input.relation, input.locator, store.now());
   if (max_depth !== null && input.depth > max_depth) return;
   const active = max_queue_urls !== null && (store.db.prepare('SELECT count(*) n FROM offer_frontier WHERE source=? AND gone=0')
@@ -28,6 +28,8 @@ export function enqueueSource(store: CollectorStore, config: OfferConfig, input:
   store.db.prepare(`INSERT INTO offer_frontier(url,source,lane,category,depth,due_at,gone) VALUES (?,?,?,?,?,?,?)
     ON CONFLICT(url) DO UPDATE SET depth=min(offer_frontier.depth,excluded.depth)`)
     .run(url, input.source, lane, input.category, input.depth, store.now(), active ? 2 : 0);
+  if (added.changes && input.relation === 'purchase')
+    store.db.prepare('UPDATE offer_frontier SET due_at=min(due_at,?) WHERE url=? AND gone=0 AND lease IS NULL').run(store.now(), url);
 }
 export function enqueuePublicSource(store: CollectorStore, config: OfferConfig, input: SourceInput) {
   enqueueSource(store, config, input, true);
@@ -65,16 +67,21 @@ export function claimSource(store: CollectorStore, lane: 'web' | 'instagram', co
     const job = store.db.prepare(`WITH due AS (
         SELECT f.url FROM offer_frontier f WHERE f.lane=? AND f.gone=0
           AND f.due_at<=? AND f.lease_until<=?
+          AND NOT EXISTS (SELECT 1 FROM offer_network_stops n
+            WHERE n.host=rtrim(substr(f.url,9,instr(substr(f.url,9),'/')-1),'.')
+              AND (n.until IS NULL OR n.until>?))
           AND coalesce((SELECT pages FROM offer_work_counters w WHERE w.cycle=? AND w.source=f.source),0) <
           coalesce(CASE WHEN EXISTS (SELECT 1 FROM json_each(?) s, json_each(s.value) field
             WHERE s.key=f.source AND field.key='max_pages')
             THEN (SELECT json_extract(s.value,'$.max_pages') FROM json_each(?) s WHERE s.key=f.source)
             ELSE ? END,9007199254740991)
-        ORDER BY coalesce((SELECT max(last_claimed) FROM offer_frontier x WHERE x.source=f.source AND x.category=f.category),0),
+        ORDER BY EXISTS (SELECT 1 FROM offer_discovery_edges e WHERE e.destination=f.url AND e.relation='purchase'
+            AND (f.last_claimed IS NULL OR e.observed_at>f.last_claimed)) DESC,
+          coalesce((SELECT max(last_claimed) FROM offer_frontier x WHERE x.source=f.source AND x.category=f.category),0),
           coalesce(f.last_claimed,0),f.due_at,f.url LIMIT 1
       )
       UPDATE offer_frontier SET lease=?,lease_until=?,last_claimed=? WHERE url IN (SELECT url FROM due) RETURNING *`)
-      .get(lane === 'web' ? 'public' : 'instagram', now, now, cycle, JSON.stringify(config.source_limits), JSON.stringify(config.source_limits),
+      .get(lane === 'web' ? 'public' : 'instagram', now, now, now, cycle, JSON.stringify(config.source_limits), JSON.stringify(config.source_limits),
         config.limits.max_pages, token, now + 180_000, now) as FrontierJob | undefined;
     if (job) store.db.prepare(`INSERT INTO offer_work_counters(cycle,source,pages) VALUES (?,?,1)
       ON CONFLICT(cycle,source) DO UPDATE SET pages=pages+1`).run(cycle, job.source);

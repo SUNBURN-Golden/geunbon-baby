@@ -13,7 +13,8 @@ import { SourceRegistryStore } from '../crawler/src/source-registry/store';
 import type { DeepSeekWebConfig } from '../crawler/src/deepseek-web/types';
 import { fixture } from './helpers/collector';
 
-const ORIGINS = ['official:stokke:www.stokke.com', 'official:bugaboo:www.bugaboo.com', 'official:babybjorn:www.babybjorn.kr'];
+const ORIGINS = ['official:stokke:www.stokke.com', 'official:bugaboo:www.bugaboo.com', 'official:babybjorn:www.babybjorn.kr',
+  'official:habebrix:whittlezip.com'];
 const dirs: string[] = [];
 const stores: ReturnType<typeof fixture>[] = [];
 afterEach(() => {
@@ -84,8 +85,8 @@ describe('official source configuration', () => {
     }
     expect(rejected).toHaveLength(1);
     expect(rejected[0].source_url).toContain('dthrone');
-    expect(new Set(config.official_sources.map(source => source.url))).toEqual(new Set(derived));
-    expect(config.official_sources.filter(source => source.enabled).flatMap(source => source.price_variants?.map(v => v.site_model_id))).toEqual(['model-1', 'model-2']);
+    expect(new Set(config.official_sources.filter(source => source.category !== 'play_gym').map(source => source.url))).toEqual(new Set(derived));
+    expect(config.official_sources.filter(source => source.enabled).flatMap(source => source.price_variants?.map(v => v.site_model_id))).toEqual(['model-1', 'model-2', 'model-10', 'model-12', 'model-25', 'model-26', 'model-27', 'model-28', 'model-29', 'model-42', 'model-56']);
     expect(officialCandidatesByCategory(enabledOfficialSources({ ...config, official_sources: config.official_sources.map(s => ({ ...s, enabled: true })) })))
       .toMatchObject({ high_chair: expect.any(Array), stroller: expect.any(Array), bouncer: expect.any(Array), carrier: expect.any(Array) });
     for (const source of config.official_sources) {
@@ -173,7 +174,7 @@ describe('official registry admission', () => {
     const before = f.settings.sources.length;
     const config = testConfig();
     const adapters = officialLegacySources(config, loadRegistrySeed());
-    expect(adapters).toHaveLength(3);
+    expect(adapters).toHaveLength(4);
     expect(adapters.every(adapter => adapter.kind === 'manufacturer' && adapter.max_pages === 1 && adapter.enabled)).toBe(true);
     expect(adapters.flatMap(adapter => adapter.official_fields)).toEqual(expect.arrayContaining(['official_msrp', 'bundle_components', 'manual_url']));
     expect(f.settings.sources).toHaveLength(before);
@@ -240,7 +241,7 @@ describe('official lane in the runner', () => {
   test('fetches every approved due page, then discards it without model extraction or queueing', async () => {
     const f = fixture();
     stores.push(f);
-    const config = testConfig(undefined, { max_pages_per_cycle: 11 });
+    const config = testConfig(undefined, { max_pages_per_cycle: 13 });
     const registry = approvedRegistry(f, config);
     const dir = stateDir();
     const requested: string[] = [];
@@ -261,14 +262,14 @@ describe('official lane in the runner', () => {
     expect(report.extractions).toBe(0);
     expect(report.requests_spent).toBe(0);
     const memory = await loadMemory(dir);
-    expect(Object.keys(memory.rotation.official_visits)).toHaveLength(11);
+    expect(Object.keys(memory.rotation.official_visits)).toHaveLength(13);
     expect(Object.values(memory.rotation.official_visits).every(visit => visit.outcome === 'fetched' && visit.next_due_at > new Date(fixedNow()).toISOString())).toBe(true);
     expect(memory.pending_urls).toEqual([]);
     expect(memory.observed_urls).toEqual([]);
-    expect(outcomeRows(dir).filter(row => row.outcome === 'official_visit')).toHaveLength(11);
+    expect(outcomeRows(dir).filter(row => row.outcome === 'official_visit')).toHaveLength(13);
     expect(outcomeRows(dir).some(row => ['extracted', 'out_of_scope', 'candidate_rejected'].includes(row.outcome))).toBe(false);
-    expect(requested.filter(url => !url.endsWith('/robots.txt'))).toHaveLength(11);
-    expect(approvalCount(f)).toBe(3);
+    expect(requested.filter(url => !url.endsWith('/robots.txt'))).toHaveLength(13);
+    expect(approvalCount(f)).toBe(4);
   }, 15000);
 
   test('registry denials happen before any fetch or model call', async () => {
@@ -288,9 +289,9 @@ describe('official lane in the runner', () => {
     expect(complete).not.toHaveBeenCalled();
     expect(approvalCount(f)).toBe(0);
     const memory = await loadMemory(dir);
-    expect(Object.values(memory.rotation.official_visits)).toHaveLength(11);
+    expect(Object.values(memory.rotation.official_visits)).toHaveLength(13);
     expect(Object.values(memory.rotation.official_visits).every(visit => visit.outcome === 'registry_denied' && visit.reason === 'permission_unknown')).toBe(true);
-    expect(outcomeRows(dir).filter(row => row.outcome === 'official_registry_denied')).toHaveLength(11);
+    expect(outcomeRows(dir).filter(row => row.outcome === 'official_registry_denied')).toHaveLength(13);
     for (const id of ORIGINS) expect(registryRevision(f, id)).toBe(1);
   });
 
