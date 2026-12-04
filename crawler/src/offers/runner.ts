@@ -1,9 +1,10 @@
 import { setTimeout as wait } from 'node:timers/promises';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
-import { OFFER_FRESHNESS_MS, PROMOTE_OFFER, offerRegionDigest, offerUrl, type OfferPayload, type VerifiedOffer } from '../../../shared/verified-offer';
-import { CODEX_MODEL, PRICE_MODELS, digest, identityToken, instant, isOfficialPriceScope, matchingVariant, readProviderReading, supportedMetadataAmount,
-  type OfficialPriceScope } from '../../../shared/deal-price-evidence';
+import { OFFER_FRESHNESS_MS, PROMOTE_OFFER, offerRegionDigest, offerUrl, sellerHandle, type OfferPayload, type VerifiedOffer } from '../../../shared/verified-offer';
+import { CODEX_MODEL, PRICE_MODELS, digest, hasLabeledPrice, identityToken, instant, isOfficialPriceScope, matchingVariant, purchaseListingPeriod, purchaseListingUrl,
+  readProviderReading, supportedMetadataAmount, validPurchaseLink, visibleSellerHandle,
+  type OfficialPriceScope, type PurchaseLinkEvidence } from '../../../shared/deal-price-evidence';
 import { pangpangPost } from '../../lib/external/pangpang';
 import { RETAIL_RECHECK_POLL_MS, runRetailRecheck } from '../deal-prices/retail-recheck';
 import { priceSourceAuthority } from '../deal-prices/runtime';
@@ -196,7 +197,11 @@ export class OfferRunner {
 
   private async product(region: ProductRegion, observedAt: string,
     check: () => Promise<{ live: 'live' | 'changed' | 'unavailable'; at: string; region?: ProductRegion }>, signal: AbortSignal,
-    research?: { capture: InstagramResearch; isCurrent: () => boolean }) {
+    { research, purchase, linkedDestination }: {
+      research?: { capture: InstagramResearch; isCurrent: () => boolean };
+      purchase?: { evidence: PurchaseLinkEvidence; seller: string };
+      linkedDestination?: boolean;
+    } = {}) {
     const instagram = research?.capture;
     const { store } = this.deps;
     if (signal.aborted) return;
@@ -247,12 +252,21 @@ export class OfferRunner {
         }, old.offer_id);
       } else gates.push('source_unavailable');
     } else if (old?.closure && previous?.content_digest === region.digest) return;
-    else if (offerClueFailures(region.text).length === 2) {
-      gates = ['missing_offer_price', 'missing_deadline'];
+    else if (offerClueFailures(region.text).length === 2 ||
+        purchaseListingUrl(region.source) && !hasLabeledPrice(region.text) ||
+        linkedDestination && (!hasLabeledPrice(region.text) || !hasLabeledPrice(region.text, true) ||
+          !purchase && offerClueFailures(region.text).includes('missing_deadline'))) {
+      const clues = offerClueFailures(region.text);
+      gates = [
+        ...(!hasLabeledPrice(region.text) ? ['missing_offer_price'] : []),
+        ...(linkedDestination && !hasLabeledPrice(region.text, true) ? ['missing_list_price'] : []),
+        ...(clues.includes('missing_deadline') && !purchase ? ['missing_deadline'] : []),
+      ];
       if (region.badge?.value === 'closed') gates.push('ended');
       if (region.truncated) gates.push('capture_truncated');
     } else {
-      const input = productPrompt(region, catalog, signal);
+      const productRegion = purchase ? { ...region, sellers: [purchase.seller] } : region;
+      const input = productPrompt(productRegion, catalog, signal);
       const verifier = createPriceVerifier({
         offerUrls: true,
         collectorReaders: true,
@@ -272,11 +286,11 @@ export class OfferRunner {
           if (sourceLane(approval.url) !== 'public') return 'source_inaccessible';
           const response = await this.read({ url: approval.url, lane: 'public' }, signal, next => next === approval.url);
           if (!response.response || response.response.status !== 200 || response.response.finalUrl !== approval.url) return 'source_inaccessible';
-          return { url: approval.url, text: productText(response.response.body, approval.url), observedAt: checkedAt(),
+          return { url: approval.url, text: productText(response.response.body, approval.url, true), observedAt: checkedAt(),
             approval: { id: approval.id, revision: approval.revision, variant: approval.variant }, approvedAt: approval.approved_at };
         },
       });
-      priceEvidence = await verifier(region.source, region.text, observedAt);
+      priceEvidence = await verifier(region.source, region.text, observedAt, undefined, undefined, purchase?.evidence);
       const [extraction, verification] = metadata;
       // These metadata fields are optional. The independently checked price
       // readings are the sole source of the public amounts.
@@ -290,7 +304,7 @@ export class OfferRunner {
       if (extraction) this.report?.count('items_extracted');
       const live = await check();
       if (research && (!research.isCurrent() || old && live.live !== 'live')) return;
-      const decision = evaluateProduct({ region, extraction, verification, catalog, discovery: this.discovery,
+      const decision = evaluateProduct({ region: productRegion, extraction, verification, catalog, discovery: this.discovery,
         checkedAt: live.at, live: live.live, now: store.now(), priceEvidence });
       gates = decision.failures;
       const facts = decision.facts;
@@ -340,6 +354,8 @@ export class OfferRunner {
       if (research && !research.isCurrent()) return;
       stage?.();
       if (offerId) store.db.prepare('INSERT OR IGNORE INTO offer_provenance(offer_id,url,locator) VALUES (?,?,?)').run(offerId, region.source, region.locator);
+      if (offerId && purchase) store.db.prepare('INSERT OR IGNORE INTO offer_provenance(offer_id,url,locator) VALUES (?,?,?)')
+        .run(offerId, purchase.evidence.listing.url, 'purchase_link');
       const row = store.db.prepare(`INSERT OR IGNORE INTO offer_product_revisions(id,product_id,url,locator,content_digest,catalog_revision,observed_at,evidence,failures,extraction,verification,offer_id)
         VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`).run(revisionId, productId, region.source, region.locator, region.digest, catalogRevision, store.now(),
           JSON.stringify({ text: region.text, priceEvidence, ...(instagram && { instagram }) }), JSON.stringify(gates), JSON.stringify(extraction), JSON.stringify(verification), offerId);
@@ -369,11 +385,37 @@ export class OfferRunner {
         // and author. The daemon never initiates another Instagram request.
         const live = latest() && now - candidate.observed_at < OFFER_FRESHNESS_MS;
         return { live: live ? 'live' : 'unavailable', at: new Date(now).toISOString() };
-      }, signal, { capture, isCurrent: latest });
+      }, signal, { research: { capture, isCurrent: latest } });
     }
     if (!signal.aborted) store.db.prepare('UPDATE offer_instagram_research SET processed_at=? WHERE observation_id=? AND observed_at=?')
       .run(store.now(), candidate.observation_id, candidate.observed_at);
     return true;
+  }
+
+  private async purchaseProof(region: ProductRegion, linkUrl: string, parents: { parent: string; locator: string }[], signal: AbortSignal) {
+    if (region.truncated || !hasLabeledPrice(region.text) || !hasLabeledPrice(region.text, true)) return;
+    for (const { parent, locator } of parents) {
+      if (signal.aborted || !purchaseListingUrl(parent)) continue;
+      try {
+        const live = await this.read({ url: parent, lane: 'public' }, signal, url => url === parent);
+        if (live.response?.status !== 200) continue;
+        const listing = prepareProductRegions(live.response.body, parent, live.pageUrl)
+          .find(item => item.locator === locator && !item.truncated && item.badge?.value !== 'closed' && item.purchaseLinks?.includes(linkUrl));
+        if (!listing) continue;
+        const sellers = [...new Set([...listing.text.matchAll(/(?<![\w@])@([a-z\d._]{2,64})/gi)].map(match => match[1].toLowerCase()))]
+          .filter(handle => visibleSellerHandle(region.text, handle));
+        if (sellers.length !== 1) continue;
+        const seller_handle = sellers[0];
+        const evidence: PurchaseLinkEvidence = {
+          listing: { url: parent, text: listing.text, hash: await digest(listing.text), observed_at: new Date(this.deps.store.now()).toISOString() },
+          link_url: linkUrl, listing_title: listing.title, purchase_title: region.title, seller_handle, period_quote: null,
+        };
+        evidence.period_quote = purchaseListingPeriod(evidence.listing)?.quote ?? null;
+        if (!validPurchaseLink({ url: region.source, text: region.text }, evidence)) continue;
+        const seller = listing.sellers.find(url => sellerHandle(url) === seller_handle) ?? 'https://www.instagram.com/' + seller_handle;
+        return { evidence, seller };
+      } catch { /* A listing without a current public capture cannot supply evidence. */ }
+    }
   }
 
   private async failedFetch(url: string, signal: AbortSignal, present = new Set<string>()) {
@@ -426,6 +468,8 @@ export class OfferRunner {
       }
       const source = response.finalUrl;
       const observedAt = new Date(store.now()).toISOString();
+      const purchaseParents = store.db.prepare("SELECT parent,locator FROM offer_discovery_edges WHERE destination=? AND relation='purchase' ORDER BY observed_at DESC LIMIT 4")
+        .all(job.url) as { parent: string; locator: string }[];
       const links = discoveryLinks(response.body, fetched.pageUrl);
       const target = new URL(source);
       const pangpangSearch = target.origin === 'https://09pangpang.com' && /^\/search(?:\/|$)/.test(target.pathname);
@@ -447,6 +491,15 @@ export class OfferRunner {
       }
       const regions = prepareProductRegions(response.body, source, fetched.pageUrl)
         .filter(region => region.badge?.value === 'closed' || offerCampaign(region));
+      store.transaction(() => {
+        for (const region of regions) {
+          if (region.badge?.value === 'closed' || !relevant(region.title, this.catalog, this.discovery)) continue;
+          for (const destination of region.purchaseLinks ?? []) {
+            enqueuePublicSource(store, config, { destination, parent: source, relation: 'purchase',
+              locator: region.locator, source: new URL(destination).hostname, depth: job.depth + 1, category: job.category });
+          }
+        }
+      });
       this.report?.count('regions_seen', regions.length);
       const locators = new Set(regions.map(region => region.locator));
       await this.failedFetch(source, signal, locators);
@@ -458,15 +511,16 @@ export class OfferRunner {
       for (; offset < Math.min(cursor + count, regions.length) && !signal.aborted; offset++) {
         if (!reserveDetail(store, this.cycle, job.source, caps.max_details_per_cycle)) { capped = true; break; }
         const region = regions[offset];
+        const purchase = purchaseParents.length ? await this.purchaseProof(region, job.url, purchaseParents, signal) : undefined;
         await this.product(region, observedAt, async () => {
           const at = () => new Date(store.now()).toISOString();
           try {
-            const live = await this.read({ url: source, lane: sourceLane(source) }, signal);
+            const live = await this.read({ url: job.url, lane: job.lane }, signal);
             if (!live.response || live.response.status !== 200) return { live: 'unavailable', at: at() };
             const rechecked = prepareProductRegions(live.response.body, live.response.finalUrl, live.pageUrl).find(item => item.locator === region.locator);
             return { live: rechecked?.digest === region.digest && rechecked.source === region.source ? 'live' : 'changed', at: at(), region: rechecked };
           } catch { return { live: 'unavailable', at: at() }; }
-        }, signal);
+        }, signal, { purchase, linkedDestination: purchaseParents.length > 0 });
         if (!signal.aborted) {
           store.db.prepare('UPDATE offer_frontier SET cursor=?,content_digest=?,lease_until=? WHERE url=? AND lease=?')
             .run(offset + 1, digest, store.now() + 180_000, job.url, job.lease);
@@ -546,7 +600,7 @@ export async function runOfferDaemon(once = false, urls: string[] = []) {
   try {
     const config = offerConfig(), origin = siteOrigin(), dir = ownership.dir, interval = config.idle_tick_ms;
     store = openRuntimeCollectorStore();
-    const transport = offerTransport(store, dir);
+    const transport = offerTransport(store, dir, '');
     const activeStore = store;
     const liveRunner = runner = new OfferRunner({ store, config, dir, origin, transport, site: publicationClient(origin, transport), journal: true,
       recheckRetail: signal => runRetailRecheck({ store: activeStore, config, origin, transport, signal }),

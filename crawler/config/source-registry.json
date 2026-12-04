@@ -2429,5 +2429,61 @@
         "reference": "Exact public Threads post permalink adapter"
       }
     ]
+  },
+  {
+    "source_id": "official:habebrix:whittlezip.com",
+    "revision": 1,
+    "kind": "manufacturer_importer",
+    "origin": "https://whittlezip.com",
+    "scope_hosts": [
+      "whittlezip.com"
+    ],
+    "allowed_path_prefixes": [
+      "/product/"
+    ],
+    "path_patterns": [
+      "^/product/[^/]+/(?:48|74)/?$"
+    ],
+    "query_keys": [],
+    "blocked_paths": [
+      "/board/",
+      "/member/",
+      "/order/"
+    ],
+    "collectable_fields": [
+      "official_msrp"
+    ],
+    "permission": {
+      "robots": {
+        "status": "unknown",
+        "checked_at": null,
+        "evidence": null
+      },
+      "terms": {
+        "status": "unknown",
+        "checked_at": null,
+        "evidence": null
+      }
+    },
+    "refresh_ms": null,
+    "retention": {
+      "snippets_days": null,
+      "full_text_days": null,
+      "images_days": null,
+      "conditions": "보관 조건과 기간의 명시 승인 전 원문·이미지 보관 불가"
+    },
+    "unsupported": [],
+    "status": "registered",
+    "reevaluate_at": null,
+    "evidence": [
+      {
+        "reference": "https://whittlezip.com/product/%EB%B0%94%EB%9E%8C%EA%B0%9C%EB%B9%84-%EC%95%84%EA%B8%B0%EC%B2%B4%EC%9C%A1%EA%B4%80-%EC%8B%A0%EC%83%9D%EC%95%84%EC%84%A0%EB%AC%BC/48/",
+        "details": {
+          "importer": "주식회사 에센루",
+          "quote": "회사명 주식회사 에센루 / 브랜드 하베브릭스 / 소비자가 ￦99,000",
+          "checked_at": "2026-12-04T10:04:00+09:00"
+        }
+      }
+    ]
   }
 ]

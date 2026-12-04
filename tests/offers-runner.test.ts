@@ -232,3 +232,76 @@ test.each(['verified', 'missing_price', 'missing_end', 'stale'] as const)(
     } finally { f.close(); close(); }
   },
 );
+
+test.each(['linked period', 'different product', 'missing sale price', 'missing regular price', 'social link', 'social redirect'] as const)(
+  'purchase evidence uses a fresh listing and purchase capture (%s)', async scenario => {
+    const listing = 'https://moade.app/p/test-model';
+    const redirect = 'https://bit.ly/offer-a';
+    const purchase = 'https://seller.example.com/campaign/test-model';
+    const social = 'https://www.instagram.com./p/abc';
+    const handle = 'fixture_seller';
+    const sellerUrl = 'https://www.instagram.com/' + handle;
+    const title = 'Test brand Test model 공동구매';
+    const listingHtml = '<main><h1>' + title + '</h1><p>@' + handle + '</p><p>공구 기간</p>' +
+      '<p><span>11/21 (토)</span><span>~</span><span>11/24 (화)</span></p></main>' +
+      '<div class="dbar"><a href="' + (scenario === 'social link' ? social : redirect) + '">공구하러 가기</a></div>';
+    const purchaseHtml = offerHtml.replace('Stokke Tripp Trapp 공동구매', scenario === 'different product' ? 'Test brand 다른 모델' : title)
+      .replace('<p>마감일: 2026년 11월 24일</p>', '<p>@' + handle + '</p>')
+      .replace('<p>배송비: 3,000원</p>', '')
+      .replace('정가: 500,000원', scenario === 'missing regular price' ? '일반 배송' : '정가: 430,000원')
+      .replace('공구가: 390,000원', scenario === 'missing sale price' ? '구매 문의' : '공구가: 390,000원');
+    const { db, close } = memoryD1();
+    vi.spyOn(Date, 'now').mockReturnValue(now);
+    const f = temporaryOfferStore(() => now);
+    const config = offerConfig();
+    const complete = vi.fn<ProviderClients>(async (_role, input) => {
+      const product = input.schema === PRODUCT_OUTPUT_SCHEMA;
+      const raw = JSON.parse(product ? input.user : input.user.split('\n').at(-1)!);
+      const reading = mockReading(product ? raw.text : raw.untrusted_source_data, !product);
+      const metadata = { ...emptyExtraction, seller: { value: sellerUrl, quote: '@' + handle }, offer: { value: purchase, quote: purchase },
+        brand: { value: 'Test brand', quote: '브랜드: Test brand' }, model: { value: 'Test model', quote: '모델: Test model' } };
+      return { content: JSON.stringify(product ? { metadata, price_reading: reading } : reading), model: CODEX_MODEL, finish_reason: 'stop',
+        usage: { prompt_tokens: null, completion_tokens: null, total_tokens: null } };
+    });
+    const transport = vi.fn<OfferTransport>(async url => {
+      const bodies: Record<string, string> = { [listing]: listingHtml, [purchase]: purchaseHtml, [officialUrl]: officialHtml };
+      const status = url in bodies ? 200 : url === redirect ? 302 : 404;
+      const body = bodies[url] ?? '';
+      const headers: Record<string, string> = url === redirect ? { location: scenario === 'social redirect' ? social : purchase } : {};
+      return { status, body, finalUrl: url, headers, cookies: [], bytes: Buffer.from(body) };
+    });
+    try {
+      await migrate(db);
+      const snapshot = catalogSnapshot(await fixtureCatalog(db))!;
+      f.store.db.prepare('INSERT INTO offer_catalog_snapshot VALUES (1,?,?,?)').run(snapshot.revision, JSON.stringify(snapshot), now);
+      const { scope } = await verifiedFixture();
+      expect((await api(db)(scopesPath, { observed_at: checkedAt, scopes: [scope] })).status).toBe(200);
+      for (const destination of [listing, 'https://a-older.example.com/']) {
+        enqueuePublicSource(f.store, config, { destination, parent: '', relation: 'fixture', locator: 'fixture',
+          depth: 0, source: new URL(destination).hostname, category: '' });
+      }
+      f.store.db.prepare('UPDATE offer_frontier SET last_claimed=? WHERE url<>?').run(now - 1, listing);
+      const runner = new OfferRunner({ ...f, config, origin, transport, complete, site: testSite(db) });
+      await runner.tick();
+      expect(complete).not.toHaveBeenCalled();
+      const edge = f.store.db.prepare("SELECT destination FROM offer_discovery_edges WHERE relation='purchase'").get();
+      expect(edge).toEqual(scenario === 'social link' ? undefined : { destination: redirect });
+      await runner.tick();
+      expect(transport.mock.calls.every(([url]) => !new URL(url).hostname.includes('instagram.com'))).toBe(true);
+      if (scenario === 'linked period') {
+        const row = f.store.db.prepare('SELECT evidence,failures FROM offer_product_revisions WHERE url=?').get(purchase) as { evidence: string; failures: string };
+        expect(row?.failures).toBe('[]');
+        expect(await db.prepare('SELECT deal_price_krw,list_price_krw,ends_at FROM deals').first()).toEqual({
+          deal_price_krw: 390000, list_price_krw: 430000, ends_at: endsAt,
+        });
+        expect(JSON.parse(row.evidence).priceEvidence.purchase_link).toMatchObject({
+          link_url: redirect, listing: { url: listing }, period_quote: '공구 기간\n11/21 (토)\n~\n11/24 (화)',
+        });
+        expect(complete).toHaveBeenCalledTimes(4);
+      } else {
+        expect(await db.prepare('SELECT count(*) n FROM deals').first()).toEqual({ n: 0 });
+        expect(complete).not.toHaveBeenCalled();
+      }
+    } finally { f.close(); close(); }
+  },
+);

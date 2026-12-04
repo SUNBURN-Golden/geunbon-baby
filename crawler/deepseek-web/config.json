@@ -211,8 +211,28 @@
         "bundle_components",
         "manual_url"
       ],
-      "enabled": false,
-      "recheck_ms": 21600000
+      "enabled": true,
+      "recheck_ms": 21600000,
+      "price_variants": [
+        {
+          "id": "bugaboo-fox-5-renew-kr",
+          "catalog_id": "bugaboo-fox",
+          "site_model_id": "model-10",
+          "configuration": {
+            "brand": "Bugaboo",
+            "model": "폭스5 리뉴",
+            "generation": "",
+            "option": "taupe melange sun canopy, heritage black fabrics, 블랙 base",
+            "quantity": "",
+            "bundle": ""
+          },
+          "skus": [],
+          "model_aliases": [
+            "폭스 5 리뉴 디럭스 스트롤러",
+            "폭스 5 리뉴"
+          ]
+        }
+      ]
     },
     {
       "id": "bugaboo-butterfly-2",
@@ -225,8 +245,27 @@
         "bundle_components",
         "manual_url"
       ],
-      "enabled": false,
-      "recheck_ms": 21600000
+      "enabled": true,
+      "recheck_ms": 21600000,
+      "price_variants": [
+        {
+          "id": "bugaboo-butterfly-2-kr",
+          "catalog_id": "bugaboo-butterfly",
+          "site_model_id": "model-12",
+          "configuration": {
+            "brand": "Bugaboo",
+            "model": "버터플라이2(범퍼바 포함)",
+            "generation": "",
+            "option": "데저트 토프 sun canopy, 데저트 토프 fabrics, 블랙 base",
+            "quantity": "",
+            "bundle": ""
+          },
+          "skus": [],
+          "model_aliases": [
+            "버터플라이 2 휴대용 스트롤러 (범퍼바 포함)"
+          ]
+        }
+      ]
     },
     {
       "id": "babybjorn-bouncer-bliss",
@@ -239,8 +278,28 @@
         "bundle_components",
         "manual_url"
       ],
-      "enabled": false,
-      "recheck_ms": 21600000
+      "enabled": true,
+      "recheck_ms": 21600000,
+      "price_variants": [
+        {
+          "id": "babybjorn-bouncer-bliss-kr",
+          "catalog_id": "babybjorn-bouncer-bliss",
+          "site_model_id": "model-25",
+          "configuration": {
+            "brand": "BabyBjorn",
+            "model": "바운서 블리스",
+            "generation": "",
+            "option": "라이트 베이지 / 3D 저지",
+            "quantity": "",
+            "bundle": ""
+          },
+          "skus": [],
+          "model_aliases": [
+            "바운서 블리스",
+            "Bouncer Bliss"
+          ]
+        }
+      ]
     },
     {
       "id": "babybjorn-bouncer-balance-soft",
@@ -253,8 +312,28 @@
         "bundle_components",
         "manual_url"
       ],
-      "enabled": false,
-      "recheck_ms": 21600000
+      "enabled": true,
+      "recheck_ms": 21600000,
+      "price_variants": [
+        {
+          "id": "babybjorn-bouncer-balance-soft-kr",
+          "catalog_id": "babybjorn-bouncer-balance",
+          "site_model_id": "model-26",
+          "configuration": {
+            "brand": "BabyBjorn",
+            "model": "바운서 밸런스 소프트",
+            "generation": "",
+            "option": "은색/흰색 / 메쉬",
+            "quantity": "",
+            "bundle": ""
+          },
+          "skus": [],
+          "model_aliases": [
+            "바운서 밸런스 소프트",
+            "Bouncer Balance Soft"
+          ]
+        }
+      ]
     },
     {
       "id": "babybjorn-carrier-harmony",
@@ -267,8 +346,28 @@
         "bundle_components",
         "manual_url"
       ],
-      "enabled": false,
-      "recheck_ms": 21600000
+      "enabled": true,
+      "recheck_ms": 21600000,
+      "price_variants": [
+        {
+          "id": "babybjorn-carrier-harmony-kr",
+          "catalog_id": "babybjorn-carrier",
+          "site_model_id": "model-27",
+          "configuration": {
+            "brand": "BabyBjorn",
+            "model": "베이비 캐리어 하모니",
+            "generation": "",
+            "option": "그레이 베이지 / 3D 메쉬",
+            "quantity": "",
+            "bundle": ""
+          },
+          "skus": [],
+          "model_aliases": [
+            "베이비 캐리어 하모니",
+            "Baby Carrier Harmony"
+          ]
+        }
+      ]
     },
     {
       "id": "babybjorn-carrier-one-air",
@@ -281,8 +380,28 @@
         "bundle_components",
         "manual_url"
       ],
-      "enabled": false,
-      "recheck_ms": 21600000
+      "enabled": true,
+      "recheck_ms": 21600000,
+      "price_variants": [
+        {
+          "id": "babybjorn-carrier-one-air-kr",
+          "catalog_id": "babybjorn-carrier",
+          "site_model_id": "model-28",
+          "configuration": {
+            "brand": "BabyBjorn",
+            "model": "베이비 캐리어 원 에어",
+            "generation": "",
+            "option": "차콜 / 3D 메쉬",
+            "quantity": "",
+            "bundle": ""
+          },
+          "skus": [],
+          "model_aliases": [
+            "베이비 캐리어 원 에어",
+            "Baby Carrier One Air"
+          ]
+        }
+      ]
     },
     {
       "id": "babybjorn-carrier-mini",
@@ -295,7 +414,89 @@
         "bundle_components",
         "manual_url"
       ],
-      "enabled": false,
+      "enabled": true,
+      "recheck_ms": 21600000,
+      "price_variants": [
+        {
+          "id": "babybjorn-carrier-mini-kr",
+          "catalog_id": "babybjorn-carrier",
+          "site_model_id": "model-29",
+          "configuration": {
+            "brand": "BabyBjorn",
+            "model": "베이비 캐리어 미니",
+            "generation": "",
+            "option": "크림 / 3D 메쉬",
+            "quantity": "",
+            "bundle": ""
+          },
+          "skus": [],
+          "model_aliases": [
+            "베이비 캐리어 미니",
+            "Baby Carrier Mini"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "habebrix-pinwheel-gym",
+      "registry_id": "official:habebrix:whittlezip.com",
+      "url": "https://whittlezip.com/product/바람개비-아기체육관-신생아선물/48/",
+      "brand": "하베브릭스",
+      "category": "play_gym",
+      "fields": [
+        "official_msrp"
+      ],
+      "enabled": true,
+      "price_variants": [
+        {
+          "id": "habebrix-pinwheel-gym-kr",
+          "catalog_id": "habebrix-pinwheel-gym",
+          "site_model_id": "model-42",
+          "configuration": {
+            "brand": "하베브릭스",
+            "model": "바람개비 아기체육관",
+            "generation": "",
+            "option": "",
+            "quantity": "",
+            "bundle": "아기체육관"
+          },
+          "skus": [],
+          "model_aliases": [
+            "바람개비 아기체육관"
+          ]
+        }
+      ],
+      "recheck_ms": 21600000
+    },
+    {
+      "id": "habebrix-two-way-mobile",
+      "registry_id": "official:habebrix:whittlezip.com",
+      "url": "https://whittlezip.com/product/하베브릭스-신생아-아기-모빌-흑백-컬러-인형-모빌거치대-포함-양방향-회전/74/",
+      "brand": "하베브릭스",
+      "category": "play_gym",
+      "fields": [
+        "official_msrp"
+      ],
+      "enabled": true,
+      "price_variants": [
+        {
+          "id": "habebrix-two-way-mobile-kr",
+          "catalog_id": "habebrix-mobile",
+          "site_model_id": "model-56",
+          "configuration": {
+            "brand": "하베브릭스",
+            "model": "신생아 아기 모빌",
+            "generation": "",
+            "option": "",
+            "quantity": "",
+            "bundle": "모빌풀세트"
+          },
+          "skus": [],
+          "model_aliases": [
+            "신생아 아기 모빌 흑백 컬러 인형 모빌거치대 포함 양방향 회전"
+          ]
+        }
+      ],
       "recheck_ms": 21600000
     }
   ]

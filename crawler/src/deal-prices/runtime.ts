@@ -21,7 +21,7 @@ export function priceSourceAuthority(store?: CollectorStore, config = loadDeepSe
   const approvedScope = (source: OfficialSourceConfig, url: string) => {
     if (!registry || !source.fields.includes('official_msrp') || !domainAllowed(url) ||
         canonicalUrl(url) !== canonicalUrl(source.url)) return null;
-    const decision = registry.decide(source.registry_id, url, ['official_msrp']);
+    const decision = registry.decide(source.registry_id, source.url, ['official_msrp']);
     if (!decision.allowed || decision.revision === null || !decision.approval || registry.get(source.registry_id, decision.revision)?.kind !== 'manufacturer_importer') return null;
     const scope = { ...decision.approval, revision: decision.revision, url: canonicalUrl(source.url),
       brand: identityToken(source.brand) };
@@ -33,10 +33,10 @@ export function priceSourceAuthority(store?: CollectorStore, config = loadDeepSe
     if (!approval) return [];
     return (source.price_variants ?? []).flatMap(mapping => {
       const product = catalog.products.find(entry => entry.id === mapping.catalog_id);
-      if (!product || identityToken(product.brand) !== approval.brand ||
+      if (!product || ![product.brand, ...product.brand_aliases].some(brand => identityToken(brand) === approval.brand) ||
           identityToken(mapping.configuration.brand) !== approval.brand) return [];
       const brand_aliases = product.brand_aliases;
-      const model_aliases = [...new Set([product.product_line, ...product.ko_aliases, ...product.en_aliases])]
+      const model_aliases = [...new Set(mapping.model_aliases ?? [product.product_line, ...product.ko_aliases, ...product.en_aliases])]
         .filter(alias => !brand_aliases.some(brand => identityToken(alias) === identityToken(brand)));
       const scope: OfficialPriceScope = { ...approval, model: identityToken(mapping.configuration.model),
         variant: { ...mapping, brand_aliases, model_aliases } };
@@ -103,7 +103,7 @@ export function priceRuntime(complete: PriceCompletion, store?: CollectorStore, 
         },
       }).catch(() => null);
       if (!response?.ok || !allowed(response.finalUrl)) return 'source_inaccessible';
-      const text = productText(response.text, response.finalUrl);
+      const text = productText(response.text, response.finalUrl, true);
       if (!text) return 'source_inaccessible';
       page = { text, at: new Date(now()).toISOString(), expires: now() + 60_000 };
       fetchedPages.set(representationKey, page);

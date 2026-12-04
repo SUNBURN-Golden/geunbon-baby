@@ -127,7 +127,8 @@ export type OfficialSourceConfig = {
   url: string;
   brand: string;
   price_model?: string;
-  price_variants?: { id: string; catalog_id: string; site_model_id?: string; configuration: import('../../../shared/deal-price-evidence').Configuration; skus: string[] }[];
+  price_variants?: { id: string; catalog_id: string; site_model_id?: string; configuration: import('../../../shared/deal-price-evidence').Configuration;
+    skus: string[]; model_aliases?: string[] }[];
   category: ScopedCategory;
   fields: string[];
   enabled: boolean;

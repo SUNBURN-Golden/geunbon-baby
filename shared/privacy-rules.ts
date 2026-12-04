@@ -93,7 +93,10 @@ function canonicalizeUrl(raw: string, offer: boolean, retailOnly: boolean): stri
   const params: [string,string][] = [];
   for (const [k,v] of entries) {
     if (pangpang || trackingQueryKey.test(k)) continue;
-    const productKey = offer && /^(?:product_?id|product_no|goods_?no|item_?id|pack_content_id|iniCategory|thisCategory|variant|sku|option_id|categoryId|nt_detail)$/i.test(k);
+    const productKey = offer && (/^(?:product_?id|product_no|goods_?no|item_?id|pack_content_id|iniCategory|thisCategory|variant|sku|option_id|categoryId|nt_detail)$/i.test(k) ||
+      /^\/shop_view\/?$/.test(path) && k === 'idx' && /^\d{1,12}$/.test(v) ||
+      /^(?:m\.)?blog\.naver\.com$/.test(u.hostname) && path === '/PostView.naver' &&
+        (k === 'blogId' && /^[a-z\d_-]+$/i.test(v) || k === 'logNo' && /^\d{1,15}$/.test(v)));
     const publicSearch = offer && /(?:^|\.)threads\.(?:net|com)$/.test(u.hostname) && u.pathname === '/search' && k === 'q';
     if (!(SUPPORTED_QUERY_KEY.test(k) || productKey || publicSearch || publicRetailPage || publicRetailPlan) ||
         !(publicSearch ? /^[\p{L}\p{N}_ .#-]{1,60}$/u : /^[\p{L}\p{N}_.-]{1,60}$/u).test(v)) throw new Error('unsafe_url');

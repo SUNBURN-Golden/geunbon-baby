@@ -72,6 +72,7 @@ export class CollectorStore {
       if(uv()<8)this.transaction(()=>{if(uv()<8)this.db.exec(readFileSync(new URL('../migrations/0008_collection_observability.sql',import.meta.url),'utf8'));});
       if(uv()<9)this.transaction(()=>{if(uv()<9)this.db.exec(readFileSync(new URL('../migrations/0009_verified_collection.sql',import.meta.url),'utf8'));});
       if(uv()<10)this.transaction(()=>{if(uv()<10)this.db.exec(readFileSync(new URL('../migrations/0010_instagram_research.sql',import.meta.url),'utf8'));});
+      if(uv()<11)this.transaction(()=>{if(uv()<11)this.db.exec(readFileSync(new URL('../migrations/0011_purchase_edges.sql',import.meta.url),'utf8'));});
       requireThat(!this.db.prepare('PRAGMA foreign_key_check').all().length,'database_foreign_key');
       requireThat((this.db.prepare('PRAGMA quick_check').get() as {quick_check:string}).quick_check==='ok','database_corrupt');
       this.secureFiles();
