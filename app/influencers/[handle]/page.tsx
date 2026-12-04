@@ -4,11 +4,14 @@ import { notFound } from 'next/navigation';
 import { environment } from '../../../lib/db';
 import { activeDealsForInstagram } from '../../../lib/deals';
 import {
-  canShowInfluencerDeals, compactFollowers, findInfluencer, influencerHref, influencerName, influencersTitle,
+  canShowInfluencerDeals, compactFollowers, findInfluencer, influencerHref, influencerName, tierBandKey,
 } from '../../../lib/influencers';
+import {
+  followersLabel, influencerInstagramLabel, influencerProfileDescription, influencersBackLink,
+  influencersTitle, shortFollowersFootnote,
+} from '../../../lib/influencer-labels';
 import { siteOrigin } from '../../../lib/public-xml';
 import { Avatar, FollowerObservation, InfluencerDeals } from '../_components';
-import { shortFollowersFootnote, tierBandKey } from '../_tiers';
 import styles from '../influencers.module.css';
 
 export const dynamic = 'force-dynamic';
@@ -19,7 +22,7 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
   const account = findInfluencer((await params).handle);
   if (!account) notFound();
   const title = `${influencerName(account)} · ${influencersTitle}`;
-  const description = account.public_description || `@${account.handle}의 Instagram 팔로워 정보를 확인해요.`;
+  const description = account.public_description || influencerProfileDescription(account.handle);
   const url = siteOrigin + influencerHref(account.handle);
   return {
     title,
@@ -39,16 +42,16 @@ export default async function InfluencerDetailPage({ params }: PageProps) {
   const deals = showDeals ? await activeDealsForInstagram(environment().DB, account.handle, now) : [];
 
   return <main className={`page ${styles.detailPage}`}>
-    <Link className={styles.back} href="/influencers">← 계급도로 돌아가기</Link>
+    <Link className={styles.back} href="/influencers">{influencersBackLink}</Link>
     <article className={styles.profile} data-band={tierBandKey(account)}>
       <Avatar account={account} size="profile" />
       <div className={styles.profileInfo}>
         <h1>{influencerName(account)}</h1>
         <a className={styles.instagram} href={`https://www.instagram.com/${account.handle}/`} target="_blank" rel="noopener"
-          aria-label={`@${account.handle}, Instagram, 새 창에서 열려요`}>
+          aria-label={influencerInstagramLabel(account.handle)}>
           @{account.handle} ↗
         </a>
-        <p className={styles.followerTotal}>팔로워
+        <p className={styles.followerTotal}>{followersLabel}
           <strong data-uncounted={account.followers === null || undefined}>{compactFollowers(account)}</strong>
         </p>
         <p className={styles.observation}><FollowerObservation account={account} /></p>

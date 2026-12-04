@@ -5,13 +5,20 @@ import { expect, test, vi } from 'vitest';
 import InfluencersPage, { metadata } from '../app/influencers/page';
 import InfluencerDetailPage, { generateMetadata } from '../app/influencers/[handle]/page';
 import { Avatar, FollowerObservation, InfluencerChip, InfluencerDeals, discountText, noInfluencerDeals } from '../app/influencers/_components';
+import { NavLinks } from '../app/nav';
 import { GET as sitemap } from '../app/sitemap.xml/route';
 import publicData from '../data/influencer-tiers.json';
-import { influencerShortName, shortFollowersFootnote, tierBandKey } from '../app/influencers/_tiers';
 import styles from '../app/influencers/influencers.module.css';
 import { dealsCopy } from '../lib/deals-copy';
 import { activeDealsForInstagram, type InfluencerDeal } from '../lib/deals';
-import { compactFollowers, followerBand, influencerBands, influencerHref, influencerInitial, influencerName, influencers } from '../lib/influencers';
+import {
+  followersLabel, influencerBandLabels, influencerProfileLabel, influencersBackLink, influencersDescription,
+  influencersIntro, influencersNavLabel, influencersTitle, shortFollowersFootnote,
+} from '../lib/influencer-labels';
+import {
+  compactFollowers, followerBand, influencerBands, influencerHref, influencerInitial, influencerName,
+  influencers, influencerShortName, influencersTitle as compatibilityTitle, tierBandKey,
+} from '../lib/influencers';
 import { assertPublicInfluencers, buildPublicInfluencers } from '../scripts/sync-influencers.mjs';
 import { legacy, migrate } from './helpers/deal-timestamps';
 import { seedPublicPrice } from './helpers/public-deal-fixture';
@@ -24,7 +31,9 @@ vi.mock('../lib/db', async importOriginal => ({
 }));
 vi.mock('next/navigation', () => ({ notFound: () => { throw new Error('NEXT_NOT_FOUND'); } }));
 
-const forbidden = /검수|게시|목록|사업자\s*(?:등록|번호)|대표자/u;
+// Unicode escapes keep the retired wording out of source text as well as public copy.
+const legacyNaming = /\uacc4\uae09/u;
+const forbidden = /검수|게시|목록|\uacc4\uae09|사업자\s*(?:등록|번호)|대표자/u;
 const pageProps = (handle: string) => ({ params: Promise.resolve({ handle }) });
 
 function expectPublicCopy(html: string) {
@@ -33,7 +42,7 @@ function expectPublicCopy(html: string) {
     String.fromCodePoint(parseInt(hex ?? decimal, hex ? 16 : 10)))
     .replace(/&quot;/gu, '"').replace(/&amp;/gu, '&');
   const accessible = [...decoded.matchAll(/(?:aria-label|alt|title)="([^"]*)"/gu)].map(match => match[1]).join(' ');
-  expect(decoded.replace(/<[^>]*>/gu, '') + accessible).not.toMatch(/검수|게시|목록|사업자\s*(?:등록|번호)|대표자|[#＃]|인공지능|AI 생성|AI가/iu);
+  expect(decoded.replace(/<[^>]*>/gu, '') + accessible).not.toMatch(/검수|게시|목록|\uacc4\uae09|사업자\s*(?:등록|번호)|대표자|[#＃]|인공지능|AI 생성|AI가/iu);
 }
 
 test('follower counts go in descending bands and missing counts go last', () => {
@@ -56,7 +65,7 @@ test('the public snapshot and regenerated data exclude private fields and text',
   expect(JSON.stringify(publicData)).not.toMatch(/business|company_name|대표자|사업자|[#＃]/u);
 
   const input = {
-    tiers: [{ tier: 2, key: 'large', label: '대형', note: '내부 전용' }],
+    tiers: [{ tier: 2, key: 'large', label: '샘플', note: '내부 전용' }],
     accounts: [{
       handle: '@Example_Parent',
       display_name: '육아맘 #육아',
@@ -75,7 +84,7 @@ test('the public snapshot and regenerated data exclude private fields and text',
     }],
   };
   expect(buildPublicInfluencers(input)).toEqual({
-    tiers: [{ tier: 2, key: 'large', label: '대형' }],
+    tiers: [{ tier: 2, key: 'large', label: '샘플' }],
     accounts: [{
       handle: 'example_parent',
       display_name: '육아맘',
@@ -97,7 +106,17 @@ test('the public snapshot and regenerated data exclude private fields and text',
 
 test('the rendered pyramid links to every profile and public metadata avoids forbidden copy', async () => {
   const html = renderToStaticMarkup(createElement(InfluencersPage));
-  expect(html).toContain('<h1>육아용품 인플루언서 계급도</h1>');
+  expect(html).toContain(`<h1>${influencersTitle}</h1>`);
+  expect(html).toContain(`<p>${influencersIntro}</p>`);
+  expect(compatibilityTitle).toBe(influencersTitle);
+  expect(Object.keys(influencerBandLabels)).toHaveLength(13);
+  for (const band of influencerBands(influencers)) {
+    const { label, name } = influencerBandLabels[String(band.minimum ?? 'range')];
+    expect(band).toMatchObject({ label, name });
+    const heading = html.match(new RegExp(`<h2 id="followers-${band.minimum ?? 'range'}">(.*?)</h2>`, 'u'))?.[1];
+    expect(heading).toContain(`>${label}</span>`);
+    if (name) expect(heading).toContain(`>${name}</span>`);
+  }
   // Per-person dates/categories moved off the pyramid; the observed date remains on the profile.
   expect(html).toContain('aria-label="주원맘, 팔로워 12.3만"');
   expect(html).toContain('>12.3만</span>');
@@ -111,6 +130,11 @@ test('the rendered pyramid links to every profile and public metadata avoids for
   expect((html.match(/<a /gu) ?? []).length).toBe(60);
   expect((html.match(/<section /gu) ?? []).length).toBe(influencerBands(influencers).length);
   expectPublicCopy(html);
+  expect(metadata).toMatchObject({
+    title: influencersTitle, description: influencersDescription,
+    openGraph: { title: influencersTitle, description: influencersDescription },
+    twitter: { title: influencersTitle, description: influencersDescription },
+  });
   expect(JSON.stringify(metadata)).not.toMatch(forbidden);
   for (const { handle } of influencers) {
     expect(html.split(`href="${influencerHref(handle)}"`).length - 1).toBe(1);
@@ -118,10 +142,42 @@ test('the rendered pyramid links to every profile and public metadata avoids for
     const link = InfluencerChip({ account });
     expect(link.props.prefetch).toBe(false);
     expect(link.props.title).toBe(influencerName(account));
-    expect(link.props['aria-label']).toBe(`${influencerShortName(account)}, 팔로워 ${account.followers === null ? '구간만 확인' : compactFollowers(account)}`);
+    expect(link.props['aria-label']).toBe(influencerProfileLabel(influencerShortName(account),
+      account.followers === null ? influencerBandLabels.range.label : compactFollowers(account)));
     expectPublicCopy(renderToStaticMarkup(link));
     expect(link.props['aria-label']).not.toMatch(/[#＃]/u);
     expect(JSON.stringify(await generateMetadata(pageProps(handle)))).not.toMatch(forbidden);
+  }
+});
+
+test('pages, navigation, sitemap and metadata exclude the retired naming', async () => {
+  const memory = memoryD1();
+  context.db = memory.db;
+  try {
+    await migrate(memory.db);
+    const html = renderToStaticMarkup(createElement(InfluencersPage));
+    const nav = renderToStaticMarkup(createElement(NavLinks, { activeHref: '/influencers' }));
+    expect(nav).toMatch(new RegExp(`href="/influencers"[^>]*>[\\s\\S]*?<span>${influencersNavLabel}</span>`, 'u'));
+    expectPublicCopy(nav);
+    for (const output of [html, nav, JSON.stringify(metadata), await (await sitemap()).text()]) {
+      expect(output).not.toMatch(legacyNaming);
+    }
+    // Cover connected, unconfirmed and unknown-follower profiles, including every metadata surface.
+    for (const handle of ['oxo._.dduddu', 'maybe_yeon', 'diaryrang']) {
+      const profile = renderToStaticMarkup(await InfluencerDetailPage(pageProps(handle)));
+      const detailMetadata = await generateMetadata(pageProps(handle));
+      const account = influencers.find(account => account.handle === handle)!;
+      const title = `${influencerName(account)} · ${influencersTitle}`;
+      expect(profile).toContain(`href="/influencers">${influencersBackLink}</a>`);
+      expect(detailMetadata).toMatchObject({ title, openGraph: { title }, twitter: { title } });
+      expect(profile).not.toMatch(legacyNaming);
+      expect(JSON.stringify(detailMetadata)).not.toMatch(legacyNaming);
+      expectPublicCopy(profile);
+    }
+    expect(influencerProfileLabel('샘플', '12.3만')).toBe(`샘플, ${followersLabel} 12.3만`);
+  } finally {
+    context.db = undefined;
+    memory.close();
   }
 });
 

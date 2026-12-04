@@ -1,12 +1,12 @@
 import type { Metadata } from 'next';
 import type { CSSProperties } from 'react';
-import { influencerBands, influencers, influencersTitle } from '../../lib/influencers';
+import { influencerBands, influencers } from '../../lib/influencers';
+import { followersLabel, influencersDescription, influencersIntro, influencersTitle, shortFollowersFootnote } from '../../lib/influencer-labels';
 import { siteOrigin } from '../../lib/public-xml';
 import { InfluencerChip } from './_components';
-import { shortFollowersFootnote } from './_tiers';
 import styles from './influencers.module.css';
 
-const description = '육아·가족 인플루언서를 Instagram 팔로워 수 구간별로 살펴봐요.';
+const description = influencersDescription;
 
 export const metadata: Metadata = {
   title: influencersTitle,
@@ -21,15 +21,16 @@ export default function InfluencersPage() {
   return <main className={`page ${styles.pyramidPage}`}>
     <header className={styles.intro}>
       <h1>{influencersTitle}</h1>
-      <p>궁금한 얼굴을 눌러 봐요.</p>
+      <p>{influencersIntro}</p>
     </header>
     <div className={styles.pyramid}>
-      {bands.map(({ minimum, label, accounts }, index) => {
+      {bands.map(({ minimum, label, name, accounts }, index) => {
         const id = `followers-${minimum ?? 'range'}`;
         const width = { '--band-position': index / Math.max(1, bands.length - 1) } as CSSProperties;
         return <section key={id} aria-labelledby={id} className={styles.band} data-band={minimum ?? 'range'} style={width}>
           <h2 id={id}>
-            {minimum !== null && <span className={styles.srOnly}>팔로워 </span>}
+            {minimum !== null && <span className={styles.srOnly}>{followersLabel} </span>}
+            {name && <span>{name}</span>}
             <span className={styles.bandNumber}>{label}</span>
             <span className={styles.bandCount}>{accounts.length}명</span>
           </h2>

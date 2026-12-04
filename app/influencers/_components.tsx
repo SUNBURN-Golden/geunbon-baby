@@ -2,9 +2,9 @@ import Link from 'next/link';
 import { money } from '../../lib/data';
 import { formatDealDate, priceGap, type InfluencerDeal } from '../../lib/deals';
 import { dealsCopy } from '../../lib/deals-copy';
-import { compactFollowers, influencerHref, influencerInitial, influencerName, type Influencer } from '../../lib/influencers';
+import { compactFollowers, influencerHref, influencerInitial, influencerName, influencerShortName, tierBandKey, type Influencer } from '../../lib/influencers';
+import { influencerBandLabels, influencerProfileLabel } from '../../lib/influencer-labels';
 import { cleanInfluencerText } from '../../shared/influencer-copy.mjs';
-import { influencerShortName, tierBandKey } from './_tiers';
 import styles from './influencers.module.css';
 
 export function FollowerObservation({ account }: { account: Influencer }) {
@@ -30,7 +30,7 @@ export function InfluencerChip({ account }: { account: Influencer }) {
   const followers = compactFollowers(account);
   return <Link className={styles.chip} href={influencerHref(account.handle)} prefetch={false}
     data-band={tierBandKey(account)} title={influencerName(account)}
-    aria-label={`${name}, 팔로워 ${account.followers === null ? '구간만 확인' : followers}`}>
+    aria-label={influencerProfileLabel(name, account.followers === null ? influencerBandLabels.range.label : followers)}>
     <Avatar account={account} />
     <strong>{name}</strong>
     <span className={styles.followers}>{followers}</span>
