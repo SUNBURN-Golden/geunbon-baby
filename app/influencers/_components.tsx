@@ -40,8 +40,9 @@ export function InfluencerDeals({ deals }: { deals: InfluencerDeal[] }) {
       <ul className={styles.products} role="list">
         {deals.map(deal => {
           const discount = discountText(deal.deal_price_krw, deal.list_price_krw);
-          const cleanedTitle = cleanInfluencerText(deal.title);
-          const title = cleanedTitle && !/계급|사업자|인공지능|\bAI\b/iu.test(cleanedTitle) ? cleanedTitle : '육아용품';
+          const cleanedTitle = cleanInfluencerText(deal.title)
+            .replace(/\s*\([^()]*\p{Script=Latin}[^()]*\)\s*$/u, '').trim();
+          const title = cleanedTitle && !/계급|사업자|인공지능|\bAI\b/iu.test(cleanedTitle.normalize('NFKC')) ? cleanedTitle : '육아용품';
           return <li key={deal.id} className={styles.product}>
             <h3>{title}</h3>
             {discount && <p className={styles.discount}>

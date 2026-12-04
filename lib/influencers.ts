@@ -35,7 +35,7 @@ export const compactFollowers = (account: Influencer) => account.followers === n
 export function influencerShortName(account: Influencer) {
   const name = influencerShortNames[account.handle] ?? account.display_name
     .replace(/\s*\([^()]*\p{Script=Latin}[^()]*\)\s*$/u, '').trim();
-  return name || `@${account.handle}`;
+  return !name || /표기명\s*미확인/u.test(name) ? `@${account.handle}` : name;
 }
 
 export const tierBandKey = (account: Influencer) => String(followerBand(account.followers).minimum ?? 'range');

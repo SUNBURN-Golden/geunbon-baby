@@ -307,7 +307,7 @@ const renderDeal = (overrides: Partial<InfluencerDeal> = {}) => renderToStaticMa
   deals: [{ ...presentationDeal, ...overrides }],
 }));
 
-test.each(['유모차 계급도', 'AI가 추천하는 아기 의자', '인공지능 아기 의자', 'ai 생성 아기 의자', '사업자 아기 의자'])(
+test.each(['유모차 계급도', 'AI가 추천하는 아기 의자', '인공지능 아기 의자', 'ai 생성 아기 의자', '사업자 아기 의자', 'ＡＩ 수면등'])(
   'deal title %s uses safe copy in the heading and purchase label', title => {
     const html = renderDeal({ title });
     expect(html).toContain('<h3>육아용품</h3>');
@@ -316,11 +316,14 @@ test.each(['유모차 계급도', 'AI가 추천하는 아기 의자', '인공지
   },
 );
 
-test.each(['아기 의자', 'Baby chair', 'Air 유모차'])(
-  'deal title %s remains intact in the heading and purchase label', title => {
+test.each([
+  ['아기 의자', '아기 의자'], ['Baby chair', 'Baby chair'], ['Air 유모차', 'Air 유모차'],
+  ['아기 의자 (Agi Uija)', '아기 의자'],
+])(
+  'deal title %s remains intact in the heading and purchase label', (title, visible) => {
     const html = renderDeal({ title });
-    expect(html).toContain(`<h3>${title}</h3>`);
-    expectLinkName(html, presentationDeal.source_url, '구매하기', `구매하기 · ${title}, 새 창에서 열려요`);
+    expect(html).toContain(`<h3>${visible}</h3>`);
+    expectLinkName(html, presentationDeal.source_url, '구매하기', `구매하기 · ${visible}, 새 창에서 열려요`);
     expectPublicCopy(html);
   },
 );
@@ -335,7 +338,9 @@ test('display names prefer short names and remove trailing romanizations', () =>
     ['러브모모 (ok myeongji)', '러브모모'], ['하봄(HABOM) ', '하봄'], ['한나 (Hànna)', '한나'],
     ['강윤맘 (권예진)', '강윤맘 (권예진)'], ['이름 (Name)·가족', '이름 (Name)·가족'],
     ['English 이름', 'English 이름'], ['', '@example'], ['(example)', '@example'],
+    ['(표기명 미확인)', '@example'], ['이름 (표기명 미확인)', '@example'],
   ]) expect(influencerShortName({ ...sample, handle: 'example', display_name })).toBe(expected);
+  expect(influencerShortName(influencers.find(account => account.handle === 'jaejunkang')!)).toBe('@jaejunkang');
   expect(compactFollowers({ ...sample, followers: 950_000, followers_label: '약 95.0만' })).toBe('95.0만');
   expect(compactFollowers({ ...sample, followers: null })).toBe('구간만');
 });
