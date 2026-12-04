@@ -1,10 +1,13 @@
 // 브라우저 실행·로그인·이상 상태 감지. 챌린지/차단/로그인 이탈은 HaltError 로 즉시 중단하며
 // 실제 빈 로딩 화면에만 제한된 GET 복구를 허용한다. 비밀번호는 환경변수에서만 읽고 로그에 남기지 않는다.
-import { chromium, type Browser, type BrowserContext, type Page } from 'playwright';
+import { chromium, type Browser, type BrowserContext, type Locator, type Page } from 'playwright';
 import { chmod, mkdir } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { jitter, sleep } from './util';
-import { authenticatedNavigation, blankLoginSurface, emailCodeChallenge, firstVisible, hasText, loginInputs, loginPrompt } from './selectors';
+import {
+  authenticatedNavigation, blankLoginSurface, emailCodeChallenge, firstVisible, hasText, loginConsent, loginEntry,
+  loginInputs, loginPasswordInputs, loginPrompt, loginSubmit, loginUsernameInputs, passwordRejected, savedLoginPrompt,
+} from './selectors';
 import type { Settings } from './config';
 import { health } from './health';
 import { hasSessionCookie, loadSession, saveSession, SessionError } from './session';
@@ -78,6 +81,10 @@ export async function ensureLogin(context: BrowserContext, originalPage: Page, s
     if (error instanceof HaltError || error instanceof SessionError) throw error;
     check();
     if (error instanceof QuietWindowError) throw error;
+    if (error instanceof Error && error.name === 'TimeoutError') {
+      await assertHuman(guardPage(originalPage, check), { allowLogin: true });
+      throw new HaltError('login', 'login_timeout', originalPage.url());
+    }
     // Playwright call logs can contain fill values. Never expose the raw error.
     throw new Error('크롤러 로그인 실패: 자격 증명·화면 구조·브라우저 상태를 수동 점검하세요.');
   }
@@ -100,6 +107,8 @@ async function completeLogin(context: BrowserContext, originalPage: Page, settin
   const dismissed = new Set<string>();
   let awaitingPrompt: string | undefined;
   const interstitial = () => firstVisible([page.getByRole('dialog'), page.getByRole('alertdialog')]);
+  const haltLogin = (detail: string): never => { throw new HaltError('login', detail, page.url()); };
+  const loginWall = () => haltLogin(submitted ? 'login_wall_after_submit' : 'login_wall');
   const record = (next: LoginState, recovery = false) => {
     if (next !== state || recovery) health(recovery ? 'login_recovery' : 'login_state', {
       phase, state: next, elapsed_ms: Date.now() - phaseStarted, recoveries,
@@ -118,24 +127,43 @@ async function completeLogin(context: BrowserContext, originalPage: Page, settin
   const observe = async (navigationDelay = false) => {
     check();
     await human();
+    if (submitted && await passwordRejected(page)) {
+      await human();
+      haltLogin('password_rejected');
+    }
     // During the configured navigation jitter, inspect safety/loading only.
     // Credential and authenticated-menu reads wait for that pacing delay.
     if (navigationDelay) {
       const next = await blankLoginSurface(page) ? 'blank-loading' : 'unknown';
       await human();
       record(next);
-      return { state: next, prompt: null, form: null };
+      return { state: next, prompt: null, form: null, fields: false };
     }
-    const prompt = await loginPrompt(page);
-    const form = await firstVisible(loginInputs(page));
-    const next: LoginState = form ? 'login-form' : prompt ? 'known-prompt'
-      : await interstitial() ? 'unknown'
-      : !/\/accounts\//i.test(page.url()) && await firstVisible(authenticatedNavigation(page)) ? 'authenticated'
-      : await blankLoginSurface(page) ? 'blank-loading' : 'unknown';
+    let prompt: { kind: string; dismiss: Locator | null } | null = await loginConsent(page);
+    const usernameField = await firstVisible(loginUsernameInputs(page));
+    const passwordField = await firstVisible(loginPasswordInputs(page));
+    const fields = !!(usernameField || passwordField);
+    const dialog = await interstitial();
+    if (!prompt && (!fields || dialog)) prompt = await loginPrompt(page);
+    if (!prompt && !fields) {
+      const saved = await savedLoginPrompt(page);
+      if (saved) prompt = { ...saved, dismiss: submitted || revisited ? null : saved.dismiss };
+    }
+    const submit = !prompt && usernameField && passwordField && await loginSubmit(page, passwordField);
+    const form = usernameField && passwordField && submit ? { usernameField, passwordField, submit } : null;
+    const authenticated = !prompt && !fields && !dialog && !/\/accounts\//i.test(page.url()) &&
+      await firstVisible(authenticatedNavigation(page));
+    if (!prompt && !fields && !dialog && !authenticated && !submitted && !revisited) {
+      const entry = await loginEntry(page);
+      if (entry) prompt = { kind: 'entry', dismiss: entry };
+    }
+    if (awaitingPrompt !== prompt?.kind) awaitingPrompt = undefined;
+    const next: LoginState = prompt ? 'known-prompt' : fields ? 'login-form'
+      : authenticated ? 'authenticated' : await blankLoginSurface(page) && !dialog ? 'blank-loading' : 'unknown';
     // A challenge may have appeared while the ordinary UI was being read.
     await human();
     record(next);
-    return { state: next, prompt, form };
+    return { state: next, prompt, form, fields };
   };
   const beginPhase = (next: typeof phase) => {
     phase = next;
@@ -145,12 +173,19 @@ async function completeLogin(context: BrowserContext, originalPage: Page, settin
     blankSince = undefined;
     recoveries = 0;
   };
+  const assertAuthenticated = async () => {
+    try { await assertHuman(page); }
+    catch (error) {
+      if (error instanceof HaltError && error.reason === 'login') loginWall();
+      throw error;
+    }
+  };
   const verify = async () => {
     const current = await observe();
     if (current.state === 'blank-loading') throw new LoginNotReady();
-    await assertHuman(page);
-    if (current.state !== 'authenticated') throw new HaltError('login');
-    if (Date.now() >= deadline) throw new HaltError('login');
+    await assertAuthenticated();
+    if (current.state !== 'authenticated') haltLogin('session_verification_failed');
+    if (Date.now() >= deadline) haltLogin('login_timeout');
   };
   const navigate = async () => {
     check();
@@ -194,8 +229,9 @@ async function completeLogin(context: BrowserContext, originalPage: Page, settin
   await pause(...settings.delays_ms.navigation, true);
   while (Date.now() < deadline) {
     const current = await observe();
+    if (Date.now() >= deadline) break;
     const { prompt, form } = current;
-    if (prompt && !form) {
+    if (prompt) {
       if (!dismissed.has(prompt.kind) && prompt.dismiss) {
         await human();
         await prompt.dismiss.click({ timeout: Math.max(1, Math.min(5000, deadline - Date.now())) });
@@ -203,32 +239,24 @@ async function completeLogin(context: BrowserContext, originalPage: Page, settin
         awaitingPrompt = prompt.kind;
         await pause(...settings.delays_ms.action);
       } else if (dismissed.has(prompt.kind) && awaitingPrompt !== prompt.kind) {
-        throw new HaltError('login');
+        haltLogin('prompt_loop');
       } else await pause(1000);
       continue;
     }
-    awaitingPrompt = undefined;
-    if (form) {
-      if (revisited) throw new HaltError('login', 'login_wall', page.url());
-      if (!submitted) {
-        const password = process.env.AGAMAJUNG_IG_PASSWORD;
-        if (!password) throw new Error('AGAMAJUNG_IG_PASSWORD 환경변수가 필요합니다.');
-        const login = await firstVisible(loginInputs(page).slice(0, 3));
-        const passwordField = await firstVisible([page.getByLabel(/^(Password|비밀번호)$/i), page.locator('input[name="password"]'), page.locator('input[type="password"]')]);
-        const submit = await firstVisible([page.getByRole('button', { name: /^(Log in|로그인)$/i }), page.locator('button[type="submit"]')]);
-        if (login && passwordField && submit) {
-          await human();
-          health('login_attempt');
-          await login.fill(username);
-          await passwordField.fill(password);
-          await human();
-          submitted = true;
-          beginPhase('submitted');
-          await submit.click();
-          await pause(...settings.delays_ms.login);
-          continue;
-        }
-      }
+    if (revisited && current.fields) loginWall();
+    if (form && !submitted) {
+      const password = process.env.AGAMAJUNG_IG_PASSWORD;
+      if (!password) throw new Error('AGAMAJUNG_IG_PASSWORD 환경변수가 필요합니다.');
+      await human();
+      health('login_attempt');
+      await form.usernameField.fill(username);
+      await form.passwordField.fill(password);
+      await human();
+      submitted = true;
+      beginPhase('submitted');
+      await form.submit.click();
+      await pause(...settings.delays_ms.login);
+      continue;
     } else if (current.state === 'authenticated') {
       check();
       let cookies;
@@ -239,11 +267,11 @@ async function completeLogin(context: BrowserContext, originalPage: Page, settin
       if (hasSessionCookie(cookies)) {
         const ready = await observe();
         if (ready.state !== 'authenticated') {
-          if (ready.form && (submitted || revisited)) throw new HaltError('login');
+          if (ready.fields && (submitted || revisited)) loginWall();
           await pause(1000);
           continue;
         }
-        await assertHuman(page);
+        await assertAuthenticated();
         if (!revisited) {
           revisited = true;
           beginPhase('home');
@@ -266,8 +294,14 @@ async function completeLogin(context: BrowserContext, originalPage: Page, settin
     }
     await pause(1000);
   }
-  await human(); // A final security check takes precedence over the login timeout.
-  throw new HaltError('login');
+  const last = await observe(); // Security and password checks take precedence over the deadline.
+  if (last.prompt) {
+    if (dismissed.has(last.prompt.kind)) haltLogin('prompt_loop');
+    haltLogin(last.prompt.kind === 'saved-account' ? 'account_selection_required' : 'prompt_not_dismissible');
+  }
+  if ((submitted || revisited) && (last.fields || /\/accounts\/login(?:\/|\?|$)/i.test(page.url()))) loginWall();
+  if (phase === 'entry' && (last.state === 'unknown' || last.state === 'login-form')) haltLogin('form_not_found');
+  haltLogin('login_timeout');
 }
 
 // Guard reads as well as writes: a scan, cached locator click, or login fill must

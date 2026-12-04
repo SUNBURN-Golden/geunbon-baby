@@ -31,7 +31,7 @@ test.each([
   expect(error).toMatchObject({ detail: reason });
   const report: RunReport = { command: 'hashtags', started_at: date, completed_at: null, status: 'complete', counts: { ...counters } };
   recordHalt(report, error, mock.page.url());
-  expect(report).toMatchObject({ status: 'halted', halt: { reason } });
+  expect(report).toMatchObject({ status: 'halted', halt: { reason: reason === 'login_wall' ? 'login' : reason, detail: reason } });
   expect(JSON.stringify(report)).not.toMatch(/secret|sensitive|[?]/);
   expect(mock.goto).not.toHaveBeenCalled();
 });

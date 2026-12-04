@@ -169,8 +169,8 @@ export async function serialInstagram(page: Page) {
   };
 }
 
-export async function openResearchBrowser(dir: string, settings: Settings, username: string, proxy: string, register: (page: Page) => void,
-  log: (ip: string) => void) {
+export async function openResearchBrowser(dir: string, settings: Settings, username: string, proxy: string,
+  register: (page: Page, close: () => Promise<void>) => void, log: (ip: string) => void) {
   const ready = await launchBrowser(dir, undefined, {
     sessionName: 'research',
     launch: { headless: true, ignoreDefaultArgs: ['--disable-popup-blocking'], args: [
@@ -181,10 +181,10 @@ export async function openResearchBrowser(dir: string, settings: Settings, usern
     beforeContext: browser => assertEgress(browser, process.env.AGAMAJUNG_EXPECTED_EGRESS_IP, log),
   });
   const raw = ready.diagnosticPage;
-  register(raw);
+  register(raw, () => ready.browser.close());
+  ready.context.on('page', page => { if (page !== raw) void page.close().catch(() => {}); });
+  const network = await serialInstagram(raw);
   try {
-    ready.context.on('page', page => { if (page !== raw) void page.close().catch(() => {}); });
-    const network = await serialInstagram(raw);
     const pacing: [number, number] = [6000, 18000];
     const loginSettings = { ...settings, delays_ms: { navigation: pacing, action: pacing, login: pacing } };
     await ensureLogin(ready.context, raw, loginSettings, username, ready.sessionFile, network.check);
@@ -222,6 +222,7 @@ export async function openResearchBrowser(dir: string, settings: Settings, usern
           await pause(1_000, 2_000);
           return response?.ok() ?? false;
         } catch (error) {
+          if (error instanceof HaltError) network.halt(error);
           await inspect();
           if (error instanceof HaltError || error instanceof ResearchError) throw error;
           throw new ResearchError('instagram_navigation_failed');
@@ -236,12 +237,9 @@ export async function openResearchBrowser(dir: string, settings: Settings, usern
         await pause(...pacing);
         return network.withoutTraffic(task);
       },
-      close: () => ready.browser.close(),
     };
   } catch (error) {
-    const url = raw.url();
-    await ready.browser.close().catch(() => {});
-    if (error instanceof HaltError && !error.url) throw new HaltError(error.reason, error.detail, url);
+    if (error instanceof HaltError) network.halt(error);
     throw error;
   }
 }
