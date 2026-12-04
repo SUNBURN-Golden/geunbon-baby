@@ -61,7 +61,8 @@ export function InfluencerDeals({ deals }: { deals: InfluencerDeal[] }) {
       <ul className={styles.products}>
         {deals.map(deal => {
           const discount = discountText(deal.deal_price_krw, deal.list_price_krw);
-          const title = cleanInfluencerText(deal.title) || '육아용품';
+          const cleanedTitle = cleanInfluencerText(deal.title);
+          const title = cleanedTitle && !/계급|인공지능|\bAI\b/iu.test(cleanedTitle) ? cleanedTitle : '육아용품';
           const includeYear = !!deal.starts_at && formatDealDate(deal.starts_at)?.slice(0, 4) !== formatDealDate(deal.ends_at)?.slice(0, 4);
           const discountParts = discount?.replace('정가보다 ', '').split(/ (싸요|저렴해요)$/u);
           return <li key={deal.id} className={styles.product}>

@@ -277,6 +277,24 @@ const renderDeal = (overrides: Partial<InfluencerDeal> = {}) => renderToStaticMa
   deals: [{ ...presentationDeal, ...overrides }],
 }));
 
+test.each(['유모차 계급도', 'AI가 추천하는 아기 의자', '인공지능 아기 의자', 'ai 생성 아기 의자'])(
+  'deal title %s uses safe copy in the heading and purchase label', title => {
+    const html = renderDeal({ title });
+    expect(html).toContain('<h3>육아용품</h3>');
+    expect(html).toContain('aria-label="육아용품, 구매하기, 새 창에서 열려요"');
+    expectPublicCopy(html);
+  },
+);
+
+test.each(['아기 의자', 'Baby chair', 'Air 유모차'])(
+  'deal title %s remains intact in the heading and purchase label', title => {
+    const html = renderDeal({ title });
+    expect(html).toContain(`<h3>${title}</h3>`);
+    expect(html).toContain(`aria-label="${title}, 구매하기, 새 창에서 열려요"`);
+    expectPublicCopy(html);
+  },
+);
+
 test('initials, observed precision and short names preserve source identities', async () => {
   const sample = influencers[0];
   for (const [display_name, handle, expected] of [
