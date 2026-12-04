@@ -1,7 +1,7 @@
 import { setTimeout as wait } from 'node:timers/promises';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
-import { PROMOTE_OFFER, offerRegionDigest, offerUrl, type OfferPayload, type VerifiedOffer } from '../../../shared/verified-offer';
+import { OFFER_FRESHNESS_MS, PROMOTE_OFFER, offerRegionDigest, offerUrl, type OfferPayload, type VerifiedOffer } from '../../../shared/verified-offer';
 import { CODEX_MODEL, PRICE_MODELS, digest, identityToken, instant, isOfficialPriceScope, matchingVariant, readProviderReading, supportedMetadataAmount,
   type OfficialPriceScope } from '../../../shared/deal-price-evidence';
 import { pangpangPost } from '../../lib/external/pangpang';
@@ -19,7 +19,7 @@ import type { CollectorStore } from '../store';
 import { offerConfig, sourceLimits, type OfferConfig } from './config';
 import { deliverOffer, identityFor, newOffer, offerKeys, publicationClient, siteOrigin, stageOffer, type SiteClient } from './delivery';
 import {
-  catalogMatch, catalogSnapshot, discoveryLinks, evaluateProduct, hash, offerCampaign, offerClueFailures, prepareProductRegions, relevant,
+  catalogMatch, catalogSnapshot, discoveryLinks, evaluateProduct, hash, offerCampaign, offerClueFailures, prepareProductRegions, relevant, socialRegion,
   type CatalogSnapshot, type Extraction, type ProductRegion,
 } from './evidence';
 import { activateDeferred, claimSource, enqueuePublicSource, finishSource, offerCycle, publicReader, reserveDetail, retireExcludedSources, type FrontierJob } from './frontier';
@@ -28,6 +28,7 @@ import { parseProductReading, productPrompt, type CallScope, type CompletionInpu
 import { collectorProviders } from './collector-providers';
 import { OfferReport } from './report';
 import { isOriginFailure, offerTransport, sourceLane, TransportError, type OfferTransport } from './transport';
+import type { InstagramResearch } from './instagram-research';
 
 const REFRESH_MS = 15 * 60_000;
 const RETRY_MS = 60_000;
@@ -194,7 +195,9 @@ export class OfferRunner {
   }
 
   private async product(region: ProductRegion, observedAt: string,
-    check: () => Promise<{ live: 'live' | 'changed' | 'unavailable'; at: string; region?: ProductRegion }>, signal: AbortSignal) {
+    check: () => Promise<{ live: 'live' | 'changed' | 'unavailable'; at: string; region?: ProductRegion }>, signal: AbortSignal,
+    research?: { capture: InstagramResearch; isCurrent: () => boolean }) {
+    const instagram = research?.capture;
     const { store } = this.deps;
     if (signal.aborted) return;
     const catalog = this.catalog;
@@ -204,9 +207,12 @@ export class OfferRunner {
         ORDER BY revision DESC LIMIT 1) body
       FROM offer_product_revisions r WHERE url=? AND locator=? ORDER BY observed_at DESC,rowid DESC LIMIT 1`)
       .get(region.source, region.locator) as Prior | undefined;
-    if (!region.text || !previous && !relevant(`${region.title} ${region.text}`, catalog, this.discovery)) return;
+    if (!region.text || !instagram && !previous && !relevant(`${region.title} ${region.text}`, catalog, this.discovery)) return;
     const prior = previous?.body ? JSON.parse(previous.body) as OfferPayload : null;
     const old = prior && 'facts' in prior ? prior : null;
+    const expiredCapture = instagram && store.now() - Date.parse(observedAt) >= OFFER_FRESHNESS_MS;
+    // A stale queued caption cannot change the state of an existing live offer.
+    if (expiredCapture && old) return;
     const productId = hash([region.source, region.locator]);
     const campaign = offerCampaign(region);
     if (!campaign && (!old || old.closure || region.badge?.value !== 'closed')) return;
@@ -222,7 +228,14 @@ export class OfferRunner {
       const observed = { url: facts.source_url, seller_url: facts.seller_url, locator: region.locator, availability_badge: region.badge };
       return { ...observed, checked_at: at, product_digest: await offerRegionDigest(region.text, observed, facts.image_url) };
     };
-    if (region.badge?.value === 'closed' && old && !old.closure && old.facts.source_url === region.source) {
+    const missingInstagramFacts = instagram ? [
+      ...(!instagram.gonggu_price ? ['missing_offer_price'] : []),
+      ...(!instagram.ends_at ? ['missing_deadline'] : Date.parse(instagram.ends_at) < store.now() ? ['ended'] : []),
+      ...(expiredCapture ? ['source_unavailable'] : []),
+    ] : [];
+    if (missingInstagramFacts.length && (!region.badge || !old || expiredCapture)) {
+      gates = missingInstagramFacts;
+    } else if (region.badge?.value === 'closed' && old && !old.closure && old.facts.source_url === region.source) {
       const live = await check();
       if (live.live === 'live') {
         const facts = { ...old.facts, availability: 'closed' as const };
@@ -276,10 +289,15 @@ export class OfferRunner {
       }
       if (extraction) this.report?.count('items_extracted');
       const live = await check();
+      if (research && (!research.isCurrent() || old && live.live !== 'live')) return;
       const decision = evaluateProduct({ region, extraction, verification, catalog, discovery: this.discovery,
         checkedAt: live.at, live: live.live, now: store.now(), priceEvidence });
       gates = decision.failures;
       const facts = decision.facts;
+      if (instagram && facts) {
+        if (facts.ends_at !== instagram.ends_at && !gates.includes('schedule_unproven')) gates.push('schedule_unproven');
+        if (facts.deal_price_krw !== instagram.gonggu_price && !gates.includes('offer_price_disagreement')) gates.push('offer_price_disagreement');
+      }
       if (old && facts && gates.length === 1 && gates[0] === 'ended' && !region.badge &&
         ['deal_price_krw','list_price_krw','ends_at','model_id','starts_at'].every(key => facts[key as keyof typeof facts] === old.facts[key as keyof typeof facts])) return;
       if (facts && !gates.length && extraction && verification && priceEvidence) {
@@ -311,7 +329,7 @@ export class OfferRunner {
       const provisional = hash(['private', region.source, region.locator]);
       const previousProof = old?.digest ?? null;
       intent = await newOffer(store, { ...identity, offer_key: prior?.offer_key ?? provisional, campaign_key: prior?.campaign_key ?? provisional,
-        checked_at: checkedAt(), previous_digest: previousProof, failure: { title: region.title || old?.facts.title || '공구 관찰',
+        checked_at: checkedAt(), previous_digest: previousProof, failure: { title: region.title || instagram?.product || old?.facts.title || '공구 관찰',
           source_url: region.source, gates, retry_at: new Date(store.now() + REFRESH_MS).toISOString(), evidence: region.text } },
       previous?.offer_id ?? null);
     }
@@ -319,17 +337,43 @@ export class OfferRunner {
     const stage = intent && intent !== 'collision' ? await stageOffer(store, intent) : null;
     const revisionId = hash([productId, region.digest, catalogRevision, intent && intent !== 'collision' ? intent.digest : null, gates, observedAt]);
     store.transaction(() => {
+      if (research && !research.isCurrent()) return;
       stage?.();
       if (offerId) store.db.prepare('INSERT OR IGNORE INTO offer_provenance(offer_id,url,locator) VALUES (?,?,?)').run(offerId, region.source, region.locator);
       const row = store.db.prepare(`INSERT OR IGNORE INTO offer_product_revisions(id,product_id,url,locator,content_digest,catalog_revision,observed_at,evidence,failures,extraction,verification,offer_id)
         VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`).run(revisionId, productId, region.source, region.locator, region.digest, catalogRevision, store.now(),
-          JSON.stringify({ text: region.text, priceEvidence }), JSON.stringify(gates), JSON.stringify(extraction), JSON.stringify(verification), offerId);
+          JSON.stringify({ text: region.text, priceEvidence, ...(instagram && { instagram }) }), JSON.stringify(gates), JSON.stringify(extraction), JSON.stringify(verification), offerId);
       if (row.changes) {
         offerEvent(store, `product:${revisionId}`, 'product', { product: productId });
         if (gates.length) offerEvent(store, `reject:${revisionId}`, 'rejected', { product: productId, gates });
         else if (stage) offerEvent(store, `verify:${revisionId}`, 'verified', { product: productId });
       }
     });
+  }
+
+  private async instagram(signal: AbortSignal) {
+    const { store } = this.deps;
+    const candidate = store.db.prepare(`SELECT r.observation_id,r.capture,r.observed_at,o.url,o.seller,o.evidence
+      FROM offer_instagram_research r JOIN offer_social_observations o ON o.id=r.observation_id
+      WHERE r.processed_at IS NULL ORDER BY r.observed_at DESC,r.observation_id LIMIT 1`).get() as
+      { observation_id: string; capture: string; observed_at: number; url: string; seller: string; evidence: string } | undefined;
+    if (!candidate || signal.aborted) return false;
+    const latest = () => !store.db.prepare(`SELECT 1 FROM offer_instagram_research r JOIN offer_social_observations o ON o.id=r.observation_id
+      WHERE o.url=? AND r.observed_at>?`).get(candidate.url, candidate.observed_at);
+    if (latest()) {
+      const capture = JSON.parse(candidate.capture) as InstagramResearch;
+      const region = socialRegion(candidate.url, candidate.seller, candidate.evidence, null);
+      await this.product(region, new Date(candidate.observed_at).toISOString(), async () => {
+        const now = store.now();
+        // The dedicated CLI bound two matching reads to the post permalink
+        // and author. The daemon never initiates another Instagram request.
+        const live = latest() && now - candidate.observed_at < OFFER_FRESHNESS_MS;
+        return { live: live ? 'live' : 'unavailable', at: new Date(now).toISOString() };
+      }, signal, { capture, isCurrent: latest });
+    }
+    if (!signal.aborted) store.db.prepare('UPDATE offer_instagram_research SET processed_at=? WHERE observation_id=? AND observed_at=?')
+      .run(store.now(), candidate.observation_id, candidate.observed_at);
+    return true;
   }
 
   private async failedFetch(url: string, signal: AbortSignal, present = new Set<string>()) {
@@ -480,10 +524,12 @@ export class OfferRunner {
       this.maintenanceDue = store.now() + 1000;
     }
     const delivered = await this.deliver(signal);
+    const instagram = await this.instagram(signal);
+    if (instagram) await this.deliver(signal);
     const job = signal.aborted ? undefined : claimSource(store, 'web', config, this.cycle);
     if (job) await this.web(job, signal);
     this.report?.checkpoint();
-    return !!job || delivered;
+    return !!job || delivered || instagram;
   }
 }
 

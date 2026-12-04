@@ -22,7 +22,8 @@
     "collect:threads": "node --import tsx crawler/src/deal-prices/threads-cli.ts",
     "promote-external": "node scripts/promote-external.mjs",
     "build:clipper": "node scripts/build-clipper.mjs",
-    "check:hook-ux": "tsx scripts/check-hook-ux.ts"
+    "check:hook-ux": "tsx scripts/check-hook-ux.ts",
+    "ig:research": "node crawler/ig-research.mjs"
   },
   "dependencies": {
     "@opennextjs/cloudflare": "^1.20.12",

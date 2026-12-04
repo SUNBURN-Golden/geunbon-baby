@@ -6,6 +6,18 @@ import type { HaltError } from './browser';
 import { health, loginDiagnosticState } from './health';
 import { redactionRules, type RedactionRule } from './redact';
 
+// Only expose origins and recognizable public paths in run reports. Some
+// security flows put opaque tokens in both the path and the query string.
+export function safeHaltLocation(raw?: string) {
+  try {
+    const url = new URL(raw ?? '');
+    if (url.protocol !== 'https:') return null;
+    const route = /^(\/(?:challenge|checkpoint|auth_platform\/codeentry|accounts\/(?:login\/two_factor|login|suspended|disabled|two_factor)))(?:\/|$)/i.exec(url.pathname);
+    const safePath = /^\/(?:explore\/tags\/[^/]+\/?|(?:p|reel)\/[\w-]+\/?|[a-z\d._]{1,30}\/?)?$/i.test(url.pathname);
+    return url.origin + (route?.[1] ?? (safePath ? url.pathname : '/'));
+  } catch { return null; }
+}
+
 // Runs only after a halt; no navigation, clicks or requests are performed here.
 // This function is self-contained because Playwright evaluates it in the page.
 export function redactDiagnosticPage(rules: RedactionRule[]) {

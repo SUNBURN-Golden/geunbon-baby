@@ -577,3 +577,31 @@ for the read-only packet. Collection, fact checking and packet generation never 
 `apply --packet=... --checkpoint=...`는 확정된 D1 영수증을 체크포인트에 기록합니다. 응답을 잃거나 작업이 중단됐을 때 같은 패킷과 체크포인트로 재시도할 수 있습니다. `HISTORY_API_ORIGIN`과 `ADMIN_TOKEN`은 인증된 사이트 작업에서 사용합니다.
 
 `attest --policy=... --capture=... --claim=... --key-id=... --signing-key=... --collector=... --runtime-dir=... --out=...`는 승인된 브랜드 출처에서 확보한 캡처를 두 모델에 독립적으로 판독시키고 일치한 근거를 Worker에 제출합니다. Worker의 `OFFICIAL_SELLER_POLICY`에는 공개키와 브랜드의 공식 호스트·계정 정책을 설정합니다. PKCS#8 서명 개인키는 권한이 제한된 Linux 파일에 둡니다. Worker가 확인을 마치면 별도 승인 없이 배지가 활성화됩니다.
+
+## Instagram 해시태그·프로필 조사
+
+관리형 크롤러 환경 파일에 아가마중 계정과 SOCKS5 프록시를 설정합니다. 로그인에 필요한 비밀번호는 해당 파일에서 읽습니다. 로그인 뒤 발견되는 보안 화면, 로그인 벽, 계정 정지, Instagram 요청 제한은 실행 전체를 멈추고 종료 코드 75로 보고합니다. 프록시 연결이나 egress 확인 실패도 실행을 중단합니다.
+
+| 환경 변수 | 기본값 또는 동작 |
+| --- | --- |
+| AGAMAJUNG_IG_USER | agamajung |
+| AGAMAJUNG_IG_PASSWORD | 새 로그인이 필요할 때 사용 |
+| AGAMAJUNG_PROXY | 필수. 예시 형식은 socks5h://127.0.0.1:1080 |
+| AGAMAJUNG_EXPECTED_EGRESS_IP | 설정하면 시작 시 확인한 프록시 egress IP와 대조 |
+| AGAMAJUNG_IG_DAILY_HASHTAGS | 14 |
+| AGAMAJUNG_IG_POSTS_PER_HASHTAG | 12 |
+| AGAMAJUNG_IG_DAILY_PROFILES | 60 |
+| AGAMAJUNG_IG_DAILY_BIO_PAGES | 30 |
+
+~~~sh
+npm run ig:research -- hashtags --file notes.md --dry-run
+npm run ig:research -- hashtags --file notes.md --limit 3
+npm run ig:research -- profiles --file influencer-tiers.json --limit 10
+npm run ig:research -- retier --file influencer-tiers.json
+npm run ig:research -- report
+~~~
+
+- 해시태그 입력은 Markdown의 `크롤 우선순위` 섹션에 있는 1–14번 행을 읽습니다. 게시물 JSONL과 쿼리를 제거한 중단 URL이 포함된 실행 보고서는 `COLLECTOR_RAW_DIR` 또는 `crawler/.cache/ig/`에 기록합니다. `report --limit N`은 최근 N개 실행을 집계합니다.
+- 프로필과 티어 작업은 입력 JSON 옆에 새 JSON을 기록합니다. `--write`를 지정하면 입력 파일에 반영합니다. 프로필 작업은 공개 소개란의 첫 번째 외부 링크를 로그인 없이 한 번 읽으며 `curl`이 필요합니다. 보조 링크는 `bio_links`에 기록합니다.
+- KST 일일 한도는 재실행 간에 공유합니다. `--dry-run`은 로컬 입력과 한도를 확인합니다. 조사 세션은 `crawler/.session/research.json`에 보존합니다.
+- 해시태그 공구 후보는 관리형 `COLLECTOR_DB`에 제출합니다. 기존 오퍼 데몬이 `verified_offer_v2`로 처리하므로 게시 후보를 검증하려면 데몬이 수집 시각의 5분 유효 기간 안에 처리해야 합니다. 구매 링크는 조사 근거에 보존하며, 공개 오퍼는 Instagram 원문 URL과 판매자 핸들을 사용합니다.
