@@ -4,10 +4,11 @@ import { notFound } from 'next/navigation';
 import { environment } from '../../../lib/db';
 import { activeDealsForInstagram } from '../../../lib/deals';
 import {
-  canShowInfluencerDeals, findInfluencer, followersFootnote, influencerHref, influencerName, influencersTitle,
+  canShowInfluencerDeals, compactFollowers, findInfluencer, influencerHref, influencerName, influencersTitle,
 } from '../../../lib/influencers';
 import { siteOrigin } from '../../../lib/public-xml';
-import { FollowerObservation, InfluencerDeals } from '../_components';
+import { Avatar, FollowerObservation, InfluencerDeals } from '../_components';
+import { shortFollowersFootnote, tierBandKey } from '../_tiers';
 import styles from '../influencers.module.css';
 
 export const dynamic = 'force-dynamic';
@@ -39,21 +40,21 @@ export default async function InfluencerDetailPage({ params }: PageProps) {
 
   return <main className={`page ${styles.detailPage}`}>
     <Link className={styles.back} href="/influencers">← 계급도로 돌아가기</Link>
-    <article className={styles.profile}>
-      <h1>{influencerName(account)}</h1>
-      <a className={styles.instagram} href={`https://www.instagram.com/${account.handle}/`} target="_blank" rel="noopener">
-        @{account.handle} <span>Instagram ↗</span>
-      </a>
-      <div className={styles.observation}>
-        <p><FollowerObservation account={account} fullDate /></p>
-        <small>출처 {account.follower_source}</small>
+    <article className={styles.profile} data-band={tierBandKey(account)}>
+      <Avatar account={account} size="profile" />
+      <div className={styles.profileInfo}>
+        <h1>{influencerName(account)}</h1>
+        <a className={styles.instagram} href={`https://www.instagram.com/${account.handle}/`} target="_blank" rel="noopener"
+          aria-label={`@${account.handle}, Instagram, 새 창에서 열려요`}>
+          @{account.handle} ↗
+        </a>
+        <p className={styles.followerTotal}>팔로워
+          <strong data-uncounted={account.followers === null || undefined}>{compactFollowers(account)}</strong>
+        </p>
+        <p className={styles.observation}><FollowerObservation account={account} /></p>
       </div>
-      {account.categories.length > 0 && <ul className={styles.tags} aria-label="주요 분야">
-        {account.categories.map(category => <li key={category}>{category}</li>)}
-      </ul>}
-      {account.public_description && <p className={styles.description}>{account.public_description}</p>}
     </article>
     {showDeals ? <InfluencerDeals deals={deals} /> : <p className={styles.empty}>지금 연결된 상품이 없어요.</p>}
-    <p className={styles.footnote}>{followersFootnote}</p>
+    <p className={styles.footnote}>{shortFollowersFootnote}</p>
   </main>;
 }

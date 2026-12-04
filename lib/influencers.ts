@@ -37,3 +37,14 @@ export function influencerBands(accounts: readonly Influencer[]) {
   for (const account of sorted) byMinimum.get(followerBand(account.followers).minimum)!.push(account);
   return bands.filter(band => band.accounts.length);
 }
+
+// Keep the observed precision rather than recalculating from raw counts.
+export const compactFollowers = (account: Influencer) => account.followers === null
+  ? '구간만' : account.followers_label.replace(/^약\s+/u, '');
+
+export function influencerInitial(account: Influencer) {
+  const initial = account.display_name.normalize('NFC').match(/[가-힣a-z]/iu)?.[0]
+    ?? account.handle.normalize('NFC').match(/[가-힣a-z0-9]/iu)?.[0]
+    ?? '?';
+  return initial.toUpperCase();
+}
