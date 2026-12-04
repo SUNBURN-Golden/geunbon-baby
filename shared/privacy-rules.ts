@@ -4,6 +4,7 @@ export const URL_IDENTITY_VERSION = 2;
 export const SUPPORTED_QUERY_KEY = /^(?:id|p|page|lang|recallid|format|productname|title)$/i;
 export const isUrlRejection = (e: unknown): boolean => e instanceof Error && ['unsafe_url','private_url'].includes(e.message);
 const injection = /ignore\s+(all\s+)?(previous|prior)\s+instructions|system\s*prompt|execute\s+(this|the)\s+command|이전\s*(지시|명령).*무시|이\s*명령.*실행|지시를\s*무시/i;
+const trackingQueryKey = /^(?:utm_.+|fbclid|gclid|igshid|ref|from|share)$/i;
 const privateContext = /(?:(?:우리|저희)\s*(?:아이|아기|딸|아들)|(?:아기|아이|자녀|딸|아들)\s*(?:이름|생일|나이|사진|얼굴)|\d+\s*(?:개월|살)\s*(?:아기|아이)|(?:이름|성명)\s*[:：]|\b(?:secret|token|api[_-]?key|credential)\s*[:=]|아이\s*이름|생년월일|주민등록|계좌\s*번호|진료|진단받|병력|대출|카드\s*번호|비밀번호|password|authorization|bearer\s|access[_-]?token|session[_-]?id|cookie\s*[:=])/i;
 function normalizeText(value: string): string {
   return value.normalize('NFKC').split(/[\n\r]+/).filter(line => !injection.test(line) && !privateContext.test(line))
@@ -60,10 +61,11 @@ function canonicalizeUrl(raw: string, offer: boolean, retailOnly: boolean): stri
     /^\d{4}$/.test(u.searchParams.get('siteNo') ?? '') || u.hostname === 'www.babyseatmall.net' && path === '/' &&
     entries.length === 2 && u.searchParams.get('act') === 'shop.goods_view' && /^\d{1,8}$/.test(u.searchParams.get('CM') ?? '');
   const planId = (key: string) => /^\d{10}$/.test(u.searchParams.get(key) ?? '');
+  const planQueryCount = entries.filter(([key]) => !trackingQueryKey.test(key)).length;
   const publicRetailPlan = offer && (
-    ['m-shinsegaemall.ssg.com', 'department.ssg.com'].includes(u.hostname) && path === '/plan/planShop.ssg' &&
-      entries.length === 1 && planId('dispCmptId') ||
-    u.hostname === 'www.ssg.com' && path === '/plan/index.ssg' && entries.length === 2 &&
+    ['m-shinsegaemall.ssg.com', 'shinsegaemall.ssg.com', 'department.ssg.com'].includes(u.hostname) &&
+      path === '/plan/planShop.ssg' && planQueryCount === 1 && planId('dispCmptId') ||
+    ['www.ssg.com', 'shinsegaemall.ssg.com'].includes(u.hostname) && path === '/plan/index.ssg' && planQueryCount === 2 &&
       planId('dispCtgId') && planId('dispCtgZoneId')
   );
   if (retailOnly && !publicRetailPage) throw new Error('unsafe_url');
@@ -90,7 +92,7 @@ function canonicalizeUrl(raw: string, offer: boolean, retailOnly: boolean): stri
   const pangpang = pangpangPost && entries.length === 1 && entries[0][0] === 'source' && entries[0][1] === 'home';
   const params: [string,string][] = [];
   for (const [k,v] of entries) {
-    if (pangpang || /^(?:utm_.+|fbclid|gclid|igshid|ref|from|share)$/i.test(k)) continue;
+    if (pangpang || trackingQueryKey.test(k)) continue;
     const productKey = offer && /^(?:product_?id|product_no|goods_?no|item_?id|pack_content_id|iniCategory|thisCategory|variant|sku|option_id|categoryId|nt_detail)$/i.test(k);
     const publicSearch = offer && /(?:^|\.)threads\.(?:net|com)$/.test(u.hostname) && u.pathname === '/search' && k === 'q';
     if (!(SUPPORTED_QUERY_KEY.test(k) || productKey || publicSearch || publicRetailPage || publicRetailPlan) ||
