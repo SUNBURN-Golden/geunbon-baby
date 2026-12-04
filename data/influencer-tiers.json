@@ -1,0 +1,935 @@
+{
+  "tiers": [
+    {
+      "tier": 1,
+      "key": "super_mega",
+      "label": "슈퍼메가 (100만+)"
+    },
+    {
+      "tier": 2,
+      "key": "mega",
+      "label": "메가 (20만+)"
+    },
+    {
+      "tier": 3,
+      "key": "large",
+      "label": "대형 (10만~20만)"
+    },
+    {
+      "tier": 4,
+      "key": "mid_value",
+      "label": "실속 중견 (5만~10만, 구간만 아는 계정 포함)"
+    },
+    {
+      "tier": 5,
+      "key": "base_value",
+      "label": "실속 마이크로 (1만~5만)"
+    }
+  ],
+  "accounts": [
+    {
+      "handle": "maybe_yeon",
+      "display_name": "IMHYEYEON 유은우",
+      "tier": 1,
+      "followers": 2331200,
+      "followers_label": "약 233.1만",
+      "follower_source": "Adit Lens",
+      "follower_date": "2026-12-04",
+      "categories": [
+        "육아·가족 콘텐츠"
+      ],
+      "gonggu_verified": false,
+      "public_description": "육아·가족 콘텐츠로 100만 팔로워 안팎을 모은 대표 계정"
+    },
+    {
+      "handle": "ohttomom",
+      "display_name": "오또맘",
+      "tier": 1,
+      "followers": 1192800,
+      "followers_label": "약 119.3만",
+      "follower_source": "Adit Lens",
+      "follower_date": "2026-12-04",
+      "categories": [
+        "육아·가족 콘텐츠"
+      ],
+      "gonggu_verified": false,
+      "public_description": "육아·가족 콘텐츠로 100만 팔로워 안팎을 모은 대표 계정"
+    },
+    {
+      "handle": "yoo_may_",
+      "display_name": "이 진(말랑콩떡 유이진)·김성진",
+      "tier": 1,
+      "followers": 1176600,
+      "followers_label": "약 117.7만",
+      "follower_source": "Adit Lens",
+      "follower_date": "2026-12-04",
+      "categories": [
+        "육아·가족 콘텐츠"
+      ],
+      "gonggu_verified": false,
+      "public_description": "육아·가족 콘텐츠로 100만 팔로워 안팎을 모은 대표 계정"
+    },
+    {
+      "handle": "yang2ro",
+      "display_name": "YANGDASOM",
+      "tier": 1,
+      "followers": 1086100,
+      "followers_label": "약 108.6만",
+      "follower_source": "Adit Lens",
+      "follower_date": "2026-12-04",
+      "categories": [
+        "육아·가족 콘텐츠"
+      ],
+      "gonggu_verified": false,
+      "public_description": "육아·가족 콘텐츠로 100만 팔로워 안팎을 모은 대표 계정"
+    },
+    {
+      "handle": "a_yun_daily",
+      "display_name": "이슬기(콩아윤)",
+      "tier": 1,
+      "followers": 989400,
+      "followers_label": "약 98.9만",
+      "follower_source": "Adit Lens",
+      "follower_date": "2026-12-04",
+      "categories": [
+        "육아·가족 콘텐츠"
+      ],
+      "gonggu_verified": false,
+      "public_description": "육아·가족 콘텐츠로 100만 팔로워 안팎을 모은 대표 계정"
+    },
+    {
+      "handle": "taeyomine",
+      "display_name": "이윤아(태요미네)",
+      "tier": 1,
+      "followers": 950500,
+      "followers_label": "약 95.0만",
+      "follower_source": "Adit Lens",
+      "follower_date": "2026-12-04",
+      "categories": [
+        "육아·가족 콘텐츠"
+      ],
+      "gonggu_verified": false,
+      "public_description": "육아·가족 콘텐츠로 100만 팔로워 안팎을 모은 대표 계정"
+    },
+    {
+      "handle": "lovemomo0209",
+      "display_name": "러브모모 (ok myeongji)",
+      "tier": 2,
+      "followers": 664800,
+      "followers_label": "약 66.5만",
+      "follower_source": "Adit Lens",
+      "follower_date": "2026-12-04",
+      "categories": [
+        "식품",
+        "생활·패션 공구(육아템 위주 아님)"
+      ],
+      "gonggu_verified": true,
+      "public_description": "생활·식품 공구를 꾸준히 여는 66만 팔로워 계정"
+    },
+    {
+      "handle": "yuyutime_",
+      "display_name": "유유댁 / 이미란",
+      "tier": 2,
+      "followers": 386000,
+      "followers_label": "약 38.6만",
+      "follower_source": "공구팡팡",
+      "follower_date": "2026-12-04",
+      "categories": [
+        "생활·육아(품목 미확정)"
+      ],
+      "gonggu_verified": true,
+      "public_description": "생활·육아 공구 정보를 전하는 38만 팔로워 계정"
+    },
+    {
+      "handle": "habom_official",
+      "display_name": "하봄 (HABOM)",
+      "tier": 2,
+      "followers": 317000,
+      "followers_label": "약 31.7만",
+      "follower_source": "공구팡팡",
+      "follower_date": "2026-12-04",
+      "categories": [
+        "생활용품",
+        "욕실",
+        "유아 하이체어·유모차 거치대 일부"
+      ],
+      "gonggu_verified": true,
+      "public_description": "생활용품 위주 공구에 육아 용품도 곁들이는 31만 팔로워 계정"
+    },
+    {
+      "handle": "seohui_jeong",
+      "display_name": "또니맘 | 육아용품·유아식",
+      "tier": 2,
+      "followers": 276000,
+      "followers_label": "약 27.6만",
+      "follower_source": "공구팡팡 · 맘캘린더",
+      "follower_date": "2026-12-04",
+      "categories": [
+        "완구·교구",
+        "유아동 의류·소품",
+        "유아식"
+      ],
+      "gonggu_verified": true,
+      "public_description": "완구·교구·유아동 소품 공구를 매일 여는 27만 팔로워 육아 계정"
+    },
+    {
+      "handle": "jaejunkang",
+      "display_name": "(표기명 미확인)",
+      "tier": 2,
+      "followers": 263000,
+      "followers_label": "약 26.3만",
+      "follower_source": "공구팡팡",
+      "follower_date": "2026-12-04",
+      "categories": [
+        "카시트(다이치 블랙세일 라이브)",
+        "생활"
+      ],
+      "gonggu_verified": true,
+      "public_description": "다이치 카시트 라이브 특가 등 대형 육아용품도 다루는 26만 팔로워 계정"
+    },
+    {
+      "handle": "choi.3aaa",
+      "display_name": "최아아아",
+      "tier": 2,
+      "followers": 239000,
+      "followers_label": "약 23.9만",
+      "follower_source": "공구팡팡",
+      "follower_date": "2026-12-04",
+      "categories": [
+        "아기띠",
+        "아기체육관·모빌",
+        "트라이크",
+        "카시트"
+      ],
+      "gonggu_verified": true,
+      "public_description": "아기띠·아기체육관·카시트까지 육아 대형템 공구를 여는 24만 팔로워 계정"
+    },
+    {
+      "handle": "haedal_home",
+      "display_name": "해달홈",
+      "tier": 2,
+      "followers": 220000,
+      "followers_label": "약 22.0만",
+      "follower_source": "공구팡팡",
+      "follower_date": "2026-12-04",
+      "categories": [
+        "유모차 방풍커버·온열시트",
+        "아기띠 워머",
+        "생활"
+      ],
+      "gonggu_verified": true,
+      "public_description": "유모차·아기띠 방한용품 공구가 잦은 22만 팔로워 계정"
+    },
+    {
+      "handle": "dudung_love",
+      "display_name": "",
+      "tier": 3,
+      "followers": 178000,
+      "followers_label": "약 17.8만",
+      "follower_source": "공구팡팡",
+      "follower_date": "2026-12-04",
+      "categories": [
+        "포대기·블랭킷",
+        "육아 소품"
+      ],
+      "gonggu_verified": true,
+      "public_description": "육아용품 공구를 꾸준히 여는 10만대 팔로워 계정"
+    },
+    {
+      "handle": "j_ujjjj",
+      "display_name": "",
+      "tier": 3,
+      "followers": 168000,
+      "followers_label": "약 16.8만",
+      "follower_source": "공구팡팡",
+      "follower_date": "2026-12-04",
+      "categories": [
+        "카시트(시크 아이폴드)",
+        "하이체어",
+        "아동 의류"
+      ],
+      "gonggu_verified": true,
+      "public_description": "육아용품 공구를 꾸준히 여는 10만대 팔로워 계정"
+    },
+    {
+      "handle": "ssugssug_baby",
+      "display_name": "",
+      "tier": 3,
+      "followers": 159000,
+      "followers_label": "약 15.9만",
+      "follower_source": "공구팡팡",
+      "follower_date": "2026-12-04",
+      "categories": [
+        "겨울 아기용품",
+        "킥보드 유모차(비비엔다)"
+      ],
+      "gonggu_verified": true,
+      "public_description": "육아용품 공구를 꾸준히 여는 10만대 팔로워 계정"
+    },
+    {
+      "handle": "du_ri_nee",
+      "display_name": "두리니 [청소반장] 김연주",
+      "tier": 3,
+      "followers": 153000,
+      "followers_label": "약 15.3만",
+      "follower_source": "공구팡팡",
+      "follower_date": "2026-12-04",
+      "categories": [
+        "아기띠(베베스완)",
+        "트라이크·캐리어",
+        "이유식 용품"
+      ],
+      "gonggu_verified": true,
+      "public_description": "육아용품 공구를 꾸준히 여는 10만대 팔로워 계정"
+    },
+    {
+      "handle": "jw__mini",
+      "display_name": "",
+      "tier": 3,
+      "followers": 148000,
+      "followers_label": "약 14.8만",
+      "follower_source": "공구팡팡",
+      "follower_date": "2026-12-04",
+      "categories": [
+        "하이체어",
+        "아기체육관(하베브릭스)"
+      ],
+      "gonggu_verified": true,
+      "public_description": "육아용품 공구를 꾸준히 여는 10만대 팔로워 계정"
+    },
+    {
+      "handle": "pdjin",
+      "display_name": "",
+      "tier": 3,
+      "followers": 137000,
+      "followers_label": "약 13.7만",
+      "follower_source": "공구팡팡",
+      "follower_date": "2026-12-04",
+      "categories": [
+        "카시트(싸이벡스)",
+        "하이체어"
+      ],
+      "gonggu_verified": true,
+      "public_description": "육아용품 공구를 꾸준히 여는 10만대 팔로워 계정"
+    },
+    {
+      "handle": "oxo._.dduddu",
+      "display_name": "주원맘 육아템 살림템 공구맛집",
+      "tier": 3,
+      "followers": 123000,
+      "followers_label": "약 12.3만",
+      "follower_source": "모아공구",
+      "follower_date": "2026-12-04",
+      "categories": [
+        "유모차·카시트(뉴나 등 과거 공구)",
+        "완구·전집",
+        "아동복"
+      ],
+      "gonggu_verified": true,
+      "public_description": "육아용품 공구를 꾸준히 여는 10만대 팔로워 계정"
+    },
+    {
+      "handle": "hamduck2021",
+      "display_name": "",
+      "tier": 3,
+      "followers": 125000,
+      "followers_label": "약 12.5만",
+      "follower_source": "공구팡팡",
+      "follower_date": "2026-12-04",
+      "categories": [
+        "아기 장갑·방한",
+        "육아 소품"
+      ],
+      "gonggu_verified": true,
+      "public_description": "육아용품 공구를 꾸준히 여는 10만대 팔로워 계정"
+    },
+    {
+      "handle": "biyamiyami",
+      "display_name": "",
+      "tier": 3,
+      "followers": 127000,
+      "followers_label": "약 12.7만",
+      "follower_source": "공구팡팡",
+      "follower_date": "2026-12-04",
+      "categories": [
+        "식기·푸드캐처",
+        "육아 소품"
+      ],
+      "gonggu_verified": true,
+      "public_description": "육아용품 공구를 꾸준히 여는 10만대 팔로워 계정"
+    },
+    {
+      "handle": "kang_bangtani",
+      "display_name": "",
+      "tier": 3,
+      "followers": 120000,
+      "followers_label": "약 12.0만",
+      "follower_source": "공구팡팡",
+      "follower_date": "2026-12-04",
+      "categories": [
+        "실리콘블럭",
+        "완구"
+      ],
+      "gonggu_verified": true,
+      "public_description": "육아용품 공구를 꾸준히 여는 10만대 팔로워 계정"
+    },
+    {
+      "handle": "mipp.ju",
+      "display_name": "",
+      "tier": 3,
+      "followers": 115000,
+      "followers_label": "약 11.5만",
+      "follower_source": "공구팡팡",
+      "follower_date": "2026-12-04",
+      "categories": [
+        "러닝타워",
+        "완구"
+      ],
+      "gonggu_verified": true,
+      "public_description": "육아용품 공구를 꾸준히 여는 10만대 팔로워 계정"
+    },
+    {
+      "handle": "onifh___m",
+      "display_name": "",
+      "tier": 3,
+      "followers": 113000,
+      "followers_label": "약 11.3만",
+      "follower_source": "공구팡팡",
+      "follower_date": "2026-12-04",
+      "categories": [
+        "카시트(시크 아이폴드2)",
+        "카시트 발판"
+      ],
+      "gonggu_verified": true,
+      "public_description": "육아용품 공구를 꾸준히 여는 10만대 팔로워 계정"
+    },
+    {
+      "handle": "uzzang_zip",
+      "display_name": "",
+      "tier": 3,
+      "followers": 111000,
+      "followers_label": "약 11.1만",
+      "follower_source": "공구팡팡",
+      "follower_date": "2026-12-04",
+      "categories": [
+        "플레이짐(아베크)",
+        "부스터·휴대용 아기의자",
+        "하이체어"
+      ],
+      "gonggu_verified": true,
+      "public_description": "육아용품 공구를 꾸준히 여는 10만대 팔로워 계정"
+    },
+    {
+      "handle": "kelley_mom_dad",
+      "display_name": "켈리맘•육아정보•HOME",
+      "tier": 3,
+      "followers": 103000,
+      "followers_label": "약 10.3만",
+      "follower_source": "공구팡팡",
+      "follower_date": "2026-12-04",
+      "categories": [
+        "낮잠이불",
+        "플레이조이",
+        "아기띠 패딩워머",
+        "육아 소품"
+      ],
+      "gonggu_verified": true,
+      "public_description": "육아용품 공구를 꾸준히 여는 10만대 팔로워 계정"
+    },
+    {
+      "handle": "hero._luv",
+      "display_name": "",
+      "tier": 3,
+      "followers": 103000,
+      "followers_label": "약 10.3만",
+      "follower_source": "공구팡팡",
+      "follower_date": "2026-12-04",
+      "categories": [
+        "하이체어",
+        "부스터",
+        "웜시트"
+      ],
+      "gonggu_verified": true,
+      "public_description": "육아용품 공구를 꾸준히 여는 10만대 팔로워 계정"
+    },
+    {
+      "handle": "kangyoon_mom",
+      "display_name": "강윤맘 (권예진)",
+      "tier": 4,
+      "followers": 61000,
+      "followers_label": "약 6.1만",
+      "follower_source": "공구팡팡",
+      "follower_date": "2026-12-04",
+      "categories": [
+        "카시트(모음전 1·2차)",
+        "플레이짐",
+        "유모차 거치대"
+      ],
+      "gonggu_verified": true,
+      "public_description": "육아 대형템·방한용품 공구를 자주 여는 중간 규모 계정"
+    },
+    {
+      "handle": "urra_story",
+      "display_name": "",
+      "tier": 4,
+      "followers": 60000,
+      "followers_label": "약 6.0만",
+      "follower_source": "공구팡팡",
+      "follower_date": "2026-12-04",
+      "categories": [
+        "카시트",
+        "하이체어",
+        "식판"
+      ],
+      "gonggu_verified": true,
+      "public_description": "육아 대형템·방한용품 공구를 자주 여는 중간 규모 계정"
+    },
+    {
+      "handle": "heeah_family",
+      "display_name": "희아 패밀리",
+      "tier": 4,
+      "followers": 87000,
+      "followers_label": "약 8.7만",
+      "follower_source": "공구팡팡",
+      "follower_date": "2026-12-04",
+      "categories": [
+        "다이치 모음전(카시트·유모차·침대)",
+        "부스터",
+        "플레이짐(예정)"
+      ],
+      "gonggu_verified": true,
+      "public_description": "육아 대형템·방한용품 공구를 자주 여는 중간 규모 계정"
+    },
+    {
+      "handle": "labubear.o",
+      "display_name": "라뷰베어",
+      "tier": 4,
+      "followers": 65000,
+      "followers_label": "약 6.5만",
+      "follower_source": "공구팡팡",
+      "follower_date": "2026-12-04",
+      "categories": [
+        "풋워머",
+        "블랭킷",
+        "이유식 용품"
+      ],
+      "gonggu_verified": true,
+      "public_description": "육아 대형템·방한용품 공구를 자주 여는 중간 규모 계정"
+    },
+    {
+      "handle": "jjoymom.9oo",
+      "display_name": "",
+      "tier": 4,
+      "followers": 67000,
+      "followers_label": "약 6.7만",
+      "follower_source": "공구팡팡",
+      "follower_date": "2026-12-04",
+      "categories": [
+        "트라이크 캐리어",
+        "휴대용 유모차(에이블)"
+      ],
+      "gonggu_verified": true,
+      "public_description": "육아 대형템·방한용품 공구를 자주 여는 중간 규모 계정"
+    },
+    {
+      "handle": "mo.jji.mom",
+      "display_name": "",
+      "tier": 4,
+      "followers": 96000,
+      "followers_label": "약 9.6만",
+      "follower_source": "공구팡팡",
+      "follower_date": "2026-12-04",
+      "categories": [
+        "유모차 방풍·방한커버",
+        "트립트랩 방석"
+      ],
+      "gonggu_verified": true,
+      "public_description": "육아 대형템·방한용품 공구를 자주 여는 중간 규모 계정"
+    },
+    {
+      "handle": "rachel_.rr",
+      "display_name": "",
+      "tier": 4,
+      "followers": 87000,
+      "followers_label": "약 8.7만",
+      "follower_source": "공구팡팡",
+      "follower_date": "2026-12-04",
+      "categories": [
+        "패딩슈트",
+        "캐리어",
+        "온열매트"
+      ],
+      "gonggu_verified": true,
+      "public_description": "육아 대형템·방한용품 공구를 자주 여는 중간 규모 계정"
+    },
+    {
+      "handle": "hazzang_tips",
+      "display_name": "",
+      "tier": 4,
+      "followers": 82000,
+      "followers_label": "약 8.2만",
+      "follower_source": "공구팡팡",
+      "follower_date": "2026-12-04",
+      "categories": [
+        "완구",
+        "휴대용 물티슈"
+      ],
+      "gonggu_verified": true,
+      "public_description": "육아 대형템·방한용품 공구를 자주 여는 중간 규모 계정"
+    },
+    {
+      "handle": "bonheur_0926",
+      "display_name": "도하상점 오지수",
+      "tier": 4,
+      "followers": 98000,
+      "followers_label": "약 9.8만",
+      "follower_source": "공구팡팡",
+      "follower_date": "2026-12-04",
+      "categories": [
+        "육아템 전반"
+      ],
+      "gonggu_verified": true,
+      "public_description": "육아 대형템·방한용품 공구를 자주 여는 중간 규모 계정"
+    },
+    {
+      "handle": "ainhouse_",
+      "display_name": "아인하우스 아인맘",
+      "tier": 4,
+      "followers": 92000,
+      "followers_label": "약 9.2만",
+      "follower_source": "공구팡팡",
+      "follower_date": "2026-12-04",
+      "categories": [
+        "육아템 전반"
+      ],
+      "gonggu_verified": true,
+      "public_description": "육아 대형템·방한용품 공구를 자주 여는 중간 규모 계정"
+    },
+    {
+      "handle": "offyou_haus",
+      "display_name": "",
+      "tier": 4,
+      "followers": 98000,
+      "followers_label": "약 9.8만",
+      "follower_source": "공구팡팡",
+      "follower_date": "2026-12-04",
+      "categories": [
+        "베이비캠",
+        "하베브릭스"
+      ],
+      "gonggu_verified": true,
+      "public_description": "육아 대형템·방한용품 공구를 자주 여는 중간 규모 계정"
+    },
+    {
+      "handle": "woo._.umom",
+      "display_name": "",
+      "tier": 4,
+      "followers": 56000,
+      "followers_label": "약 5.6만",
+      "follower_source": "공구팡팡",
+      "follower_date": "2026-12-04",
+      "categories": [
+        "유모차 거치대",
+        "하이체어",
+        "아기띠(베베스완)"
+      ],
+      "gonggu_verified": true,
+      "public_description": "육아 대형템·방한용품 공구를 자주 여는 중간 규모 계정"
+    },
+    {
+      "handle": "_soso.house",
+      "display_name": "",
+      "tier": 4,
+      "followers": 55000,
+      "followers_label": "약 5.5만",
+      "follower_source": "공구팡팡",
+      "follower_date": "2026-12-04",
+      "categories": [
+        "아기띠(베베스완 이터니티)"
+      ],
+      "gonggu_verified": true,
+      "public_description": "육아 대형템·방한용품 공구를 자주 여는 중간 규모 계정"
+    },
+    {
+      "handle": "seo._.nwooo",
+      "display_name": "",
+      "tier": 4,
+      "followers": 51000,
+      "followers_label": "약 5.1만",
+      "follower_source": "공구팡팡",
+      "follower_date": "2026-12-04",
+      "categories": [
+        "유모차 온열시트(폴레드)",
+        "트립트랩 완성팩"
+      ],
+      "gonggu_verified": true,
+      "public_description": "육아 대형템·방한용품 공구를 자주 여는 중간 규모 계정"
+    },
+    {
+      "handle": "ksd_mom",
+      "display_name": "산들맘 강산들",
+      "tier": 4,
+      "followers": 50000,
+      "followers_label": "약 5.0만",
+      "follower_source": "공구팡팡",
+      "follower_date": "2026-12-04",
+      "categories": [
+        "카시트(조이 아이어바나 맥스)",
+        "유모차 용품"
+      ],
+      "gonggu_verified": true,
+      "public_description": "육아 대형템·방한용품 공구를 자주 여는 중간 규모 계정"
+    },
+    {
+      "handle": "jjanggu._.mom",
+      "display_name": "",
+      "tier": 4,
+      "followers": 56000,
+      "followers_label": "약 5.6만",
+      "follower_source": "공구팡팡",
+      "follower_date": "2026-12-04",
+      "categories": [
+        "모빌",
+        "완구"
+      ],
+      "gonggu_verified": true,
+      "public_description": "육아 대형템·방한용품 공구를 자주 여는 중간 규모 계정"
+    },
+    {
+      "handle": "uuj.haus",
+      "display_name": "",
+      "tier": 4,
+      "followers": 53000,
+      "followers_label": "약 5.3만",
+      "follower_source": "공구팡팡",
+      "follower_date": "2026-12-04",
+      "categories": [
+        "카시트 후방거울"
+      ],
+      "gonggu_verified": true,
+      "public_description": "육아 대형템·방한용품 공구를 자주 여는 중간 규모 계정"
+    },
+    {
+      "handle": "greatburgundy",
+      "display_name": "버건디홈 (진영)",
+      "tier": 5,
+      "followers": 42000,
+      "followers_label": "약 4.2만",
+      "follower_source": "공구팡팡",
+      "follower_date": "2026-12-04",
+      "categories": [
+        "아기띠(베베스완)",
+        "트립트랩 커버"
+      ],
+      "gonggu_verified": true,
+      "public_description": "육아템 공구를 꾸준히 여는 소규모 계정"
+    },
+    {
+      "handle": "yeongtong_babyhaus",
+      "display_name": "영통베이비하우스",
+      "tier": 5,
+      "followers": 45000,
+      "followers_label": "약 4.5만",
+      "follower_source": "공구팡팡",
+      "follower_date": "2026-12-04",
+      "categories": [
+        "유모차·카시트(다이치·싸이벡스·맥시코시·스토케 요요5)"
+      ],
+      "gonggu_verified": true,
+      "public_description": "유모차·카시트 브랜드 행사를 자주 여는 육아용품 전문 매장 계정"
+    },
+    {
+      "handle": "bbu__mom",
+      "display_name": "",
+      "tier": 5,
+      "followers": 45000,
+      "followers_label": "약 4.5만",
+      "follower_source": "공구팡팡",
+      "follower_date": "2026-12-04",
+      "categories": [
+        "플레이짐(아베크)"
+      ],
+      "gonggu_verified": true,
+      "public_description": "육아템 공구를 꾸준히 여는 소규모 계정"
+    },
+    {
+      "handle": "bellablanc_leeellemom",
+      "display_name": "",
+      "tier": 5,
+      "followers": 38000,
+      "followers_label": "약 3.8만",
+      "follower_source": "공구팡팡",
+      "follower_date": "2026-12-04",
+      "categories": [
+        "하이체어"
+      ],
+      "gonggu_verified": true,
+      "public_description": "육아템 공구를 꾸준히 여는 소규모 계정"
+    },
+    {
+      "handle": "favoritehouse.e",
+      "display_name": "",
+      "tier": 5,
+      "followers": 30000,
+      "followers_label": "약 3.0만",
+      "follower_source": "공구팡팡",
+      "follower_date": "2026-12-04",
+      "categories": [
+        "아기띠(베베스완)",
+        "유모차 장갑"
+      ],
+      "gonggu_verified": true,
+      "public_description": "육아템 공구를 꾸준히 여는 소규모 계정"
+    },
+    {
+      "handle": "hooneun_couple",
+      "display_name": "",
+      "tier": 5,
+      "followers": 30000,
+      "followers_label": "약 3.0만",
+      "follower_source": "공구팡팡",
+      "follower_date": "2026-12-04",
+      "categories": [
+        "모빌"
+      ],
+      "gonggu_verified": true,
+      "public_description": "육아템 공구를 꾸준히 여는 소규모 계정"
+    },
+    {
+      "handle": "morak_mom",
+      "display_name": "",
+      "tier": 5,
+      "followers": 27000,
+      "followers_label": "약 2.7만",
+      "follower_source": "공구팡팡",
+      "follower_date": "2026-12-04",
+      "categories": [
+        "유모차 라이너",
+        "트라이크(에이블)"
+      ],
+      "gonggu_verified": true,
+      "public_description": "육아템 공구를 꾸준히 여는 소규모 계정"
+    },
+    {
+      "handle": "ssing.mom",
+      "display_name": "",
+      "tier": 5,
+      "followers": 27000,
+      "followers_label": "약 2.7만",
+      "follower_source": "공구팡팡",
+      "follower_date": "2026-12-04",
+      "categories": [
+        "하이체어(아가드)"
+      ],
+      "gonggu_verified": true,
+      "public_description": "육아템 공구를 꾸준히 여는 소규모 계정"
+    },
+    {
+      "handle": "ddari__ddari",
+      "display_name": "",
+      "tier": 5,
+      "followers": 26000,
+      "followers_label": "약 2.6만",
+      "follower_source": "공구팡팡",
+      "follower_date": "2026-12-04",
+      "categories": [
+        "유모차",
+        "아기띠 워머"
+      ],
+      "gonggu_verified": true,
+      "public_description": "육아템 공구를 꾸준히 여는 소규모 계정"
+    },
+    {
+      "handle": "pikomom__",
+      "display_name": "",
+      "tier": 5,
+      "followers": 26000,
+      "followers_label": "약 2.6만",
+      "follower_source": "공구팡팡",
+      "follower_date": "2026-12-04",
+      "categories": [
+        "아기띠 구스다운 워머"
+      ],
+      "gonggu_verified": true,
+      "public_description": "육아템 공구를 꾸준히 여는 소규모 계정"
+    },
+    {
+      "handle": "kkomi__house",
+      "display_name": "",
+      "tier": 5,
+      "followers": 23000,
+      "followers_label": "약 2.3만",
+      "follower_source": "공구팡팡",
+      "follower_date": "2026-12-04",
+      "categories": [
+        "아기띠(베베스완 V5)",
+        "블랭킷",
+        "부스터백"
+      ],
+      "gonggu_verified": true,
+      "public_description": "육아템 공구를 꾸준히 여는 소규모 계정"
+    },
+    {
+      "handle": "ameri._.mom",
+      "display_name": "",
+      "tier": 5,
+      "followers": 19000,
+      "followers_label": "약 1.9만",
+      "follower_source": "공구팡팡",
+      "follower_date": "2026-12-04",
+      "categories": [
+        "유모차 컵홀더",
+        "트라이크",
+        "아기띠 방한커버"
+      ],
+      "gonggu_verified": true,
+      "public_description": "육아템 공구를 꾸준히 여는 소규모 계정"
+    },
+    {
+      "handle": "poopu_zip",
+      "display_name": "",
+      "tier": 5,
+      "followers": 17000,
+      "followers_label": "약 1.7만",
+      "follower_source": "공구팡팡",
+      "follower_date": "2026-12-04",
+      "categories": [
+        "유모차 라이너",
+        "아기띠(허그파파)",
+        "카시트 후방거울"
+      ],
+      "gonggu_verified": true,
+      "public_description": "육아템 공구를 꾸준히 여는 소규모 계정"
+    },
+    {
+      "handle": "diaryrang",
+      "display_name": "말랑맘",
+      "tier": 4,
+      "followers": null,
+      "followers_label": "1만~10만 구간(정확값 없음)",
+      "follower_source": "흥플",
+      "follower_date": "2026-12-04",
+      "categories": [
+        "유모차 웜시트·방풍커버",
+        "웜매트"
+      ],
+      "gonggu_verified": true,
+      "public_description": "육아 대형템·방한용품 공구를 자주 여는 중간 규모 계정"
+    },
+    {
+      "handle": "kkung_mom",
+      "display_name": "꿍맘",
+      "tier": 4,
+      "followers": null,
+      "followers_label": "1만~10만 구간(정확값 없음)",
+      "follower_source": "흥플",
+      "follower_date": "2026-12-04",
+      "categories": [
+        "아기띠(허그파파)",
+        "카시트 발판"
+      ],
+      "gonggu_verified": true,
+      "public_description": "육아 대형템·방한용품 공구를 자주 여는 중간 규모 계정"
+    }
+  ]
+}
