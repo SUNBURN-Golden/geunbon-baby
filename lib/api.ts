@@ -8,7 +8,7 @@ import { inventory } from './history-inventory';
 import { importHistory, mergeCampaigns, reassignSellerHistory, retractHistory } from './history-write';
 import { manageOfficialSeller } from './official-sellers';
 import { CLOSE_OFFER, INVALIDATE_OFFER, OFFER_KIND, PROMOTE_OFFER } from '../shared/verified-offer';
-import { dismissVerifiedOffer, ingestVerifiedOffer, mutateVerifiedOffer, verifiedOfferReviewPage } from './verified-offers';
+import { dismissVerifiedOffer, ingestVerifiedOffer, mutateVerifiedOffer, retailRecheckTargets, verifiedOfferReviewPage } from './verified-offers';
 import { normalizeTimestamp, parseDate, publicDealOptions, validatePublicDealOptions, chronologicalDeals, lifecycleDeals, activeDealCount, campaignDetail, endedDealCount, historyConfigurationParam, historyConfigurations, modelDealSummaries, modelPriceHistory,
   PublicDealPaginationError, selectedHistoryConfiguration, sellerCampaignPage, sellerProfile, type HistoryConfiguration } from './deals';
 import { receiveStatus, collectionStatus } from './collection-status';
@@ -617,6 +617,15 @@ async function dispatch(request: Request, parts: string[], env: Env): Promise<Re
       const params = new URL(request.url).searchParams;
       const claim = Object.fromEntries(params);
       return mutateVerifiedOffer(env.DB, parts[2], { ...claim, revision: Number(claim.revision), expected_version: Number(claim.expected_version) }, true);
+    }
+    if (path === 'admin/retail-recheck') {
+      const params = new URL(request.url).searchParams;
+      const cursor = params.get('cursor') ?? '';
+      const force = params.get('force');
+      if (cursor && !/^verified-[a-f0-9]{64}$/.test(cursor) || force !== null && force !== '1') {
+        return json({ error: 'invalid_recheck_query' }, 400);
+      }
+      return json({ data: await retailRecheckTargets(env.DB, cursor, Date.now(), force === '1') });
     }
     if (path === 'admin/candidates' && new URL(request.url).searchParams.get('kind') === OFFER_KIND) {
       const params = new URL(request.url).searchParams;

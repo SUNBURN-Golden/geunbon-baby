@@ -27,7 +27,7 @@ export const decodeEntities = (value: string) => value.replace(/&(#x[0-9a-f]+|#\
   return ENTITIES[name.toLowerCase()] ?? match;
 });
 
-export function parseHtml(html: string, budget?: ParseBudget): El {
+export function parseHtml(html: string, budget?: ParseBudget, options?: { includeForms?: boolean }): El {
   budget?.preflight(html);
   const root: El = { tag: '#root', attrs: {}, children: [], parent: null };
   if (budget) budgets.set(root, budget);
@@ -49,7 +49,7 @@ export function parseHtml(html: string, budget?: ParseBudget): El {
       const name = match[2].toLowerCase();
       const attrs: Record<string, string> = {};
       for (const attr of match[3].matchAll(/([^\s=/"'>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?/g)) { budget?.node(); attrs[attr[1].toLowerCase()] = decodeEntities(attr[2] ?? attr[3] ?? attr[4] ?? ''); }
-      const excluded = (!!budget && name === 'form') || SKIP.has(name) || name === 'input' || attrs.contenteditable !== undefined || attrs.hidden !== undefined || attrs['aria-hidden']?.toLowerCase() === 'true' || attrs['data-private'] !== undefined;
+      const excluded = (!!budget && !options?.includeForms && name === 'form') || SKIP.has(name) || name === 'input' || attrs.contenteditable !== undefined || attrs.hidden !== undefined || attrs['aria-hidden']?.toLowerCase() === 'true' || attrs['data-private'] !== undefined;
       const closed = VOID.has(name) || match[3].trim().endsWith('/');
       if (excluded) {
         if (!closed) {

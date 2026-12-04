@@ -22,7 +22,7 @@ export class TransportError extends Error {
 }
 export type RequestOptions = {
   lane: Lane; signal?: AbortSignal; maxBytes?: number; headers?: Record<string, string>;
-  method?: string; body?: string | Buffer; timeout?: number;
+  userAgent?: string; method?: string; body?: string | Buffer; timeout?: number;
 };
 function laneForHost(host: string): Exclude<Lane, 'service'> {
   if (/(?:^|\.)(?:instagram\.com|cdninstagram\.com|fbcdn\.net)$/.test(host)) return 'instagram';
@@ -122,7 +122,7 @@ async function requestOrigin(url: URL, socket: TLSSocket, options: RequestOption
   const closed = new Promise<void>(resolve => socket.once('close', () => resolve()));
   try {
     return await new Promise((resolve, reject) => {
-      const headers = { accept: '*/*', ...options.headers, 'user-agent': USER_AGENT, 'accept-encoding': 'identity' };
+      const headers = { accept: '*/*', ...options.headers, 'user-agent': options.userAgent ?? USER_AGENT, 'accept-encoding': 'identity' };
       const request = httpsRequest(url, { agent, headers, signal, method: options.method ?? 'GET' }, response => {
         const chunks: Buffer[] = [];
         let count = 0;

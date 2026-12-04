@@ -5,6 +5,7 @@ import { PROMOTE_OFFER, offerRegionDigest, offerUrl, type OfferPayload, type Ver
 import { CODEX_MODEL, PRICE_MODELS, digest, identityToken, instant, isOfficialPriceScope, matchingVariant, readProviderReading, supportedMetadataAmount,
   type OfficialPriceScope } from '../../../shared/deal-price-evidence';
 import { pangpangPost } from '../../lib/external/pangpang';
+import { RETAIL_RECHECK_POLL_MS, runRetailRecheck } from '../deal-prices/retail-recheck';
 import { priceSourceAuthority } from '../deal-prices/runtime';
 import { createPriceVerifier, productText } from '../deal-prices/verify';
 import { scopeSnapshot } from '../deal-prices/source-sync';
@@ -36,7 +37,7 @@ const PRODUCT_BATCH = 1;
 const noSignal = new AbortController().signal;
 export type { ProviderClients } from './providers';
 type Dependencies = { store: CollectorStore; config: OfferConfig; dir: string; transport: OfferTransport; site: SiteClient; origin: string;
-  complete?: ProviderClients; journal?: boolean };
+  complete?: ProviderClients; journal?: boolean; recheckRetail?: (signal: AbortSignal) => Promise<unknown> };
 type Prior = { offer_id: string | null; content_digest: string; catalog_revision: string; failures: string; body: string | null };
 
 export class OfferRunner {
@@ -48,6 +49,7 @@ export class OfferRunner {
   private metricDue = 0;
   private maintenanceDue = 0;
   private scopeDue = 0;
+  private retailRecheckDue = 0;
   private scopeRevision = '';
   private readyScopes: OfficialPriceScope[] = [];
   private readonly captureReadings = new Map<string, Awaited<ReturnType<ProviderClients>>>();
@@ -462,6 +464,12 @@ export class OfferRunner {
     this.report?.advance(this.cycle);
     await this.catalogRefresh(signal);
     await this.refreshScopes(signal);
+    if (!signal.aborted && this.deps.recheckRetail && store.now() >= this.retailRecheckDue) {
+      this.retailRecheckDue = store.now() + RETAIL_RECHECK_POLL_MS;
+      try {
+        await this.deps.recheckRetail(signal);
+      } catch { console.error('retail_recheck_unavailable'); }
+    }
     if (store.now() >= this.metricDue) {
       exportOfferMetrics(store, dir);
       this.metricDue = (Math.floor(store.now() / 3_600_000) + 1) * 3_600_000;
@@ -493,7 +501,10 @@ export async function runOfferDaemon(once = false, urls: string[] = []) {
     const config = offerConfig(), origin = siteOrigin(), dir = ownership.dir, interval = config.idle_tick_ms;
     store = openRuntimeCollectorStore();
     const transport = offerTransport(store, dir);
-    const liveRunner = runner = new OfferRunner({ store, config, dir, origin, transport, site: publicationClient(origin, transport), journal: true });
+    const activeStore = store;
+    const liveRunner = runner = new OfferRunner({ store, config, dir, origin, transport, site: publicationClient(origin, transport), journal: true,
+      recheckRetail: signal => runRetailRecheck({ store: activeStore, config, origin, transport, signal }),
+    });
     liveRunner.seed();
     store.transaction(() => {
       for (const destination of urls) {
