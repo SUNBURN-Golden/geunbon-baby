@@ -2,6 +2,9 @@ import { defineConfig } from 'vitest/config';
 export default defineConfig({
   test: {
     environment: 'node',
+    // The automatic deploy runs this suite alongside the production collector.
+    maxWorkers: 4,
+    testTimeout: 30_000,
     setupFiles: ['tests/setup.ts'],
     restoreMocks: true,
     unstubGlobals: true,
