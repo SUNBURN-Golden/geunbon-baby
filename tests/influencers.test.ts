@@ -298,9 +298,15 @@ test.each(['아기 의자', 'Baby chair', 'Air 유모차'])(
 test('initials, observed precision and short names preserve source identities', async () => {
   const sample = influencers[0];
   for (const [display_name, handle, expected] of [
-    ['IMHYEYEON 유은우', 'maybe_yeon', 'I'], [' (표기명 미확인)', 'example', '표'],
+    ['IMHYEYEON 유은우', 'maybe_yeon', '유'], ['Different 이름', 'maybe_yeon', '유'],
+    ['English 이름', 'example', '이'],
+    ['@example', 'example', 'E'], [' (표기명 미확인)', 'example', '표'],
     ['가나다', 'example', '가'], ['', '_example', 'E'], ['🎈', '99_parent', '9'], ['', '__', '?'],
   ]) expect(influencerInitial({ ...sample, display_name, handle })).toBe(expected);
+  const eunwoo = influencers.find(account => account.handle === 'maybe_yeon')!;
+  expect(influencerShortName(eunwoo)).toBe('유은우');
+  expect(influencerInitial(eunwoo)).toBe('유');
+  expect(renderToStaticMarkup(createElement(Avatar, { account: eunwoo }))).toContain('aria-hidden="true">유</span>');
   expect(compactFollowers({ ...sample, followers: 950_000, followers_label: '약 95.0만' })).toBe('95.0만');
   expect(compactFollowers({ ...sample, followers: null })).toBe('구간만');
   expect(renderToStaticMarkup(createElement(FollowerObservation, { account: { ...sample, follower_date: '', follower_source: '' } })))

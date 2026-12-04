@@ -37,7 +37,9 @@ export const influencerShortName = (account: Influencer) => influencerShortNames
 export const tierBandKey = (account: Influencer) => String(followerBand(account.followers).minimum ?? 'range');
 
 export function influencerInitial(account: Influencer) {
-  const initial = account.display_name.normalize('NFC').match(/[가-힣a-z]/iu)?.[0]
+  const name = influencerShortName(account).normalize('NFC');
+  const initial = name.match(/[가-힣]/u)?.[0]
+    ?? name.match(/[a-z]/iu)?.[0]
     ?? account.handle.normalize('NFC').match(/[가-힣a-z0-9]/iu)?.[0]
     ?? '?';
   return initial.toUpperCase();
