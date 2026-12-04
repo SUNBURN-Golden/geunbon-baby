@@ -13,6 +13,7 @@ type Limits = { max_pages: Limit; max_depth: Limit; max_queue_urls: Limit; max_d
 export type OfferConfig = {
   idle_tick_ms: number; limits: Limits; source_limits: Record<string, Partial<Limits>>; providers: Record<ProviderName, Profile>;
   seed_urls: string[]; press: Record<string, { interval_ms: number }>;
+  retail_recheck_robots_press_only: boolean;
 };
 const limits = ['max_pages', 'max_depth', 'max_queue_urls', 'max_details_per_cycle'] as const;
 const unlimited = () => ({ calls: null, tokens: null, cost: null });
@@ -47,7 +48,10 @@ export function parseOfferConfig(raw: Partial<OfferConfig>): OfferConfig {
   for (const interval of Object.values(raw.press ?? {})) if (!integer(interval.interval_ms)) return invalid();
   if (!Array.isArray(raw.seed_urls) || !raw.seed_urls.every(url => typeof url === 'string')) return invalid();
   if (raw.idle_tick_ms !== undefined && !integer(raw.idle_tick_ms, 1)) return invalid();
-  return { idle_tick_ms: raw.idle_tick_ms ?? 1000, limits: common, source_limits: raw.source_limits ?? {}, providers: profiles, seed_urls: raw.seed_urls, press: raw.press ?? {} };
+  const retail_recheck_robots_press_only = raw.retail_recheck_robots_press_only ?? false;
+  if (typeof retail_recheck_robots_press_only !== 'boolean') return invalid();
+  return { idle_tick_ms: raw.idle_tick_ms ?? 1000, limits: common, source_limits: raw.source_limits ?? {},
+    providers: profiles, seed_urls: raw.seed_urls, press: raw.press ?? {}, retail_recheck_robots_press_only };
 }
 export function offerConfig() {
   const raw = JSON.parse(readFileSync(new URL('../../deepseek-web/offers.json', import.meta.url), 'utf8')) as OfferConfig;

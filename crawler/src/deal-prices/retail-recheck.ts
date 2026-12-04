@@ -36,12 +36,19 @@ async function commit(site: SiteClient, offer: OfferPayload, action: OfferClaim[
 }
 
 export async function runRetailRecheck({ store, config, origin, transport, site: suppliedSite, force, unchangedOnly, signal }: Options) {
-  const requests: OfferTransport = (url, options) => transport(url, { ...options, userAgent: USER_AGENT });
+  const requests: OfferTransport = (url, options) => transport(url, { ...options, userAgent: USER_AGENT,
+    paceHost: options.lane === 'public' });
   const site = suppliedSite ?? publicationClient(origin, requests);
-  const read = publicReader(store, config, requests, 'AgamajungCollector');
+  const readRetail = publicReader(store, config, requests);
+  const readWithRobots = publicReader(store, config, requests, 'AgamajungCollector');
   const now = () => new Date(store.now()).toISOString();
   const fetchDocument = async (url: string, official = false) => {
-    if (sourceLimits(config, new URL(url).hostname).max_pages === 0) throw new TransportError('source_blocked');
+    const { hostname } = new URL(url);
+    if (sourceLimits(config, hostname).max_pages === 0) throw new TransportError('source_blocked');
+    // Owner policy requires robots checks for Korean news sites. Apply the retail
+    // exception only to the exact verified price URLs selected by retailUrls.
+    const read = config.retail_recheck_robots_press_only && !Object.hasOwn(config.press, hostname)
+      ? readRetail : readWithRobots;
     const result = await read({ url, lane: 'public' }, signal, next => next === url);
     if (!result.response || result.response.finalUrl !== url) throw new TransportError('source_unavailable');
     if (result.response.status !== 200) throw new TransportError('http_' + result.response.status);
