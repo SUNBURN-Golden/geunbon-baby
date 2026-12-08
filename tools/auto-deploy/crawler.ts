@@ -89,9 +89,21 @@ export function quietWindow(now: Date, instagram: boolean) {
     .every(entry => schedule.slotMinutes(entry.name).every(slot => Math.abs(minute - slot) > 2));
 }
 
+// Only the catch-up .timer is supervised. The oneshot .service has no [Install]
+// section, so it is `static`/`inactive` between firings and must not count as a
+// missing timer. An unreadable or unloaded unit is unverifiable, not missing.
+export function catchUpTimerWarning(show: { code: number; stdout: string }) {
+  if (show.code !== 0) return false;
+  const fields = new Map(show.stdout.trim().split('\n').map(line => line.split('=', 2) as [string, string]));
+  if (fields.get('LoadState') !== 'loaded') return false;
+  const enabled = ['enabled', 'enabled-runtime'].includes(fields.get('UnitFileState') ?? '');
+  const active = ['active', 'activating', 'reloading', 'refreshing'].includes(fields.get('ActiveState') ?? '');
+  return !enabled && !active;
+}
+
 export function crawlerAdapter(run: Command, workspace: string, stateRoot: string, stableRoot: string, {
-  readEnv = readCrawlerEnv, verifyTimezone, sleep = (ms: number) => setTimeout(ms),
-}: { readEnv?: typeof readCrawlerEnv; verifyTimezone?: () => void; sleep?: (ms: number) => Promise<void> } = {}) {
+  readEnv = readCrawlerEnv, verifyTimezone, sleep = (ms: number) => setTimeout(ms), log = () => {},
+}: { readEnv?: typeof readCrawlerEnv; verifyTimezone?: () => void; sleep?: (ms: number) => Promise<void>; log?: (code: string) => void } = {}) {
   const link = join(workspace, 'runtime/current');
   const pmHome = process.env.PM2_HOME ?? join(homedir(), '.pm2');
   const pmEnv = () => {
@@ -167,6 +179,11 @@ export function crawlerAdapter(run: Command, workspace: string, stateRoot: strin
   async function checkSupervisors(instagram: boolean) {
     const units = ['agamajung-collector-watchdog.timer', 'agamajung-collector-watchdog.service'];
     if (instagram) units.push('agamajung-crawler.service');
+    // Catch-up is optional at first deploy: an inactive timer is a warning, not
+    // a fatal condition, so install ordering cannot block the cutover. Only the
+    // timer is checked: the oneshot .service is `static` and normally inactive
+    // between firings, so treating it as a supervised unit would always warn.
+    const catchup = ['agamajung-collector-catchup.timer'];
     const userRuntime = process.env.XDG_RUNTIME_DIR ?? '/run/user/' + process.getuid!();
     for (const scope of ['--user', '--system']) {
       const hasManager = lstatSync(scope === '--system' ? '/run/systemd/system' : join(userRuntime, 'systemd/private'), { throwIfNoEntry: false });
@@ -174,6 +191,15 @@ export function crawlerAdapter(run: Command, workspace: string, stateRoot: strin
         ...hostEnv(), LC_ALL: 'C', XDG_RUNTIME_DIR: userRuntime,
         ...(lstatSync(join(userRuntime, 'bus'), { throwIfNoEntry: false }) ? { DBUS_SESSION_BUS_ADDRESS: 'unix:path=' + join(userRuntime, 'bus') } : {}),
       };
+      if (hasManager) {
+        for (const unit of catchup) {
+          try {
+            const status = await run('systemctl', [scope, '--no-pager', '--no-ask-password', 'show',
+              '--property=LoadState,ActiveState,UnitFileState', unit], { env, timeout: 5000 });
+            if (catchUpTimerWarning(status)) log('crawler_catchup_timer_inactive');
+          } catch { /* Unreadable systemd state is not fatal for an optional timer. */ }
+        }
+      }
       for (const unit of units) {
         const check = (verb: string, ...args: string[]) => run('systemctl', [scope, '--no-pager', '--no-ask-password', verb, ...args, unit], { env, timeout: 5000 });
         const enabled = (await check('is-enabled')).stdout.trim();
@@ -295,7 +321,14 @@ export function crawlerAdapter(run: Command, workspace: string, stateRoot: strin
       const owner = lock ? ownerOf(lock.text, 'crawl', lockPath) : null;
       const ownerState = owner ? inspectIdentity(owner) : 'gone';
       if (ownerState === 'unknown') throw new DeployError('crawler_lock_unverifiable');
-      if (!busy && ownerState !== 'alive' && quietWindow(new Date(), includeInstagram)) return;
+      // Catch-up holds the shared schedule lock across its whole pass; the
+      // cutover waits for it just like a live crawl owner.
+      const schedulePath = externalPaths().COLLECTOR_DB + '.schedule.lock';
+      const scheduleLock = readLock(schedulePath);
+      const scheduleOwner = scheduleLock ? ownerOf(scheduleLock.text, 'schedule', schedulePath) : null;
+      const scheduleState = scheduleOwner ? inspectIdentity(scheduleOwner) : 'gone';
+      if (scheduleState === 'unknown') throw new DeployError('crawler_lock_unverifiable');
+      if (!busy && ownerState !== 'alive' && scheduleState !== 'alive' && quietWindow(new Date(), includeInstagram)) return;
       if (wait) await sleep(5000);
     }
     throw new DeployError('crawler_cutover_waiting_for_jobs');

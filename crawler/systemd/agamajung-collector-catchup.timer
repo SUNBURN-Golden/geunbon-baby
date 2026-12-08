@@ -1,0 +1,16 @@
+[Unit]
+Description=Agamajung collector missed-slot catch-up timer
+
+[Timer]
+# :02/:07/:12/... avoids the collector slots (:20, :40, :05, :30) while still
+# recovering a failed or skipped PM2 run within minutes. Persistent=true runs
+# once immediately after a suspend/reboot that missed ticks.
+OnBootSec=90s
+OnCalendar=*:02/5
+Persistent=true
+AccuracySec=15s
+RandomizedDelaySec=20s
+Unit=agamajung-collector-catchup.service
+
+[Install]
+WantedBy=timers.target

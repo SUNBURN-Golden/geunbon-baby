@@ -6,11 +6,75 @@
 
 설치된 PM2는 cron 재시작에도 `autostart`를 적용합니다. 예약 앱은 `autostart: true`, `autorestart: false`로 등록하며 자식의 시간 확인이 예약 시각과 다음 1분에만 실행을 허용합니다. 등록이나 부활이 예약 시간 밖에서 일어나면 수집 진입점에 도달하기 전에 종료합니다. 예약 호출은 확인 가능한 crawl 잠금 경합이 끝날 때까지 종료 신호를 받을 수 있는 상태로 대기합니다. 일반 CLI 호출은 짧은 대기 제한을 유지합니다.
 
-PM2 cron 호출이 예약 시각보다 1분 넘게 지연되면 자식의 시간 확인이 해당 호출을 건너뛰며, 이 PM2 cron 모델에는 따라잡기가 없습니다. 따라잡기는 아래 대안 상주 스케줄러 모델만 제공합니다. 예약 시간 밖에서 종료한 예약 앱은 설치된 PM2가 `restart_delay` 설정 때문에 `stopped` 대신 pid 0의 `waiting restart`로 보고합니다. `autorestart: false`이므로 재시작은 예약되지 않으며, 자동 배포는 이 상태를 정상 휴면으로 검증합니다.
+PM2 cron 호출이 예약 시각보다 grace(기본 1분) 넘게 지연되면 자식의 게이트가 그 호출을 건너뜁니다. 슬롯 밖 기동은 수집 진입점에 도달하기 전에 `cron_gate_skipped` 진단 1줄만 남기고 종료합니다. 슬롯 실행 보장은 PM2와 독립된 1회성 systemd `agamajung-collector-catchup.timer`가 담당합니다(5분 주기, `:02/:07/:12/...`). 따라잡기는 PM2 인벤토리의 4개 collector 앱만 대상으로 하며, 마지막으로 선점한 슬롯 이후 누락분을 작업별 1회 실행으로 병합합니다. 예약 시간 밖에서 종료한 예약 앱은 설치된 PM2가 `restart_delay` 설정 때문에 `stopped` 대신 pid 0의 `waiting restart`로 보고합니다. `autorestart: false`이므로 재시작은 예약되지 않으며, 자동 배포는 이 상태를 정상 휴면으로 검증합니다.
 
 상주 스케줄러와 watchdog을 운영하던 호스트는 최초 전환 전에 스케줄 소유권을 정리합니다. 진행 중인 수집 작업을 마친 뒤 `agamajung-collector-scheduler`가 실행되거나 부활하지 않도록 라이브 등록과 저장본을 정리하고, 관련 시스템·사용자 watchdog 타이머와 서비스를 중지·비활성화합니다. 기존 SQLite의 슬롯 기록은 보존합니다. 자동 배포는 D1 적용 전에 `crawler_competing_scheduler` 또는 `crawler_competing_watchdog`를 기록하고, 이 조건이 해소되면 다음 재시도에서 진행합니다.
 
 배포 또는 부활 후 PM2 등록은 예약 시각과 시작 preload를 함께 확인합니다. 저장된 슬롯 watermark는 완료된 호출의 중복 실행을 막습니다. 전환 검증에 실패하면 이전 링크와 등록을 복원하고 수집기 전환만 재시도합니다. 후보 인벤토리는 이름별로 검증하며 같은 선언의 순서 변경을 허용합니다. [컨트롤러 설치와 갱신](../../README.md#운영-자동-배포)
+
+## 독립 슬롯 따라잡기 (2026-12-08)
+
+### 관측
+
+2026-12-08 22:18 KST 점검에서 discover `last_success_at`=2026-12-03 15:21 KST, collect=15:40 KST였고, `collection_schedule_runs`/`collection_schedule_calls`는 12/03 이후 새 행이 없었습니다. 예약 앱의 PM2 로그 파일은 0바이트였고, `~/.pm2/pm2.log`에는 슬롯 밖 시각의 `Deregistering a cron job → Registering a cron job → starting → exited with code [0] via signal [SIGINT]`만 반복됐습니다. 같은 기간 다른 PM2 cron 앱은 예정 시각에 기동했으므로 PM2 cron 자체가 전부 죽은 것은 아니었습니다.
+
+- `exited ... via signal [SIGINT]`는 외부 kill의 증거가 아닙니다. PM2는 fork 모드의 자연 종료(signal=null)도 같은 문구로 기록합니다(`God.js`). cron 콜백과 수동 `pm2 restart`는 모두 cron 해제·재등록 경로를 거치므로 PM2 로그만으로 주체를 구분할 수 없습니다.
+- 게이트가 슬롯 밖 기동을 수집 진입점 전에 `exit 0`으로 버렸기 때문에 calls/runs/요약/앱 로그 어디에도 흔적이 없었습니다. 이제 게이트는 모든 기동에 `cron_gate_allowed`/`cron_gate_skipped` 고정 진단 1줄을 stderr로 남깁니다.
+- 지연된 cron 콜백, 수동 `pm2 restart`, 배포 cutover 중 무엇이 재등록을 일으켰는지는 host journal(suspend/resume, 시간 동기화, PM2 데몬 시작) 없이 확정할 수 없습니다. 이 구조는 주체 식별에 의존하지 않고 슬롯 실행을 보장합니다. gate 진단의 `pm_id`/`ppid`/`uptime_ms`를 `pm2.log` 타임스탬프와 대조해 원인을 좁힐 수는 있습니다.
+
+### 구조
+
+- 정시: PM2 cron(discover 09:20/15:20/21:20, collect 09:40/15:40/21:40, discover-sources 10:05, backfill 03:30)이 게이트를 통과할 때만 `runCollectorJob`을 실행합니다. 게이트는 계속 정시(+grace)만 통과시키므로 배포 cutover의 dormant 검증과 충돌하지 않습니다.
+- 안전망: systemd user timer가 5분마다 `crawler/collector-catchup.mjs catch-up`을 실행합니다. `OnCalendar=*:02/5`, `Persistent=true`라서 절전/재부팅 뒤 누락분을 1회 즉시 따라잡고, 정시 슬롯(`:20`, `:40`, `:05`, `:30`)과 겹치지 않습니다.
+- catch-up은 `${db}.schedule.lock`을 잡고 PM2 cron과 동일한 frontier/로컬 어댑터를 씁니다. 락을 얻지 못하면 `catch_up_skipped`(`detail=schedule_locked`, `lock_reason=run_locked`) 진단으로 끝나며 새 call/run을 만들지 않습니다. 활성 실행의 `next_at`이 미래이거나 `halted`면 새 call 없이 진단만 남깁니다.
+- 슬롯 단일 출처는 `crawler/pm2-cron.cjs`의 `collectorSlotTimesFor`/`pm2Schedules`입니다. `config/schedule.json`은 상주 모델 설정이며 times만 두 출처가 일치합니다(discover-sources/backfill은 config에서 disabled, PM2에서는 매일 기동).
+- catch-up은 새 수집 상한·호출 예산·도메인 차단 목록을 추가하지 않습니다. 기존 `runCollectorJob`/engine 예산·lease·attempts와 watermark·`UNIQUE(job,target_slot)` 제약을 그대로 씁니다. 선점 후 실패한 슬롯은 재시도하지 않고 다음 슬롯만 1회 처리합니다.
+- 상주 스케줄러/watchdog과 동시에 운영하지 않습니다. 자동 배포는 enabled watchdog을 `crawler_competing_watchdog`로 막고, cutover는 crawl lock과 schedule lock 소유자 생존을 모두 확인해 대기합니다.
+
+### 운영 설치/검증
+
+유닛 파일은 저장소 `crawler/systemd/`에 있으므로 systemd 검색 경로로 먼저 복사해야 합니다. 복사하지 않으면 `enable`이 "Unit not found"로 실패합니다.
+
+```sh
+mkdir -p ~/.config/systemd/user
+install -D -m 0644 /workspace/agamajung/runtime/current/crawler/systemd/agamajung-collector-catchup.service \
+  ~/.config/systemd/user/agamajung-collector-catchup.service
+install -D -m 0644 /workspace/agamajung/runtime/current/crawler/systemd/agamajung-collector-catchup.timer \
+  ~/.config/systemd/user/agamajung-collector-catchup.timer
+systemctl --user daemon-reload
+systemctl --user enable --now agamajung-collector-catchup.timer
+systemctl --user list-timers agamajung-collector-catchup.timer
+journalctl --user -u agamajung-collector-catchup.service -n 100 --no-pager
+```
+
+timer를 활성화하면 `.service`(oneshot, `[Install]` 없음)는 정상적으로 `inactive`/`static`입니다. `.timer`의 `UnitFileState=enabled`·`ActiveState=active`만 설치 근거로 봅니다. 코드 배포는 유닛을 자동 설치·교체하지 않으므로, 유닛 변경 시 이 복사 절차를 다시 수행해야 합니다.
+
+배포 성공은 복구 완료가 아닙니다. P1 롤아웃은 "배포됨"이 아니라 "timer 설치됨 + 첫 `catch_up` 이벤트가 calls/runs/summary에 기록됨"을 추적해야 합니다. 최소 확인은 `systemctl --user list-timers agamajung-collector-catchup.timer`와 `journalctl --user -u agamajung-collector-catchup.service`의 `catch_up` NDJSON, 그리고 `collection_schedule_runs`의 새 `target_slot`/`status='succeeded'`입니다.
+
+systemd `EnvironmentFile`을 쓰지 않습니다. canonical `crawler/load-managed-env.mjs`가 `/home/box/.secrets/agamajung_crawler.env`를 검증·로드합니다. 읽기 전용 미리보기:
+
+```sh
+COLLECTOR_DB=/path/collector.sqlite node --import tsx \
+  --import ./crawler/load-managed-env.mjs ./crawler/collector-catchup.mjs --status
+COLLECTOR_DB=/path/collector.sqlite node --import tsx \
+  --import ./crawler/load-managed-env.mjs ./crawler/collector-catchup.mjs --dry-run
+```
+
+`--status`/`--dry-run`은 `CollectorStore`/bootstrap을 타지 않고 `readOnly` SQLite 핸들과 `PRAGMA user_version`만 씁니다. DB 디렉터리·migration·WAL·external 디렉터리·lock·`scheduler.json`을 만들지 않습니다. DB가 없거나 스키마 버전이 8 미만이면 `schema_unavailable`을 출력하고 exit 1입니다. 슬롯 필드(`last_success_slot`, `due.first`/`due.target`)는 KST(`+09:00`) ISO이고, `generated_at`만 UTC ISO입니다. PM2 모델에는 `scheduler.json`이 없으므로 `findings`에 `scheduler_state_unavailable`이 나오는 것은 정상입니다.
+
+### 신호 의미
+
+| 상황 | 앱 로그 | 결과 |
+| --- | --- | --- |
+| 슬롯 밖 기동 | `cron_gate_skipped` 1줄, start/result 없음 | 수집 없음, exit 0 |
+| 정시 실행 | `cron_gate_allowed` + start/result | 정상 성공/실패 |
+| crawl 락 대기 중 SIGINT/SIGTERM | `signal_received completed:false` + `interrupted/shutdown` | 슬롯 성공 아님 |
+| 어댑터 실행 중 SIGINT/SIGTERM | `signal_received completed:false` | graceful abort가 아님. 프로세스 종료 후 다음 호출의 `recoverCalls`가 `interrupted/owner_gone`, `ended_at=null`, `observed_at` 기록 |
+| 완료 후 SIGINT/SIGTERM | `signal_received completed:true` | 중복 result 없음, 성공 시각 불변 |
+
+### 성공 판정
+
+PM2 `online`, `waiting restart`, `pid 0`, 최근 로그 1줄, 프로세스 존재는 성공 근거가 아닙니다. 성공은 `collection_schedule_runs`의 `target_slot`+`status='succeeded'`+`finished_at`과 같은 `expected_slot`의 `collection_schedule_calls`(`started_at`/`ended_at`/`outcome`/`reason`/`counts`), stdout `result`/`catch_up` 이벤트를 함께 대조해 판정합니다. `catch_up` 이벤트는 `due_slot`/`first_slot`/`slot_count`/`schedule_version`/`call_id`를 보존합니다.
 
 ## 대안 운영 모델의 슬롯 따라잡기
 
@@ -60,7 +124,7 @@ stdout은 호출별 start/result NDJSON(`schema_version=1`)이다. skip·disable
 
 Linux 전용 `0008_collection_observability.sql`은 calls에 expected_slot·schedule_version을 추가한다. 과거 행은 null로 유지한다. DB가 열리지 않아도 stdout에는 failed/initialization_failed와 call_history_unavailable 진단이 남는다. 결과 DB 확정 후 요약/출력 실패는 별도 summary_write_failed/result_publish_failed로 진단하며 수집을 반복하거나 결과를 실패로 덮어쓰지 않는다. bootstrap은 초기화 실패 시 고정 코드(`collectorFailure`)를 진단에 남기며, 추적되지 않는 CLI 명령도 stdout을 오염시키지 않고 stderr에 같은 고정 코드를 남긴다.
 
-호출 이력은 상주 scheduler가 시간당 한 번 정리한다. 종료된 `collection_schedule_calls` 중 7일이 지난 행만 삭제하며 진행 중 호출·실행 귀속·요약의 최근 성공 기록은 건드리지 않는다. PM2 로그는 자동 회전하지 않으므로 운영 환경에서 `pm2-logrotate`(max_size/retain) 또는 시스템 logrotate를 별도로 설정한다.
+호출 이력은 상주 scheduler가 시간당 한 번, 독립 catch-up이 매 실행마다 같은 규칙으로 정리한다. 종료된 `collection_schedule_calls` 중 7일이 지난 행만 삭제하며 진행 중 호출·실행 귀속·요약의 최근 성공 기록은 건드리지 않는다. PM2 로그는 자동 회전하지 않으므로 운영 환경에서 `pm2-logrotate`(max_size/retain) 또는 시스템 logrotate를 별도로 설정한다.
 
 | 엔진/작업 결과 | 슬롯 성공 | 후속 처리 |
 | --- | --- | --- |

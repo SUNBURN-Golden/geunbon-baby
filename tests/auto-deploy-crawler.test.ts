@@ -8,9 +8,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
-import { crawlerAdapter, currentTarget } from '../tools/auto-deploy/crawler';
+import { catchUpTimerWarning, crawlerAdapter, currentTarget } from '../tools/auto-deploy/crawler';
 import { command, type Command } from '../tools/auto-deploy/command';
 import { identity } from '../crawler/src/process-identity';
+import { acquireRunLock } from '../crawler/src/run-lock';
+import type { CollectorStore } from '../crawler/src/store';
 import { readCrawlerEnv } from '../crawler/managed-env.mjs';
 
 // The crawler adapter verifies local-worker readiness through site.probe.
@@ -326,6 +328,30 @@ test('recreates a missing app and resurrects all six with private preloads and g
     expect(record.node_args).toEqual(ecosystem.app(entry, f.link).node_args);
     expect(record.cron_restart).toBe(entry.cron_restart);
   }
+}, 20_000);
+
+test('catch-up timer warning only fires for an explicitly loaded, disabled timer', () => {
+  // A correctly installed timer: enabled and active.
+  expect(catchUpTimerWarning({ code: 0, stdout: 'LoadState=loaded\nActiveState=active\nUnitFileState=enabled\n' })).toBe(false);
+  // Installed but neither enabled nor active is the condition worth warning about.
+  expect(catchUpTimerWarning({ code: 0, stdout: 'LoadState=loaded\nActiveState=inactive\nUnitFileState=disabled\n' })).toBe(true);
+  // A static timer has no [Install] target and never fires while inactive.
+  expect(catchUpTimerWarning({ code: 0, stdout: 'LoadState=loaded\nActiveState=inactive\nUnitFileState=static\n' })).toBe(true);
+  // Missing or unreadable units are unverifiable, not proven-missing.
+  expect(catchUpTimerWarning({ code: 0, stdout: 'LoadState=not-found\nActiveState=inactive\nUnitFileState=\n' })).toBe(false);
+  expect(catchUpTimerWarning({ code: 1, stdout: '' })).toBe(false);
+});
+
+test('cutover waits for a live catch-up schedule lock', async () => {
+  const f = fixture(), pm2 = fakePm2(f);
+  pm2.seed(seed(f, f.legacy));
+  const adapter = adapterFor(f, pm2);
+  // The catch-up pass holds the shared schedule lock across its whole run.
+  const lock = acquireRunLock({ file: f.db } as unknown as CollectorStore, 'schedule');
+  try {
+    await expect(adapter.cutover(f.candidate, await adapter.preflight(f.candidate, null)))
+      .rejects.toThrow('crawler_cutover_waiting_for_jobs');
+  } finally { lock.release(); }
 }, 20_000);
 
 test('restore recovers legacy registrations with dormant cron apps and the controller preload', async () => {

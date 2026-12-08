@@ -42,15 +42,19 @@ export function retireExcludedSources(store: CollectorStore) {
 }
 
 export function enqueueConfigured(store: CollectorStore, config: OfferConfig, configuredSources: string[] = []) {
+  let seeds = 0;
   store.transaction(() => {
     retireExcludedSources(store);
     for (const destination of [...config.seed_urls, ...configuredSources]) {
       const url = offerUrl(destination);
       if (!url) continue;
+      seeds++;
       enqueuePublicSource(store, config, { destination: url, parent: '', relation: 'seed', locator: 'seed',
         depth: 0, source: new URL(url).hostname, category: '' });
     }
   });
+  // Count of valid seed destinations submitted to the frontier, never products or pages.
+  return { seeds };
 }
 
 export const offerCycle = (now: number) => String(Math.floor(now / 3_600_000));

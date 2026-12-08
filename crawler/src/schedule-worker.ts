@@ -13,6 +13,11 @@ import { requireThat } from './store';
 import { ScheduleState } from './schedule-state';
 export const scheduleHash=(s:JobSchedule[])=>digest(s);
 const RETENTION_MS=7*86400000,PRUNE_MS=3600000;
+// Shared retention for the resident scheduler and the independent catch-up.
+// Open calls and run ownership are never touched.
+export function pruneScheduleCalls(store:CollectorStore,now:number){
+  try{store.transaction(()=>store.db.prepare('DELETE FROM collection_schedule_calls WHERE ended_at IS NOT NULL AND started_at<?').run(now-RETENTION_MS));}catch{/* retention must never stop scheduling */}
+}
 export class ScheduleWorker {
   currentCall:string|null=null;
   evaluations:Partial<Record<CollectionJob,number>>={};
@@ -52,7 +57,7 @@ export class ScheduleWorker {
   // Bound call history growth without touching open calls or run ownership.
   private prune(now:number){
     if(now-this.prunedAt<PRUNE_MS)return;this.prunedAt=now;
-    try{this.store.transaction(()=>this.store.db.prepare('DELETE FROM collection_schedule_calls WHERE ended_at IS NOT NULL AND started_at<?').run(now-RETENTION_MS));}catch{/* retention must never stop scheduling */}
+    pruneScheduleCalls(this.store,now);
   }
   async tick(stopping:()=>boolean=()=>false){
     if(this.busy){this.evaluate(true);return;}

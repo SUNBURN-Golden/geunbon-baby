@@ -16,6 +16,10 @@ function slotMinutes(name) {
   return hours.split(',').map(hour => Number(hour) * 60 + Number(minute));
 }
 
+function formatMinute(slot) {
+  return [Math.floor(slot / 60), slot % 60].map(part => String(part).padStart(2, '0')).join(':');
+}
+
 const collectorCommands = {
   'agamajung-discover': 'discover',
   'agamajung-collect': 'collect',
@@ -27,9 +31,40 @@ function isPm2CollectorJob(command) {
   return typeof command === 'string' && collectorCommands[process.env.AGAMAJUNG_PM2_JOB] === command;
 }
 
-function collectorSlotTimes() {
-  return slotMinutes(process.env.AGAMAJUNG_PM2_JOB).map(slot =>
-    [Math.floor(slot / 60), slot % 60].map(part => String(part).padStart(2, '0')).join(':'));
+function collectorSlotTimesFor(name) {
+  return slotMinutes(name).map(formatMinute);
 }
 
-module.exports = { slots, kstMinute, slotMinutes, isPm2CollectorJob, collectorSlotTimes };
+function collectorSlotTimes() {
+  return collectorSlotTimesFor(process.env.AGAMAJUNG_PM2_JOB);
+}
+
+// One directional grace: a delayed launch may run from the slot up to the
+// configured number of minutes after it, never before the slot.
+function slotDecision(name, now, graceMinutes = 1) {
+  const kst = kstMinute(now);
+  const minutes = Object.hasOwn(slots, name) ? slotMinutes(name) : [];
+  const grace = Number.isSafeInteger(graceMinutes) && graceMinutes >= 0 ? graceMinutes : 1;
+  const matched = minutes.find(slot => kst >= slot && kst <= slot + grace);
+  return {
+    kst_minute: kst,
+    kst_time: formatMinute(kst),
+    slots: minutes.map(formatMinute),
+    matched_slot: matched === undefined ? null : formatMinute(matched),
+    grace_minutes: grace,
+    allowed: matched !== undefined,
+  };
+}
+
+// PM2-side collector inventory is the single source for scheduled catch-up.
+// The Instagram worker is deliberately not a collector job.
+function pm2Schedules() {
+  return Object.entries(collectorCommands).map(([name, job]) => ({
+    job,
+    enabled: true,
+    times: collectorSlotTimesFor(name),
+  }));
+}
+
+module.exports = { slots, kstMinute, slotMinutes, collectorSlotTimesFor,
+  isPm2CollectorJob, collectorSlotTimes, slotDecision, pm2Schedules };

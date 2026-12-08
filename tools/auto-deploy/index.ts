@@ -28,7 +28,7 @@ async function main() {
 
   const git = gitAdapter(command, join(root, 'main.git'), runtime);
   const site = siteAdapter(command, root);
-  const crawler = crawlerAdapter(command, workspace, root, controller);
+  const crawler = crawlerAdapter(command, workspace, root, controller, { log });
   const controllerOps = deployer(root, runtime, {
     ...git, ...site, ...crawler,
     async validate(path, report) {

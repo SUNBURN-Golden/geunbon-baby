@@ -7,6 +7,7 @@ import { loadSchedule, JOBS, type CollectionJob } from './collection-schedule';
 import { runCollectorJob } from './collector-job';
 import { jobDefinition } from './collector-runners';
 import { ScheduleWorker } from './schedule-worker';
+import { runCatchUp, type CatchUpJobState } from './catch-up';
 import { MissingFieldRunner, EXPLORER_RUN_ID } from './missing-field/runner';
 import { basename, dirname, resolve } from 'node:path';
 import { externalDirectory, RawStore } from '../engine/raw-store';
@@ -29,17 +30,37 @@ export async function main(context?:Invocation){
   const settings=process.env.COLLECTOR_CONFIG?JSON.parse(readFileSync(process.env.COLLECTOR_CONFIG,'utf8')) as CollectorConfig:config;
   const trusted=parseTrustedEgress(process.env.COLLECTOR_TRUSTED_EGRESS_CIDRS);
   if(trusted.length)console.error('trusted_egress_configured');
-  requireThat(['schedule','serve','discover','discover-sources','source-candidates','sync','collect','engine-status','failures','backfill-engine','dedup-audit','explore-missing','missing-fields','missing-field-actions','missing-field-metrics'].includes(command),'command');
-  if(['serve','schedule','discover','collect','backfill-engine','discover-sources','explore-missing'].includes(command))requireThat(process.platform==='linux','linux_required');
-  if(command==='schedule'||command==='explore-missing'||command==='collect'||command==='discover-sources'||command==='backfill-engine'||command==='failures'&&args[1]==='retry'){
+  requireThat(['schedule','serve','discover','discover-sources','source-candidates','sync','collect','engine-status','failures','backfill-engine','dedup-audit','explore-missing','missing-fields','missing-field-actions','missing-field-metrics','catch-up'].includes(command),'command');
+  if(['serve','schedule','discover','collect','backfill-engine','discover-sources','explore-missing','catch-up'].includes(command))requireThat(process.platform==='linux','linux_required');
+  if(command==='schedule'||command==='explore-missing'||command==='collect'||command==='discover-sources'||command==='backfill-engine'||command==='catch-up'||command==='failures'&&args[1]==='retry'){
     requireThat(process.env.COLLECTOR_DB,'engine_paths_required');
     externalDirectory(dirname(process.env.COLLECTOR_DB!));
-    if(['schedule','collect'].includes(command)){requireThat(process.env.COLLECTOR_RAW_DIR,'engine_paths_required');externalDirectory(process.env.COLLECTOR_RAW_DIR!);}
+    if(['schedule','collect','catch-up'].includes(command)){requireThat(process.env.COLLECTOR_RAW_DIR,'engine_paths_required');externalDirectory(process.env.COLLECTOR_RAW_DIR!);}
   }
   if(['engine-status','failures','dedup-audit','source-candidates','missing-fields','missing-field-actions','missing-field-metrics'].includes(command)){requireThat(process.env.COLLECTOR_DB,'engine_paths_required');externalDirectory(dirname(process.env.COLLECTOR_DB!));}
   const auth={intakeToken:process.env.COLLECTOR_INTAKE_TOKEN??'',reviewToken:process.env.COLLECTOR_REVIEW_TOKEN??'',extensionOrigin:process.env.COLLECTOR_EXTENSION_ORIGIN??'',host:'127.0.0.1:4318'};
   if(command==='serve')requireThat(auth.intakeToken.length>=24&&auth.reviewToken.length>=24&&auth.intakeToken!==auth.reviewToken&&/^chrome-extension:\/\/[a-p]{32}$/.test(auth.extensionOrigin),'local_auth_config');
   const store=new CollectorStore(resolve(process.env.COLLECTOR_DB??'crawler/.cache/collector.sqlite'),settings);
+  if(command==='catch-up'){
+    const controller=new AbortController();
+    let current:CatchUpJobState={job:null,callId:null,finished:false};
+    // A signal aborts the lock wait and prevents the next job from starting.
+    // An in-flight adapter is not aborted; its call stays recoverable.
+    const stop=(signal:'SIGINT'|'SIGTERM')=>{
+      controller.abort();
+      try{publish({schema_version:1,event:'diagnostic',generated_at:new Date().toISOString(),reason:'signal_received',signal,job:current.job,source:'scheduled',call_id:current.callId,completed:current.finished},line=>console.error(line));}catch{}
+    };
+    const onSigint=()=>stop('SIGINT'),onSigterm=()=>stop('SIGTERM');
+    process.once('SIGINT',onSigint);process.once('SIGTERM',onSigterm);
+    try{
+      const result=await runCatchUp(store,{signal:controller.signal,trusted,onJob:state=>{current=state;}});
+      if(context){context.completed=true;publish(envelope(context,'service_stop',Date.now(),{outcome:result.outcome,reason:result.reason}));}
+    } finally {
+      process.removeListener('SIGINT',onSigint);process.removeListener('SIGTERM',onSigterm);
+      store.close();
+    }
+    return;
+  }
   if(command==='schedule'){
     const controller=new AbortController(),stop=()=>controller.abort();
     process.once('SIGTERM',stop);process.once('SIGINT',stop);
