@@ -399,10 +399,11 @@ Linux 수집기의 `seller_candidates`는 사이트 판매자가 아니며 사�
 | Instagram systemd 대안 | 연속 모드, 실패 시 600초 뒤 재시작. `RestartPreventExitStatus=75`로 차단·챌린지 시 자동 재시작 금지 | `crawler/agamajung-crawler.service`. PM2와 동시 실행 금지 |
 | Workers Cron | `0 */6 * * *`(UTC, 6시간 간격), 로그만 기록 | `wrangler.jsonc`, `worker.ts`. Linux 수집을 호출하지 않음 |
 | 독립 수집 PM2 cron | KST discover 09:20·15:20·21:20, collect 09:40·15:40·21:40, discover-sources 10:05, backfill-engine 03:30 | `crawler/ecosystem.all.config.cjs`. 예약 호출은 이전 작업의 crawl 잠금을 기다림. [수집 일정](docs/collector/scheduling.md) |
+| 독립 슬롯 따라잡기 | systemd user timer 5분 주기(`:02/:07/:12/...`), 절전/재부팅 후 1회 즉시 | `crawler/systemd/agamajung-collector-catchup.{service,timer}`, `crawler/pm2-cron.cjs`. PM2 cron과 별개 안전망, `schedule.lock` 상호배제. [슬롯 따라잡기](docs/collector/scheduling.md#독립-슬롯-따라잡기-2026-12-08) |
 | 건수 sync | heartbeat 15분(`STATUS_HEARTBEAT_MS`). sync 호출 때 새 스냅샷 필요 여부 확인, 내장 timer 없음. 운영자는 15분 이하 간격으로 실행(같은 sync 중복은 자동 거부) | `crawler/src/status-sync.ts`, [동기화 운영](crawler/README.md#건수-동기화) |
 | 사이트 현황 | 스냅샷 **생성** 후 60분 초과 시 동기화 지연 | `lib/collection-status.ts`. 수신 시각 기준이 아님 |
 
-`pm2 start crawler/ecosystem.config.cjs`는 등록 즉시 한 번 실행합니다. 예약만 등록하는 절차와 보안 중단 후 수동 확인은 수집기 운영 문서를 따르세요. 이 호스트의 수집기 등록과 전환은 자동 배포 서비스가 관리하며 sync 타이머는 운영자가 관리합니다.
+`pm2 start crawler/ecosystem.config.cjs`는 등록 즉시 한 번 실행합니다. 예약만 등록하는 절차와 보안 중단 후 수동 확인은 수집기 운영 문서를 따르세요. 이 호스트의 수집기 등록과 전환은 자동 배포 서비스가 관리하며 sync 타이머는 운영자가 관리합니다. PM2 `online`·`waiting restart`·`pid 0`·최근 로그 1줄은 수집 성공의 근거가 아닙니다. 성공 판정은 `collection_schedule_runs`/`collection_schedule_calls`와 stdout `result`/`catch_up` 이벤트를 함께 대조합니다.
 
 사이트 현황의 **읽기 실패**와 Linux 전송의 **동기화 지연**은 점검 경로가 다릅니다. 읽기 실패는 사이트 D1·바인딩·마이그레이션·저장 스냅샷을, 지연은 Linux sync 실행 간격·outbox를 확인합니다. 구체적인 상태 구분은 [사이트에 표시하는 수집 현황](#사이트에-표시하는-수집-현황)을 따릅니다.
 

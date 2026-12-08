@@ -7,7 +7,7 @@ export const safeReason = value => reasons.has(value) ? value : 'internal_error'
 export const safeId = value => typeof value === 'string' && /^(?:[a-f0-9]{64}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/i.test(value) ? value : null;
 export const safeTime = value => typeof value === 'number' && Number.isFinite(value) ? new Date(value).toISOString() : null;
 export function invocation(job, source = 'manual', now = Date.now()) {
-  return { job: ['discover','collect','discover-sources','backfill-engine','schedule','serve'].includes(job) ? job : 'unknown', source: source === 'scheduled' ? source : 'manual', call_id: randomUUID(), started_at: now, completed: false };
+  return { job: ['discover','collect','discover-sources','backfill-engine','schedule','serve','catch-up'].includes(job) ? job : 'unknown', source: source === 'scheduled' ? source : 'manual', call_id: randomUUID(), started_at: now, completed: false };
 }
 export function envelope(context, event, at, fields = {}) {
   return { schema_version: 1, event, generated_at: safeTime(at), started_at: safeTime(context.started_at), ended_at: ['result','service_stop'].includes(event) ? safeTime(at) : null, observed_at: null, job: context.job, source: context.source, call_id: context.call_id, logical_run_id: null, engine_run_id: null, schedule_version: null, first_slot: null, target_slot: null, slot_count: null, expected_slot: null, outcome: null, reason: 'started', counts: { engine: null, invocation: null }, history_status:null, result: null, ...fields };
@@ -18,7 +18,7 @@ export function publish(event, write = line => console.log(line)) {
 }
 export async function bootstrap(args = process.argv.slice(2), load = () => import('./src/local-worker.ts')) {
   const context = invocation(args[0] ?? 'serve', schedule.isPm2CollectorJob(args[0]) ? 'scheduled' : 'manual');
-  const service = ['serve','schedule'].includes(context.job);
+  const service = ['serve','schedule','catch-up'].includes(context.job);
   const observed = service || context.job !== 'unknown';
   if (observed) publish(envelope(context, service ? 'service_start' : 'start', Date.now()));
   let failure;

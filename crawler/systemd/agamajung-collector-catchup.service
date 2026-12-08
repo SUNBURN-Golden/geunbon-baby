@@ -1,0 +1,18 @@
+[Unit]
+Description=Agamajung collector missed-slot catch-up
+
+[Service]
+Type=oneshot
+# Install as a user unit for the same Linux user and PID namespace as PM2.
+WorkingDirectory=/workspace/agamajung/runtime/current
+# The canonical managed-env loader validates /home/box/.secrets/agamajung_crawler.env
+# (owner, 0600, no symlinks) instead of a second systemd EnvironmentFile path.
+ExecStart=/workspace/agamajung/runtime/current/node_modules/node/bin/node \
+  --import tsx \
+  --import /workspace/agamajung/runtime/current/crawler/load-managed-env.mjs \
+  /workspace/agamajung/runtime/current/crawler/collector-catchup.mjs catch-up
+TimeoutStartSec=0
+KillSignal=SIGTERM
+TimeoutStopSec=120
+UMask=0077
+Nice=10

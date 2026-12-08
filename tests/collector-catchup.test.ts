@@ -1,0 +1,280 @@
+import { spawnSync } from 'node:child_process';
+import { createRequire } from 'node:module';
+import { randomUUID } from 'node:crypto';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { expect, test, vi } from 'vitest';
+import { runCatchUp } from '../crawler/src/catch-up';
+import { catchUpStatus } from '../crawler/src/catch-up-status';
+import { jobDefinition } from '../crawler/src/collector-runners';
+import { dueSlots, kstTime, type CollectionJob, type JobSchedule } from '../crawler/src/collection-schedule';
+import { ScheduleState } from '../crawler/src/schedule-state';
+import { acquireRunLock, type ProcReader } from '../crawler/src/run-lock';
+import { serviceProcesses, type ProcScan } from '../crawler/src/process-identity';
+import { fixture } from './helpers/collector';
+
+const require = createRequire(import.meta.url);
+const scheduleCjs = require('../crawler/pm2-cron.cjs') as { pm2Schedules(): JobSchedule[] };
+const schedules = scheduleCjs.pm2Schedules();
+const NOW = Date.parse('2026-12-08T22:18:00+09:00');
+const watermarks: Record<CollectionJob, number> = {
+  discover: Date.parse('2026-12-03T15:20:00+09:00'),
+  collect: Date.parse('2026-12-03T15:40:00+09:00'),
+  'discover-sources': Date.parse('2026-12-03T10:05:00+09:00'),
+  'backfill-engine': Date.parse('2026-12-03T03:30:00+09:00'),
+};
+const jobs = schedules.map(schedule => schedule.job);
+
+function capture() {
+  const out: string[] = [], err: string[] = [];
+  vi.spyOn(console, 'log').mockImplementation(line => { out.push(String(line)); });
+  vi.spyOn(console, 'error').mockImplementation(line => { err.push(String(line)); });
+  const events = () => [...out, ...err].flatMap(line => {
+    try { return [JSON.parse(line) as Record<string, unknown>]; } catch { return []; }
+  });
+  return { out, err, events };
+}
+
+// Seed the last claimed slot per job so a long outage has a well-defined range.
+function seed(f: ReturnType<typeof fixture>, job: CollectionJob) {
+  const schedule = schedules.find(s => s.job === job)!;
+  const at = watermarks[job];
+  const batch = dueSlots(schedule, at)!;
+  const state = new ScheduleState(f.store);
+  const run = state.create(job, batch, null);
+  state.update(run.id, 'succeeded', 'completed', null, at);
+}
+
+function prepared() {
+  vi.stubEnv('COLLECTOR_SITE_URL', 'https://example.invalid');
+  const f = fixture();
+  f.advance(NOW - f.now());
+  for (const job of jobs) seed(f, job);
+  return f;
+}
+
+function catchUp(f: ReturnType<typeof fixture>, signal = new AbortController().signal) {
+  return runCatchUp(f.store, { signal, trusted: [], onJob: () => {} });
+}
+
+function runs(f: ReturnType<typeof fixture>, job: CollectionJob) {
+  return f.store.db.prepare('SELECT * FROM collection_schedule_runs WHERE job=? ORDER BY created_at,rowid')
+    .all(job) as Record<string, unknown>[];
+}
+
+test('a long outage merges every missed slot into one run per job and a second tick is a no-op', async () => {
+  const f = prepared();
+  const captured = capture();
+  try {
+    const expected = Object.fromEntries(jobs.map(job => {
+      const schedule = schedules.find(s => s.job === job)!;
+      return [job, dueSlots(schedule, NOW, watermarks[job])!];
+    })) as unknown as Record<CollectionJob, { first: number; target: number; count: number }>;
+
+    expect(await catchUp(f)).toEqual({ outcome: 'succeeded', reason: 'completed' });
+
+    const events = captured.events();
+    const catchUps = events.filter(e => e.event === 'catch_up');
+    expect(catchUps).toHaveLength(4);
+    for (const job of jobs) {
+      const due = expected[job];
+      expect(catchUps.find(e => e.job === job)).toMatchObject({
+        due_slot: new Date(due.target).toISOString(),
+        first_slot: new Date(due.first).toISOString(),
+        slot_count: due.count,
+        outcome: 'succeeded',
+      });
+      const jobRuns = runs(f, job);
+      expect(jobRuns).toHaveLength(2);
+      expect(jobRuns.at(-1)).toMatchObject({ status: 'succeeded', target_slot: due.target, first_slot: due.first, slot_count: due.count });
+      expect(jobRuns.at(-1)!.finished_at).toBeTypeOf('number');
+      const summary = JSON.parse(readFileSync(join(`${f.file}.schedule`, `${job}.json`), 'utf8'));
+      expect(summary.last_success_slot).toBe(kstTime(due.target));
+      const call = f.store.db.prepare("SELECT * FROM collection_schedule_calls WHERE job=? AND source='scheduled' AND outcome='succeeded' ORDER BY rowid DESC LIMIT 1").get(job) as Record<string, unknown>;
+      expect(call).toMatchObject({ expected_slot: due.target });
+      expect(call.started_at).toBeTypeOf('number');
+      expect(call.ended_at).toBeTypeOf('number');
+    }
+
+    // Frontier runs record seed submissions, never invented product counts.
+    for (const job of ['discover', 'collect', 'discover-sources'] as const) {
+      const call = f.store.db.prepare("SELECT counts FROM collection_schedule_calls WHERE job=? AND outcome='succeeded' ORDER BY rowid DESC LIMIT 1").get(job) as { counts: string };
+      const counts = JSON.parse(call.counts);
+      expect(Number.isSafeInteger(counts.invocation.frontier_seeds)).toBe(true);
+      expect(counts.invocation.frontier_seeds).toBeGreaterThan(0);
+    }
+
+    // A second tick at the same time claims no new slot.
+    captured.out.length = 0; captured.err.length = 0;
+    expect(await catchUp(f)).toEqual({ outcome: 'succeeded', reason: 'completed' });
+    expect(captured.events().filter(e => e.event === 'catch_up')).toHaveLength(0);
+    for (const job of jobs) expect(runs(f, job)).toHaveLength(2);
+  } finally { f.close(); }
+});
+
+test('a held schedule lock skips the tick without creating runs or touching scheduler.json', async () => {
+  const f = prepared();
+  const captured = capture();
+  const lock = acquireRunLock(f.store, 'schedule');
+  try {
+    expect(await catchUp(f)).toEqual({ outcome: 'skipped', reason: 'run_locked' });
+    expect(captured.events()).toContainEqual(expect.objectContaining({
+      event: 'diagnostic', reason: 'catch_up_skipped', detail: 'schedule_locked',
+    }));
+    for (const job of jobs) expect(runs(f, job)).toHaveLength(1);
+    expect(existsSync(`${f.file}.schedule/scheduler.json`)).toBe(false);
+  } finally { lock.release(); f.close(); }
+}, 20000);
+
+test('a parked deadline or halted run only reports a diagnostic instead of creating a call', async () => {
+  for (const mode of ['waiting', 'halted'] as const) {
+    const f = prepared();
+    const captured = capture();
+    try {
+      const schedule = schedules.find(s => s.job === 'discover')!;
+      const state = new ScheduleState(f.store);
+      const run = state.create('discover', dueSlots(schedule, NOW)!, null);
+      if (mode === 'waiting') state.update(run.id, 'pending', 'checkpoint_wait', NOW + 60000);
+      else state.update(run.id, 'halted', 'halted');
+      const before = f.store.db.prepare("SELECT count(*) n FROM collection_schedule_calls WHERE job='discover'").get() as { n: number };
+
+      await catchUp(f);
+
+      expect(captured.events()).toContainEqual(expect.objectContaining({
+        event: 'diagnostic', reason: 'catch_up_skipped', job: 'discover',
+        detail: mode === 'waiting' ? 'waiting_deadline' : 'halted',
+      }));
+      expect(f.store.db.prepare("SELECT count(*) n FROM collection_schedule_calls WHERE job='discover'").get()).toEqual(before);
+      expect(runs(f, 'discover')).toHaveLength(2);
+    } finally { f.close(); }
+  }
+}, 20000);
+
+test('a failed claimed slot is not retried by catch-up', async () => {
+  const f = prepared();
+  capture();
+  try {
+    const schedule = schedules.find(s => s.job === 'discover')!;
+    const state = new ScheduleState(f.store);
+    const run = state.create('discover', dueSlots(schedule, NOW)!, null);
+    state.update(run.id, 'failed', 'execution_error');
+    const before = f.store.db.prepare("SELECT count(*) n FROM collection_schedule_calls WHERE job='discover'").get() as { n: number };
+
+    await catchUp(f);
+
+    expect(f.store.db.prepare("SELECT count(*) n FROM collection_schedule_calls WHERE job='discover'").get()).toEqual(before);
+    expect(runs(f, 'discover')).toHaveLength(2);
+  } finally { f.close(); }
+}, 20000);
+
+test('ten concurrent ticks still produce exactly one run per job', async () => {
+  const f = prepared();
+  capture();
+  try {
+    await Promise.all(Array.from({ length: 10 }, () => catchUp(f)));
+    for (const job of jobs) {
+      const jobRuns = runs(f, job);
+      expect(jobRuns).toHaveLength(2);
+      expect(jobRuns.filter(run => run.status === 'succeeded')).toHaveLength(2);
+    }
+  } finally { f.close(); }
+}, 30000);
+
+test('an aborted tick claims nothing', async () => {
+  const f = prepared();
+  capture();
+  try {
+    const controller = new AbortController();
+    controller.abort();
+    expect(await catchUp(f, controller.signal)).toEqual({ outcome: 'interrupted', reason: 'shutdown' });
+    for (const job of jobs) expect(runs(f, job)).toHaveLength(1);
+  } finally { f.close(); }
+});
+
+test('a call left running by a dead process is recovered as owner_gone with no fabricated end', async () => {
+  const f = prepared();
+  const captured = capture();
+  try {
+    const schedule = schedules.find(s => s.job === 'discover')!;
+    const expected = dueSlots(schedule, NOW)!;
+    const callId = randomUUID();
+    new ScheduleState(f.store).call(callId, 'discover', 'scheduled', 'new', NOW - 1000, undefined, expected);
+
+    await catchUp(f);
+
+    const row = f.store.db.prepare('SELECT * FROM collection_schedule_calls WHERE id=?').get(callId) as Record<string, unknown>;
+    expect(row).toMatchObject({ outcome: 'interrupted', reason: 'owner_gone', ended_at: null });
+    expect(row.observed_at).toBeTypeOf('number');
+    expect(captured.events()).toContainEqual(expect.objectContaining({
+      outcome: 'interrupted', reason: 'owner_gone', ended_at: null, job: 'discover',
+    }));
+  } finally { f.close(); }
+}, 20000);
+
+test('status is read-only: a missing database creates no directory entries', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'catchup-status-'));
+  const file = join(dir, 'missing.sqlite');
+  try {
+    expect(() => catchUpStatus(file, NOW)).toThrow();
+    expect(readdirSync(dir)).toEqual([]);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('status on an existing database does not rewrite it or create scheduler state', () => {
+  const f = fixture();
+  try {
+    f.advance(NOW - f.now());
+    const before = statSync(f.file).mtimeMs;
+    const status = catchUpStatus(f.file, NOW);
+    expect(status.ok).toBe(true);
+    if (!status.ok) throw new Error(status.reason);
+    expect(status.jobs.map(job => job.job)).toEqual(jobs);
+    expect(status.findings).toContainEqual({ code: 'scheduler_state_unavailable' });
+    expect(statSync(f.file).mtimeMs).toBe(before);
+    expect(existsSync(`${f.file}.schedule`)).toBe(false);
+  } finally { f.close(); }
+});
+
+test('pm2Job:true shares the PM2 frontier adapter while backfill-engine stays local', () => {
+  vi.stubEnv('COLLECTOR_SITE_URL', 'https://example.invalid');
+  const f = fixture();
+  try {
+    expect(jobDefinition(f.store, 'discover', [], { pm2Job: true }).create(false).preview!())
+      .toEqual({ dry_run: true, frontier: true });
+    expect(jobDefinition(f.store, 'backfill-engine', [], { pm2Job: true }).create(false).preview!())
+      .toEqual({ dry_run: true });
+  } finally { f.close(); vi.unstubAllEnvs(); }
+});
+
+test('collector-catchup.mjs --status is read-only and exits 1 when the schema is unavailable', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'catchup-entry-'));
+  const file = join(dir, 'empty.sqlite');
+  writeFileSync(file, '');
+  try {
+    const result = spawnSync(process.execPath, ['--import', 'tsx', 'crawler/collector-catchup.mjs', '--status'], {
+      encoding: 'utf8', timeout: 20000, env: { ...process.env, COLLECTOR_DB: file },
+    });
+    expect(result.status).toBe(1);
+    expect(JSON.parse(result.stdout.trim())).toMatchObject({ ok: false, reason: 'schema_unavailable', dry_run: false });
+    // Read-only: the dispatcher never constructs CollectorStore, so the file is
+    // unchanged and no WAL/SHM or schedule directory appears next to it.
+    expect(statSync(file).size).toBe(0);
+    expect(readdirSync(dir)).toEqual(['empty.sqlite']);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('collector-catchup.mjs is not classified as a resident service or job', () => {
+  const decoy = 4194001;
+  const boot = '11111111-1111-1111-1111-111111111111';
+  const statLine = `123 (worker ) name) R ${Array(18).fill('0').join(' ')} 22`;
+  const read: ProcReader = path => path === '/proc/sys/kernel/random/boot_id' ? boot
+    : path === `/proc/${decoy}/cmdline` ? ['node', 'crawler/collector-catchup.mjs', 'catch-up', ''].join('\0')
+      : path === `/proc/${decoy}/stat` ? statLine
+        : (() => { throw Object.assign(new Error(), { code: 'ENOENT' }); })();
+  const scan: ProcScan = {
+    readdir: () => [String(decoy)], uid: () => process.getuid!(),
+    realpath: path => path === `/proc/${decoy}/cwd` ? '/fixture-root' : path,
+  };
+  expect(serviceProcesses('/fixture-root', read, scan)).toEqual([]);
+});

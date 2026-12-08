@@ -17,12 +17,18 @@ export function collectAdapter(pipeline:AgamajungPipeline):JobAdapter {
   const sources=pipeline.store.settings.sources.filter(s=>s.enabled&&pipeline.profile.domain_policy.sources[s.id]);
   return {enabled:sources.length>0,start:slot=>pipeline.start(slot),seed:id=>pipeline.seed(id),resume:id=>pipeline.resume(id),run:async id=>pipeline.run(id!),preview:()=>({dry_run:true,state:sources.length?'running':'finished',sources:sources.map(s=>s.id)})};
 }
-export function jobDefinition(store:CollectorStore,job:CollectionJob,trusted:Cidr[]=[]):JobDefinition {
-  if (process.env.AGAMAJUNG_PM2_JOB && (process.env.AGAMAJUNG_API_URL || process.env.COLLECTOR_SITE_URL) && job !== 'backfill-engine') {
+export function jobDefinition(store:CollectorStore,job:CollectionJob,trusted:Cidr[]=[],options:{pm2Job?:boolean}={}):JobDefinition {
+  // PM2 cron and the independent catch-up must share one adapter. Catch-up runs
+  // outside PM2, so it passes pm2Job explicitly instead of relying on the env.
+  const pm2Job=options.pm2Job??!!process.env.AGAMAJUNG_PM2_JOB;
+  if (pm2Job && (process.env.AGAMAJUNG_API_URL || process.env.COLLECTOR_SITE_URL) && job !== 'backfill-engine') {
     return { create: () => ({ enabled: true,
-      async run() { enqueueConfigured(store, offerConfig(), store.settings.sources.filter(source => source.enabled).map(source => source.origin)); },
+      async run() { return enqueueConfigured(store, offerConfig(), store.settings.sources.filter(source => source.enabled).map(source => source.origin)); },
       preview: () => ({ dry_run: true, frontier: true }),
-      result: () => ({ status: 'succeeded', reason: 'completed', output: { frontier: true } }),
+      result: output => {
+        const seeds=output&&typeof (output as {seeds?:unknown}).seeds==='number'?(output as {seeds:number}).seeds:0;
+        return { status: 'succeeded', reason: 'completed', output: { frontier: true }, counts: { frontier_seeds: seeds } };
+      },
     }) };
   }
   const scheduler=()=>new Scheduler(store,(u,m,_t,opts)=>pinnedRequest(u,m,trusted,opts));

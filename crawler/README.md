@@ -221,6 +221,37 @@ serve·discover·sync와 짧은 CLI 작업은 같은 로컬 DB를 동시에 열 
 
 건강 출력은 설정의 출처 ID·정수 건수·정해진 상태/코드만 포함합니다. URL·제목·인용·selector·핸들·가격 값은 출력하지 않습니다. 코드는 `^[a-z_]{1,40}$`만 허용하며 그 외 오류는 `error`입니다. 요약은 이번 실행의 로컬 출력으로만 남으며 Instagram 건강 로그·`sync` 스냅샷·사이트 D1에 포함하지 않습니다.
 
+### 슬롯 따라잡기
+
+PM2 cron은 정시 트리거로 유지하고, 슬롯 실행 보장은 PM2와 독립된 1회성 systemd timer가 담당합니다. 유닛 템플릿은 `crawler/systemd/agamajung-collector-catchup.{service,timer}`이며, 5분마다 `crawler/collector-catchup.mjs catch-up`을 실행합니다. catch-up은 `crawler/pm2-cron.cjs`의 `pm2Schedules()`(discover/collect/discover-sources/backfill-engine)만 따르고, 마지막으로 선점한 슬롯 이후 누락분을 작업별 1회 실행으로 병합합니다. 새 수집 상한·호출 예산·도메인 차단 목록은 추가하지 않습니다.
+
+유닛 파일은 저장소 `crawler/systemd/`에 있으므로 systemd 검색 경로로 복사한 뒤 활성화합니다. 복사하지 않으면 `enable`이 "Unit not found"로 실패합니다.
+
+```sh
+mkdir -p ~/.config/systemd/user
+install -D -m 0644 /workspace/agamajung/runtime/current/crawler/systemd/agamajung-collector-catchup.service \
+  ~/.config/systemd/user/agamajung-collector-catchup.service
+install -D -m 0644 /workspace/agamajung/runtime/current/crawler/systemd/agamajung-collector-catchup.timer \
+  ~/.config/systemd/user/agamajung-collector-catchup.timer
+systemctl --user daemon-reload
+systemctl --user enable --now agamajung-collector-catchup.timer
+systemctl --user list-timers agamajung-collector-catchup.timer
+journalctl --user -u agamajung-collector-catchup.service -n 100 --no-pager
+```
+
+timer를 활성화해도 oneshot `.service`(`[Install]` 없음)는 정상적으로 `inactive`/`static`입니다. `.timer`만 설치 근거로 봅니다. 코드 배포는 유닛을 자동 복사·교체하지 않으므로 유닛 변경 시 이 절차를 다시 수행합니다.
+
+읽기 전용 상태/미리보기는 `CollectorStore`를 만들지 않고 DB 디렉터리·migration·WAL·lock을 생성하지 않습니다. 슬롯 필드는 KST(`+09:00`)이고 `generated_at`만 UTC이고, PM2 모델에서는 `findings`의 `scheduler_state_unavailable`이 정상입니다. DB가 없거나 스키마 버전이 8 미만이면 exit 1입니다.
+
+```sh
+COLLECTOR_DB=/path/collector.sqlite node --import tsx \
+  --import ./crawler/load-managed-env.mjs ./crawler/collector-catchup.mjs --status
+COLLECTOR_DB=/path/collector.sqlite node --import tsx \
+  --import ./crawler/load-managed-env.mjs ./crawler/collector-catchup.mjs --dry-run
+```
+
+catch-up은 `${db}.schedule.lock`을 잡습니다. 락을 얻지 못하면 `catch_up_skipped`(`detail=schedule_locked`, `lock_reason=run_locked`) 진단으로 끝나며 새 call/run을 만들지 않습니다. 상주 슬롯 스케줄러(`schedule`)나 watchdog과 동시에 운영하지 마세요. 자동 배포는 enabled watchdog을 거부하고, cutover는 crawl lock과 schedule lock이 모두 해제될 때까지 기다립니다. 게이트는 슬롯 밖 기동에 `cron_gate_skipped`, 정시 기동에 `cron_gate_allowed` 진단 1줄을 stderr로 남깁니다. 실행 중 신호는 graceful abort가 아니며, 다음 호출의 `recoverCalls`가 `interrupted/owner_gone`으로 복구합니다. 성공 판정은 PM2 online이 아니라 `collection_schedule_runs`/`collection_schedule_calls`와 stdout `result`/`catch_up` 이벤트로 합니다. [슬롯·따라잡기 운영](../docs/collector/scheduling.md#독립-슬롯-따라잡기-2026-12-08)
+
 ### 외부 출처 활성화 절차
 
 1. 설정을 비공개 `COLLECTOR_CONFIG` 파일로 복사하고 대상 출처만 `enabled: true`로 설정합니다.
