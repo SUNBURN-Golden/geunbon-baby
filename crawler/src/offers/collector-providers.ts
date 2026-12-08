@@ -27,12 +27,16 @@ export function collectorProviders(store: CollectorStore, config: OfferConfig, t
   observe: (outcome: ModelOutcome) => void, options: Parameters<typeof codexClient>[0] = {}) {
   const mode = process.env.EXTRACTION_PROVIDER ?? 'auto';
   if (!['auto', 'deepseek', 'codex'].includes(mode)) throw new Error('invalid_extraction_provider');
+  const fallback = process.env.VERIFICATION_FALLBACK_PROVIDER ?? 'codex';
+  if (!['deepseek', 'codex'].includes(fallback)) throw new Error('invalid_verification_fallback_provider');
   const cli = codexClient(options);
   const http = providerClient(store, config, transport, true);
+  const deepseekHttp = providerClient(store, config, transport, true, 'deepseek');
   let cycle: string | undefined, extractionFallback: string | null = null, verificationFallback: string | null = null;
   let queue: Promise<unknown> = Promise.resolve();
 
-  const call = async (name: ProviderName, input: CompletionInput, scope: CallScope, provider: string, fallback_reason: string | null) => {
+  const call = async (name: ProviderName, input: CompletionInput, scope: CallScope, provider: string, fallback_reason: string | null,
+    via: ProviderClients = http) => {
     const row = { ...scope, role: name, provider, fallback_reason };
     let result;
     try {
@@ -43,7 +47,7 @@ export function collectorProviders(store: CollectorStore, config: OfferConfig, t
         });
         queue = task.catch(() => {});
         result = await task;
-      } else result = await http(name, input, scope);
+      } else result = await via(name, input, scope);
       const content = result.content;
       const reading = input.schema === PRODUCT_OUTPUT_SCHEMA ? parseProductReading(content) :
         input.schema === METADATA_OUTPUT_SCHEMA ? parseExtraction(content) : readProviderReading(JSON.parse(content));
@@ -76,8 +80,9 @@ export function collectorProviders(store: CollectorStore, config: OfferConfig, t
       return call(name, input, scope, CODEX_MODEL, extractionFallback);
     }
 
-    // Prefer Qwen. If both services are down, run a separate Codex completion
-    // with the original evidence and no access to the first reading.
+    // Prefer Qwen. If both services are down, run a separate completion with
+    // the original evidence and no access to the first reading. The fallback
+    // provider is Codex by default and DeepSeek when configured.
     if (!verificationFallback) {
       try { return await call(name, input, scope, PRICE_MODELS[1], null); }
       catch (error) {
@@ -85,6 +90,7 @@ export function collectorProviders(store: CollectorStore, config: OfferConfig, t
         if (!verificationFallback) throw error;
       }
     }
+    if (fallback === 'deepseek') return call(name, input, scope, PRICE_MODELS[0], verificationFallback, deepseekHttp);
     return call(name, input, scope, CODEX_MODEL, verificationFallback);
   };
   return complete;

@@ -10,7 +10,7 @@ import { enqueuePublicSource } from '../crawler/src/offers/frontier';
 import { PRODUCT_OUTPUT_SCHEMA, type ProviderClients } from '../crawler/src/offers/providers';
 import { OfferRunner } from '../crawler/src/offers/runner';
 import { TransportError, type OfferTransport } from '../crawler/src/offers/transport';
-import { CODEX_MODEL } from '../shared/deal-price-evidence';
+import { CODEX_MODEL, PRICE_MODELS } from '../shared/deal-price-evidence';
 import { api, migrate } from './helpers/deal-timestamps';
 import { temporaryOfferStore } from './helpers/offer-store';
 import { memoryD1 } from './helpers/sqlite';
@@ -159,6 +159,35 @@ test.each(['verified', 'disagreement', 'unquoted'] as const)(
     } finally { f.close(); close(); }
   },
 );
+
+test('a DeepSeek second reading passes runner capture validation', async () => {
+  const { db, close } = memoryD1();
+  vi.spyOn(Date, 'now').mockReturnValue(now);
+  const call = api(db);
+  const site = testSite(db);
+  const complete = vi.fn<ProviderClients>(async (_role, input) => {
+    const product = input.schema === PRODUCT_OUTPUT_SCHEMA;
+    const raw = JSON.parse(product ? input.user : input.user.split('\n').at(-1)!);
+    const reading = mockReading(product ? raw.text : raw.untrusted_source_data, !product);
+    const metadata = { ...emptyExtraction, seller: { value: seller, quote: seller }, offer: { value: detail, quote: detail },
+      brand: { value: 'Test brand', quote: '브랜드: Test brand' }, model: { value: 'Test model', quote: '모델: Test model' } };
+    return { content: JSON.stringify(product ? { metadata, price_reading: reading } : reading), model: PRICE_MODELS[0],
+      finish_reason: 'stop', usage: { prompt_tokens: null, completion_tokens: null, total_tokens: null } };
+  });
+  const f = setup(detail, offerHtml.replace('</article>', `<a rel="seller" href="${seller}">판매처</a></article>`), complete, site);
+  try {
+    await migrate(db);
+    const snapshot = catalogSnapshot(await fixtureCatalog(db))!;
+    f.store.db.prepare('INSERT INTO offer_catalog_snapshot VALUES (1,?,?,?)').run(snapshot.revision, JSON.stringify(snapshot), now);
+    const { scope } = await verifiedFixture();
+    expect((await call(scopesPath, { observed_at: checkedAt, scopes: [scope] })).status).toBe(200);
+    await f.runner.tick();
+    expect(await db.prepare('SELECT deal_price_krw,list_price_krw,ends_at FROM deals').first()).toEqual({
+      deal_price_krw: 390000, list_price_krw: 430000, ends_at: endsAt,
+    });
+    expect(complete).toHaveBeenCalledTimes(4); // Two offer and two official reads.
+  } finally { f.close(); close(); }
+});
 
 test('a site-approved scope survives source backoff and stale or empty snapshot writes', async () => {
   const { db, close } = memoryD1();

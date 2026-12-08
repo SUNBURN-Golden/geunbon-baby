@@ -1,5 +1,5 @@
-import { CODEX_MODEL, COLLECTOR_PRICE_VERIFIER, PRICE_MODELS, filterOfferCapture, PRICE_VERIFIER, assessPriceEvidence, configurationFields, digest, httpsSource, readProviderReading,
-  type Capture, type OfficialApproval, type PriceEvidence, type PurchaseLinkEvidence, type ReaderPair, type SourceReadings } from '../../../shared/deal-price-evidence';
+import { COLLECTOR_PRICE_VERIFIER, PRICE_MODELS, filterOfferCapture, PRICE_VERIFIER, assessPriceEvidence, configurationFields, digest, httpsSource, readProviderReading,
+  validReaderModel, type Capture, type OfficialApproval, type PriceEvidence, type PurchaseLinkEvidence, type ReaderPair, type SourceReadings } from '../../../shared/deal-price-evidence';
 import { preparePage, type PreparedPage } from '../deepseek-web/page-content';
 import type { DeepSeekClient, DeepSeekUsage } from '../deepseek-web/types';
 import { officialProductText } from './official-product';
@@ -90,7 +90,7 @@ export function createPriceVerifier(deps: VerifierDependencies) {
         if (i === 1 && deps.collectorReaders && !readings[0]) break;
         try {
           const response = await complete(i, { system, user, ...(deps.collectorReaders ? { schema: PRICE_OUTPUT_SCHEMA } : {}) });
-          if (response.model !== PRICE_MODELS[i] && !(deps.collectorReaders && response.model === CODEX_MODEL)) throw new Error('provider_model_mismatch');
+          if (deps.collectorReaders ? !validReaderModel(i, response.model) : response.model !== PRICE_MODELS[i]) throw new Error('provider_model_mismatch');
           if (response.finish_reason && response.finish_reason !== 'stop') throw new Error('provider_incomplete_output');
           readings[i] = readProviderReading(JSON.parse(response.content));
           if (!readings[i]) evidence.failed = 'provider_retryable';
