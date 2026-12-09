@@ -5,7 +5,13 @@ export const PRICE_VERIFIER = 'deal-prices@2';
 export const PRICE_MODELS = ['deepseek-flash', 'qwen4-max-preview'] as const;
 export const COLLECTOR_PRICE_VERIFIER = 'deal-prices@3';
 export const CODEX_MODEL = 'gpt-6.2-sol';
-export type ReaderPair = [typeof PRICE_MODELS[0] | typeof CODEX_MODEL | null, typeof PRICE_MODELS[1] | typeof CODEX_MODEL | null];
+export type Reader = typeof PRICE_MODELS[0] | typeof PRICE_MODELS[1] | typeof CODEX_MODEL;
+// Slot 0 is the extraction reader. Slot 1 is the independent verification
+// reader: Qwen normally, DeepSeek or Codex when Qwen is unavailable.
+export type ReaderPair = [typeof PRICE_MODELS[0] | typeof CODEX_MODEL | null, Reader | null];
+export function validReaderModel(index: number, model: unknown): model is Reader {
+  return model === CODEX_MODEL || model === PRICE_MODELS[index] || index === 1 && model === PRICE_MODELS[0];
+}
 export const OFFICIAL_PRICE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 export const PRICE_TEXT_LIMIT = 3600;
 export const configurationFields = ['brand', 'model', 'generation', 'option', 'quantity', 'bundle'] as const;
@@ -179,7 +185,7 @@ export async function parsePriceEvidence(value: unknown, takeOfferUrls = false):
     for (const kind of ['offer', 'official'] as const) {
       const source = evidence[kind], models = value.models[kind];
       if (source === null ? models !== null : !Array.isArray(models) || models.length !== 2 ||
-        models.some((model, i) => source.readings[i] === null ? model !== null : model !== PRICE_MODELS[i] && model !== CODEX_MODEL)) return null;
+        models.some((model, i) => source.readings[i] === null ? model !== null : !validReaderModel(i, model))) return null;
     }
   } else return null;
   if (evidence.offer && evidence.offer.source.url !== evidence.offer_url ||

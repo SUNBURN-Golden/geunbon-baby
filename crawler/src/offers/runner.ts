@@ -2,8 +2,8 @@ import { setTimeout as wait } from 'node:timers/promises';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { OFFER_FRESHNESS_MS, PROMOTE_OFFER, offerRegionDigest, offerUrl, sellerHandle, type OfferPayload, type VerifiedOffer } from '../../../shared/verified-offer';
-import { CODEX_MODEL, PRICE_MODELS, digest, hasLabeledPrice, identityToken, instant, isOfficialPriceScope, matchingVariant, purchaseListingPeriod, purchaseListingUrl,
-  readProviderReading, supportedMetadataAmount, validPurchaseLink, visibleSellerHandle,
+import { digest, hasLabeledPrice, identityToken, instant, isOfficialPriceScope, matchingVariant, purchaseListingPeriod, purchaseListingUrl,
+  readProviderReading, supportedMetadataAmount, validPurchaseLink, validReaderModel, visibleSellerHandle,
   type OfficialPriceScope, type PurchaseLinkEvidence } from '../../../shared/deal-price-evidence';
 import { pangpangPost } from '../../lib/external/pangpang';
 import { RETAIL_RECHECK_POLL_MS, runRetailRecheck } from '../deal-prices/retail-recheck';
@@ -188,7 +188,7 @@ export class OfferRunner {
     if (cached) return cached;
     const response = await this.complete(role, input, { ...scope, evidence: regionDigest ? 'offer' : 'official' });
     const reading = regionDigest ? parseProductReading(response.content) : readProviderReading(JSON.parse(response.content));
-    if (!reading || response.model !== PRICE_MODELS[index] && response.model !== CODEX_MODEL ||
+    if (!reading || !validReaderModel(index, response.model) ||
         response.finish_reason && response.finish_reason !== 'stop') throw new Error('offer_capture_reading_invalid');
     if (this.captureReadings.size >= PRODUCT_CACHE_LIMIT) this.captureReadings.delete(this.captureReadings.keys().next().value!);
     this.captureReadings.set(key, response);
