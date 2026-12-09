@@ -12,27 +12,50 @@ export type ModelOutcome = CallScope & {
   error: string | null; tokens: number | null;
 };
 
-const unavailable = new Set(['offer_provider_unavailable', 'offer_provider_network', 'offer_provider_timeout', 'source_backoff']);
+type VerificationProvider = 'qwen' | 'deepseek' | 'codex';
+const verificationProviders: readonly VerificationProvider[] = ['qwen', 'deepseek', 'codex'];
+const retryableUnavailable = new Set(['offer_provider_unavailable', 'offer_provider_network', 'offer_provider_timeout', 'source_backoff']);
+const codexUnavailable = new Set(['codex_unavailable', 'codex_timeout', 'codex_spawn']);
 function retryReason(provider: 'deepseek' | 'qwen', error: unknown) {
   if (!(error instanceof ProviderFailure)) return null;
   if (error.status && (provider === 'qwen' || [401, 402, 403, 429].includes(error.status) || error.status >= 500)) {
     return provider + '_' + error.status;
   }
-  if (unavailable.has(error.code)) return provider + '_' + error.code.replace('offer_provider_', '');
+  if (retryableUnavailable.has(error.code)) return provider + '_' + error.code.replace('offer_provider_', '');
   if (provider === 'qwen' && error.code === 'offer_provider_budget') return 'qwen_budget';
   return null;
+}
+function verificationRetryReason(provider: VerificationProvider, error: unknown) {
+  if (provider === 'codex') {
+    return error instanceof ProviderFailure && codexUnavailable.has(error.code) ? error.code : null;
+  }
+  return retryReason(provider, error);
+}
+// The verification chain is ordered from the primary reader to the last
+// resort. Each entry is an independent completion over the original evidence.
+function verificationChain() {
+  const configured = process.env.VERIFICATION_PROVIDER_CHAIN ?? verificationProviders.join(',');
+  const chain = configured.split(',').map(provider => provider.trim().toLowerCase());
+  if (chain.some(provider => !verificationProviders.includes(provider as VerificationProvider)) ||
+      new Set(chain).size !== chain.length) throw new Error('invalid_verification_provider_chain');
+  return chain as VerificationProvider[];
 }
 
 export function collectorProviders(store: CollectorStore, config: OfferConfig, transport: OfferTransport,
   observe: (outcome: ModelOutcome) => void, options: Parameters<typeof codexClient>[0] = {}) {
   const mode = process.env.EXTRACTION_PROVIDER ?? 'auto';
   if (!['auto', 'deepseek', 'codex'].includes(mode)) throw new Error('invalid_extraction_provider');
-  const fallback = process.env.VERIFICATION_FALLBACK_PROVIDER ?? 'codex';
-  if (!['deepseek', 'codex'].includes(fallback)) throw new Error('invalid_verification_fallback_provider');
+  const chain = verificationChain();
   const cli = codexClient(options);
   const http = providerClient(store, config, transport, true);
   const deepseekHttp = providerClient(store, config, transport, true, 'deepseek');
-  let cycle: string | undefined, extractionFallback: string | null = null, verificationFallback: string | null = null;
+  const readers: Record<VerificationProvider, { model: string; via: ProviderClients }> = {
+    qwen: { model: PRICE_MODELS[1], via: http },
+    deepseek: { model: PRICE_MODELS[0], via: deepseekHttp },
+    codex: { model: CODEX_MODEL, via: http },
+  };
+  let cycle: string | undefined, extractionFallback: string | null = null;
+  let verificationSkipped = new Map<VerificationProvider, { reason: string; code: string }>();
   let queue: Promise<unknown> = Promise.resolve();
 
   const call = async (name: ProviderName, input: CompletionInput, scope: CallScope, provider: string, fallback_reason: string | null,
@@ -66,7 +89,8 @@ export function collectorProviders(store: CollectorStore, config: OfferConfig, t
   const complete: ProviderClients = async (name, input, scope) => {
     if (cycle !== scope.cycle) {
       cycle = scope.cycle;
-      extractionFallback = verificationFallback = null;
+      extractionFallback = null;
+      verificationSkipped = new Map();
     }
     if (name === 'extraction') {
       if (mode === 'codex') return call(name, input, scope, CODEX_MODEL, 'codex_forced');
@@ -80,18 +104,29 @@ export function collectorProviders(store: CollectorStore, config: OfferConfig, t
       return call(name, input, scope, CODEX_MODEL, extractionFallback);
     }
 
-    // Prefer Qwen. If both services are down, run a separate completion with
-    // the original evidence and no access to the first reading. The fallback
-    // provider is Codex by default and DeepSeek when configured.
-    if (!verificationFallback) {
-      try { return await call(name, input, scope, PRICE_MODELS[1], null); }
-      catch (error) {
-        verificationFallback = input.signal?.aborted ? null : retryReason('qwen', error);
-        if (!verificationFallback) throw error;
+    // Try the configured verification readers in order. A reader that is
+    // unavailable is remembered for the rest of the cycle, so later products
+    // start at the first reader still worth calling. Every attempt is a
+    // separate completion over only the original evidence; no reading is
+    // passed on, so the two readings stay independent.
+    const skipped: string[] = [];
+    for (const provider of chain) {
+      const remembered = verificationSkipped.get(provider);
+      if (remembered) { skipped.push(remembered.reason); continue; }
+      const { model, via } = readers[provider];
+      try {
+        return await call(name, input, scope, model, skipped.length ? skipped.join('>') : null, via);
+      } catch (error) {
+        const reason = input.signal?.aborted ? null : verificationRetryReason(provider, error);
+        if (!reason) throw error;
+        verificationSkipped.set(provider, {
+          reason, code: error instanceof ProviderFailure ? error.code : 'offer_provider_unavailable',
+        });
+        skipped.push(reason);
       }
     }
-    if (fallback === 'deepseek') return call(name, input, scope, PRICE_MODELS[0], verificationFallback, deepseekHttp);
-    return call(name, input, scope, CODEX_MODEL, verificationFallback);
+    const last = verificationSkipped.get(chain[chain.length - 1]);
+    throw new ProviderFailure(last?.code ?? 'offer_provider_unavailable', false);
   };
   return complete;
 }

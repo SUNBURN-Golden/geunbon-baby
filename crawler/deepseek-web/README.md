@@ -15,8 +15,9 @@ Instagram·Threads **로그인/팔로/스크래핑 없음**. 기존 `PoliteFetch
 `run.mjs daemon`과 `once`에서 `EXTRACTION_PROVIDER=auto`가 기본값입니다. DeepSeek가 401, 402, 403, 429, 5xx를 반환하거나 연결, 타임아웃, 서버 백오프로 호출할 수 없으면 현재 사이클의 추출을 Codex로 전환합니다. 다음 시간 단위 사이클에 DeepSeek를 다시 시도합니다. 서버가 보낸 유효한 `Retry-After`가 남아 있으면 만료될 때까지 기다립니다.
 
 - `EXTRACTION_PROVIDER=codex`는 추출을 Codex로 지정합니다. `EXTRACTION_PROVIDER=deepseek`는 추출을 DeepSeek로 지정하며, DeepSeek가 실패해도 Codex로 대체하지 않습니다(대체 없이 해당 호출이 실패하고 다음 사이클에 다시 시도합니다). `auto`에서만 Codex 대체가 일어납니다.
-- 두 번째(검증) 판독은 Qwen을 우선합니다. Qwen을 사용할 수 없을 때의 대체 모델은 `VERIFICATION_FALLBACK_PROVIDER`로 정합니다: `codex`(미설정 시 기본값) 또는 `deepseek`. `deepseek`이면 Codex를 호출하지 않고 DeepSeek가 원문 증거만으로 별도 판독합니다. 첫 번째 판독 결과는 두 번째 판독에 전달되지 않습니다. 가격·마감일·구성·공식 정가·페이지 재확인 규칙은 두 판독에 모두 적용됩니다.
-- 검증 대체 DeepSeek 호출은 검증 역할의 예산(`offers.json`의 `providers.verification`)으로 집계되고, 요청 파라미터는 DeepSeek 추출 프로필을 사용합니다. 운영에서 Codex 호출을 없애려면 `EXTRACTION_PROVIDER=deepseek`, `VERIFICATION_FALLBACK_PROVIDER=deepseek`를 설정합니다.
+- 두 번째(검증) 판독은 `VERIFICATION_PROVIDER_CHAIN`(기본 `qwen,deepseek,codex`) 순서로 시도합니다. Qwen을 사용할 수 없으면(백오프, 401·402·403·429·5xx, 네트워크, 타임아웃 등) DeepSeek가, DeepSeek도 사용할 수 없으면 Codex가 원문 증거만으로 별도 판독합니다. 각 판독은 독립적이며 앞 판독 결과를 받지 않습니다. 가격·마감일·구성·공식 정가·페이지 재확인 규칙은 두 판독에 모두 적용됩니다.
+- 같은 사이클에서 사용 불가로 확인된 판독기는 다음 상품에서 다시 호출하지 않습니다. `fallback_reason`에는 실제 판독 전에 건너뛴 단계가 `>`로 이어지며(예: `qwen_unavailable>deepseek_402`), `verification_provider`에는 실제로 판독한 모델이 기록됩니다.
+- 검증 대체 DeepSeek 호출은 검증 역할의 예산(`offers.json`의 `providers.verification`)으로 집계되고, 요청 파라미터는 DeepSeek 추출 프로필을 사용합니다. 운영에서 Codex 호출을 없애려면 `EXTRACTION_PROVIDER=deepseek`, `VERIFICATION_PROVIDER_CHAIN=qwen,deepseek`를 설정합니다.
 - Codex CLI는 `PATH` 또는 `CODEX_OFFER_BINARY`로 지정합니다. `gpt-6.2-sol`을 `high` 추론 수준으로 사용하고, 캡처한 텍스트만 전달합니다. 검색과 셸을 비활성화하며 한 번에 한 호출을 실행합니다. 10분이 지나거나 데몬을 중지하면 자식 프로세스를 종료합니다.
 - `offers.json`의 추출·검증 프로필별 예산은 해당 역할의 HTTP 호출과 Codex 호출을 합산합니다. SQLite 사용량 기록에서는 모델별 호출·토큰을 집계합니다. 사용량 미확인 호출에는 예약 토큰을 적용합니다.
 - `heartbeat.json`과 `offer-heartbeat.json`에는 현재 사이클의 모델, 폴백 사유, 후보·추출·전송·등록 수와 모델 사용량이 나옵니다. `cycle-audit.jsonl`은 첫 후보 처리 시점과 사이클 종료 시점을, `outcomes.jsonl`은 개별 호출 및 판독 결과를 기록합니다. 공구 데몬 행은 `collector: "offers"`로 확인할 수 있습니다.
