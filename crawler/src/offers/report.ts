@@ -1,8 +1,13 @@
 import { closeSync, constants, openSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { CODEX_MODEL } from '../../../shared/deal-price-evidence';
+import { CODEX_MODEL, PRICE_MODELS } from '../../../shared/deal-price-evidence';
 import { safePath } from '../deepseek-web/atomic-state';
 import type { ModelOutcome } from './collector-providers';
+
+// Report the provider that produced the verification reading, not its raw
+// model ID: Codex and DeepSeek fallbacks use distinctive model names.
+const verificationProvider = (model: string | null) =>
+  model === CODEX_MODEL ? 'codex' : model === PRICE_MODELS[0] ? 'deepseek' : model;
 
 type Count = 'candidates' | 'items_extracted' | 'items_sent_to_review' | 'items_eligible' | 'items_published'
   | 'sources_scanned' | 'sources_claimed' | 'regions_seen';
@@ -81,7 +86,7 @@ export class OfferReport {
       this.verificationReason = fallback_reason ?? this.verificationReason;
     }
     this.append('outcomes.jsonl', { type: 'model_call', role, provider, fallback_reason, attempted, error, tokens, product, evidence,
-      ...(role === 'verification' ? { verification_provider: provider === CODEX_MODEL ? 'codex' : provider, verification_reason: fallback_reason } : {}) });
+      ...(role === 'verification' ? { verification_provider: verificationProvider(provider), verification_reason: fallback_reason } : {}) });
   }
 
   product(product: string, extracted: boolean, gates: string[]) {
@@ -91,7 +96,7 @@ export class OfferReport {
   private summary() {
     const totals = Object.values(this.models);
     return { cycle_id: 'offers:' + this.run + ':' + this.cycle, ...this.counts, provider: this.provider,
-      fallback_reason: this.fallback, verification_provider: this.verification === CODEX_MODEL ? 'codex' : this.verification,
+      fallback_reason: this.fallback, verification_provider: verificationProvider(this.verification),
       verification_reason: this.verificationReason, providers: structuredClone(this.models), provider_errors: { ...this.errors },
       fetch_errors: { ...this.fetchErrors },
       codex_calls_attempted: this.models[CODEX_MODEL]?.attempted ?? 0, codex_calls_succeeded: this.models[CODEX_MODEL]?.succeeded ?? 0,

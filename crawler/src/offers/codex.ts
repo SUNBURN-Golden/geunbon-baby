@@ -8,8 +8,11 @@ import { usageFrom } from '../deepseek-web/client';
 import type { DeepSeekClient } from '../deepseek-web/types';
 
 export const CODEX_TIMEOUT_MS = 10 * 60_000;
+export const CODEX_REASONING_EFFORTS = ['minimal', 'low', 'medium', 'high'] as const;
+export type CodexReasoningEffort = typeof CODEX_REASONING_EFFORTS[number];
 const envNames = ['HOME', 'PATH', 'LANG', 'LC_ALL', 'CODEX_HOME', 'OPENAI_API_KEY', 'CODEX_API_KEY', 'SSL_CERT_FILE', 'SSL_CERT_DIR'];
-export function codexClient({ binary = 'codex', timeout = CODEX_TIMEOUT_MS } = {}): DeepSeekClient['complete'] {
+export function codexClient({ binary = 'codex', timeout = CODEX_TIMEOUT_MS, reasoningEffort = 'high' }:
+  { binary?: string; timeout?: number; reasoningEffort?: CodexReasoningEffort } = {}): DeepSeekClient['complete'] {
   return async ({ system, user, schema, signal }) => {
     if (signal?.aborted) throw new Error('offer_provider_cancelled');
     if (!schema) throw new Error('codex_schema_missing');
@@ -21,7 +24,7 @@ export function codexClient({ binary = 'codex', timeout = CODEX_TIMEOUT_MS } = {
       if (signal?.aborted) throw new Error('offer_provider_cancelled');
       let usage = usageFrom({});
       await new Promise<void>((resolve, reject) => {
-        const child = spawn(binary, ['exec', '-m', CODEX_MODEL, '-c', 'model_reasoning_effort=high',
+        const child = spawn(binary, ['exec', '-m', CODEX_MODEL, '-c', `model_reasoning_effort=${reasoningEffort}`,
           '--sandbox', 'read-only', '--skip-git-repo-check', '--ignore-user-config', '--ephemeral',
           '-c', 'web_search=disabled', '--disable', 'shell_tool', '--enable', 'skip_host_skill_discovery',
           '--output-schema', schemaPath, '-o', output, '--json', '-'],
