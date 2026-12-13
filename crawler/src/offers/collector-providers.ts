@@ -1,7 +1,7 @@
 import { CODEX_MODEL, PRICE_MODELS, readProviderReading } from '../../../shared/deal-price-evidence';
 import type { CollectorStore } from '../store';
 import { isGlobalEmergencyStop } from '../deepseek-web/domain-policy';
-import { codexClient, CODEX_TIMEOUT_MS } from './codex';
+import { codexClient, CODEX_REASONING_EFFORTS, CODEX_TIMEOUT_MS, type CodexReasoningEffort } from './codex';
 import type { OfferConfig, ProviderName } from './config';
 import { METADATA_OUTPUT_SCHEMA, parseExtraction } from './evidence';
 import { accountCodex, parseProductReading, PRODUCT_OUTPUT_SCHEMA, ProviderFailure, providerClient, type CallScope, type CompletionInput, type ProviderClients } from './providers';
@@ -13,7 +13,7 @@ export type ModelOutcome = CallScope & {
 };
 
 type VerificationProvider = 'qwen' | 'deepseek' | 'codex';
-const verificationProviders: readonly VerificationProvider[] = ['qwen', 'deepseek', 'codex'];
+const verificationProviders: readonly VerificationProvider[] = ['qwen', 'codex', 'deepseek'];
 const retryableUnavailable = new Set(['offer_provider_unavailable', 'offer_provider_network', 'offer_provider_timeout', 'source_backoff']);
 const codexUnavailable = new Set(['codex_unavailable', 'codex_timeout', 'codex_spawn']);
 function retryReason(provider: 'deepseek' | 'qwen', error: unknown) {
@@ -40,6 +40,13 @@ function verificationChain() {
       new Set(chain).size !== chain.length) throw new Error('invalid_verification_provider_chain');
   return chain as VerificationProvider[];
 }
+// Verification reads with a lighter Codex reasoning level than extraction;
+// the model id stays the same, so evidence model allowlists are unaffected.
+function verificationCodexEffort(): CodexReasoningEffort {
+  const effort = (process.env.VERIFICATION_CODEX_REASONING_EFFORT ?? 'medium').trim().toLowerCase();
+  if (!CODEX_REASONING_EFFORTS.includes(effort as CodexReasoningEffort)) throw new Error('invalid_verification_codex_reasoning_effort');
+  return effort as CodexReasoningEffort;
+}
 
 export function collectorProviders(store: CollectorStore, config: OfferConfig, transport: OfferTransport,
   observe: (outcome: ModelOutcome) => void, options: Parameters<typeof codexClient>[0] = {}) {
@@ -47,6 +54,7 @@ export function collectorProviders(store: CollectorStore, config: OfferConfig, t
   if (!['auto', 'deepseek', 'codex'].includes(mode)) throw new Error('invalid_extraction_provider');
   const chain = verificationChain();
   const cli = codexClient(options);
+  const verificationCli = codexClient({ ...options, reasoningEffort: verificationCodexEffort() });
   const http = providerClient(store, config, transport, true);
   const deepseekHttp = providerClient(store, config, transport, true, 'deepseek');
   const readers: Record<VerificationProvider, { model: string; via: ProviderClients }> = {
@@ -66,7 +74,8 @@ export function collectorProviders(store: CollectorStore, config: OfferConfig, t
       if (provider === CODEX_MODEL) {
         const task = queue.then(() => {
           if (input.signal?.aborted || isGlobalEmergencyStop(store)) throw new ProviderFailure('offer_provider_cancelled', false);
-          return accountCodex(store, config, name, input, scope, options.timeout ?? CODEX_TIMEOUT_MS, cli);
+          return accountCodex(store, config, name, input, scope, options.timeout ?? CODEX_TIMEOUT_MS,
+            name === 'extraction' ? cli : verificationCli);
         });
         queue = task.catch(() => {});
         result = await task;
