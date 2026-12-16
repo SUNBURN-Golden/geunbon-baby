@@ -230,3 +230,25 @@ test.each([undefined, '', 'a'.repeat(23), ` ${valid.COLLECTOR_STATUS_TOKEN}`, `$
   expect(JSON.parse(text)).toEqual({ error: 'status_token_config' });
   noSecrets(text);
 });
+
+test('supply status requires admin credentials and logs only the returned metrics and flags', async () => {
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const path = 'admin/supply-status';
+  for (const token of [undefined, valid.INGEST_TOKEN, valid.COLLECTOR_STATUS_TOKEN]) {
+    await expectResponse(await call(path, token), 401);
+  }
+  expect(renderToStaticMarkup(await page())).not.toContain('공구 공급 현황');
+  expect(warn).not.toHaveBeenCalled();
+  const response = await call(path, valid.ADMIN_TOKEN);
+  await expectResponse(response.clone(), 200);
+  const { data } = await response.json<{ data: Record<string, unknown> }>();
+  expect(data).toMatchObject({
+    live_deals: 0, expiring_within_6h: 0, last_verification_success_at: null,
+    alerts: { low_supply: true, evidence_expiring: false, stale_verification: true },
+  });
+  expect(warn).toHaveBeenCalledExactlyOnceWith(JSON.stringify({ event: 'deal_supply_alert', ...data }));
+  context.cookie = await issueAdminSession(valid.ADMIN_TOKEN!);
+  const html = renderToStaticMarkup(await page());
+  expect(html).toContain('공구 공급 현황');
+  expect(html).toContain('진행 중인 공구 부족');
+});

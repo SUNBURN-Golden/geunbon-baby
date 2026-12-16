@@ -4,6 +4,7 @@ import { verifiedDealsCopy } from '../../lib/copy/deals.ko';
 import { homeCopy } from '../../lib/copy/home.ko';
 import { isPlaceholderSeller } from '../../lib/alert-target';
 import { sellersCopy as copy } from '../../lib/copy/sellers.ko';
+import { supplyStatus } from '../../lib/supply-monitor';
 import { collectionStatus } from '../../lib/collection-status';
 import { STATUSES, LABELS } from '../../shared/collection-schema';
 import { DealImage } from '../deals/_image';
@@ -170,7 +171,14 @@ export default async function Admin({ searchParams }: { searchParams: Promise<Ad
   if (!await authenticated()) return <main className="page narrow"><p className="eyebrow">PRIVATE REVIEW DESK</p><h1>관리자 검수</h1>{error && <p role="alert">인증에 실패했습니다.</p>}<form action={login}><label>ADMIN_TOKEN<input name="token" type="password" required autoComplete="off"/></label><button>안전하게 들어가기</button></form></main>;
   const { state, invalid } = parseAdminNavigation(params);
   const { deal, deal_status, deal_cursor } = state;
-  const db = environment().DB;
+  const env = environment();
+  const db = env.DB;
+  const supply = await supplyStatus(db, env).catch(() => null);
+  const warnings = supply ? [
+    supply.alerts.low_supply && '진행 중인 공구 부족',
+    supply.alerts.evidence_expiring && '가격 근거 만료 임박',
+    supply.alerts.stale_verification && '최근 검증 성공 기록 없음',
+  ].filter(Boolean) : [];
   let collector: CollectorLoad;
   try { collector = { kind: 'loaded', data: await collectionStatus(db) }; }
   catch { collector = { kind: 'failed' }; }
@@ -191,7 +199,18 @@ export default async function Admin({ searchParams }: { searchParams: Promise<Ad
     dealPage = await adminDealsPage(db, { status: dealStatus, limit: 20, cursor: deal_cursor });
   }
   const percent = (c: number) => `${Math.round(c * 100)}%`;
-  return <main className="page"><h1>게시 전 검수</h1><section><h2>로컬 수집함 현황</h2>{collector.kind === 'failed' ? <p role="alert">수집 현황을 불러오지 못했습니다. 잠시 후 새로고침해 주세요. 문제가 계속되면 운영자에게 문의하세요.</p> : !collector.data.synced ? <p>미동기화</p> : collector.data.workers.map(w => <article key={w.snapshot.worker_id}><p>{w.snapshot.worker_id} · {w.stale ? '동기화 지연' : '동기화됨'}</p><ul>{STATUSES.map(s => <li key={s}>{LABELS[s]}: {w.snapshot.counts[s]}</li>)}</ul><p>생성 {w.snapshot.generated_at} · 수신 {w.received_at}</p><p>공개 대기는 실제 게시를 실행하지 않습니다.</p></article>)}</section><form action={logout}><button>로그아웃</button></form>{error && <p role="alert">{error === 'review_conflict' ? '검수 상태가 변경되었습니다. 다른 요청에서 이미 승인 또는 반려했습니다. 새로고침 후 현재 상태를 확인하세요.' : error === 'deal' ? '공구 정정·철회에 실패했습니다. 입력값을 확인하세요.' : error === 'deal_conflict' ? '다른 관리자가 먼저 변경했거나 이미 처리된 요청입니다. 새로고침 후 다시 확인하세요.' : error === 'deal_evidence' ? homeCopy.review.failed : error === 'seller' ? '판매자 등록·증빙 처리에 실패했습니다. 입력값·계정 검수 확인·기존 연결을 확인하세요.' : error === 'history' ? copy.operationError : '검수 처리에 실패했습니다. 입력값 및 이미 처리된 항목인지 확인하세요.'}</p>}<p>수집 원문을 직접 확인한 뒤 모델·판매자·정확한 가격·일정을 지정하세요. 불명확한 가격은 비워 두세요. 판매자가 등록되어 있지 않으면 게시할 수 없습니다.</p><section aria-label="자동 게시 보류"><h2>자동 게시 보류</h2>
+  return <main className="page"><h1>게시 전 검수</h1>
+    <article aria-label="공구 공급 현황">
+      <h2>공구 공급 현황</h2>
+      {supply ? <>
+        <p>진행 중인 공개 공구 <strong>{supply.live_deals}건</strong> · 6시간 내 가격 근거 만료 <strong>{supply.expiring_within_6h}건</strong></p>
+        <p>마지막 검증 성공 {supply.last_verification_success_at
+          ? new Date(supply.last_verification_success_at).toLocaleString('ko-KR', { timeZone: 'Asia/Seoul' }) + ' (한국 시간)'
+          : '기록 없음'}</p>
+        {warnings.length > 0 && <p role="alert">{warnings.join(' · ')}</p>}
+      </> : <p role="alert">공구 공급 현황을 불러오지 못했습니다.</p>}
+    </article>
+    <section><h2>로컬 수집함 현황</h2>{collector.kind === 'failed' ? <p role="alert">수집 현황을 불러오지 못했습니다. 잠시 후 새로고침해 주세요. 문제가 계속되면 운영자에게 문의하세요.</p> : !collector.data.synced ? <p>미동기화</p> : collector.data.workers.map(w => <article key={w.snapshot.worker_id}><p>{w.snapshot.worker_id} · {w.stale ? '동기화 지연' : '동기화됨'}</p><ul>{STATUSES.map(s => <li key={s}>{LABELS[s]}: {w.snapshot.counts[s]}</li>)}</ul><p>생성 {w.snapshot.generated_at} · 수신 {w.received_at}</p><p>공개 대기는 실제 게시를 실행하지 않습니다.</p></article>)}</section><form action={logout}><button>로그아웃</button></form>{error && <p role="alert">{error === 'review_conflict' ? '검수 상태가 변경되었습니다. 다른 요청에서 이미 승인 또는 반려했습니다. 새로고침 후 현재 상태를 확인하세요.' : error === 'deal' ? '공구 정정·철회에 실패했습니다. 입력값을 확인하세요.' : error === 'deal_conflict' ? '다른 관리자가 먼저 변경했거나 이미 처리된 요청입니다. 새로고침 후 다시 확인하세요.' : error === 'deal_evidence' ? homeCopy.review.failed : error === 'seller' ? '판매자 등록·증빙 처리에 실패했습니다. 입력값·계정 검수 확인·기존 연결을 확인하세요.' : error === 'history' ? copy.operationError : '검수 처리에 실패했습니다. 입력값 및 이미 처리된 항목인지 확인하세요.'}</p>}<p>수집 원문을 직접 확인한 뒤 모델·판매자·정확한 가격·일정을 지정하세요. 불명확한 가격은 비워 두세요. 판매자가 등록되어 있지 않으면 게시할 수 없습니다.</p><section aria-label="자동 게시 보류"><h2>자동 게시 보류</h2>
     {offerReview?.data.length ? offerReview.data.map(row => <article className="seller" key={row.id}>
       <h3>{row.title}</h3><p><a href={row.source_url} rel="noopener noreferrer">원문 확인</a></p>
       <ul>{row.gates.map(gate => <li key={gate}>{gate}</li>)}</ul>

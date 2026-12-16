@@ -10,7 +10,8 @@ import { all, environment, type Env } from '../lib/db';
 import { activeDealCount, activeDealPreview, dealSelect, endedDealCount, lifecycleDeals, modelDealSummaries, publicDealOptions, type DealWithContext } from '../lib/deals';
 import { recordBackfill } from '../lib/deal-price-review';
 import { homeDeals } from '../lib/home-deals';
-import { digest } from '../shared/deal-price-evidence';
+import { supplyStatus } from '../lib/supply-monitor';
+import { digest, OFFICIAL_PRICE_MAX_AGE_MS } from '../shared/deal-price-evidence';
 import { closureEvidence, unavailablePriceEvidence } from '../crawler/src/deal-prices/verify';
 import { detectSourceEnded } from '../lib/promote-external';
 import { publicDealEligibility, verifiedDealIndexSql, verifiedStartColumnSql } from '../lib/verified-deal-sql';
@@ -150,6 +151,17 @@ test('only approved current evidence produces public cards, counts, feeds, histo
     }
     expect((await activeDealPreview(db, Date.now())).map(deal => deal.id)).toEqual([high.id, normal.id]);
     expect(await activeDealCount(db, Date.now())).toBe(2);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const expiry = Date.now() + OFFICIAL_PRICE_MAX_AGE_MS;
+    const windowStart = expiry - 6 * 3_600_000;
+    const config = { SUPPLY_LOW_THRESHOLD: '1', SUPPLY_STALE_VERIFICATION_HOURS: '24' };
+    expect(await supplyStatus(db, config, windowStart - 1)).toMatchObject({
+      live_deals: 2, expiring_within_6h: 0, last_verification_success_at: checkedAt,
+    });
+    expect(warn).not.toHaveBeenCalled();
+    expect(await supplyStatus(db, config, windowStart)).toMatchObject({ live_deals: 2, expiring_within_6h: 2 });
+    expect(await supplyStatus(db, config, expiry)).toMatchObject({ live_deals: 0, expiring_within_6h: 0 });
+    warn.mockRestore();
     expect((await modelDealSummaries(db, ['model-1'], Date.now())).get('model-1')).toMatchObject({ active_count: 2, lowest_price: 100000 });
     const page = await lifecycleDeals(db, publicDealOptions(new URLSearchParams('sort=discount&limit=1'), 'page-deals'), Date.now());
     expect(page.data.map(row => row.id)).toEqual([high.id]);
