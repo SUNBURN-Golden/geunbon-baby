@@ -19,13 +19,13 @@
           "cost": null
         },
         "cycle": {
-          "calls": null,
-          "tokens": null,
+          "calls": 60,
+          "tokens": 1000000,
           "cost": null
         },
         "day": {
-          "calls": null,
-          "tokens": null,
+          "calls": 240,
+          "tokens": 4000000,
           "cost": null
         },
         "cumulative": {
@@ -47,13 +47,13 @@
           "cost": null
         },
         "cycle": {
-          "calls": null,
-          "tokens": null,
+          "calls": 60,
+          "tokens": 1000000,
           "cost": null
         },
         "day": {
-          "calls": null,
-          "tokens": null,
+          "calls": 240,
+          "tokens": 4000000,
           "cost": null
         },
         "cumulative": {

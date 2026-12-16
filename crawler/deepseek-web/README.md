@@ -363,6 +363,13 @@ The checked-in configuration maps the standalone Stokke chairs below. The live r
 
 `offers.json`에서 `null`과 생략은 무제한, 0은 해당 범위 작업 중지입니다. `source_limits`는 기본값보다 우선합니다. 페이지 및 상품 건수는 source와 KST 시간별 cycle에 귀속됩니다. 모델 호출은 run, cycle, KST 날짜, 누적 범위에 귀속됩니다. 응답 크기, 출력 토큰, 전송 타임아웃은 개별 요청에 적용합니다.
 
+`offers.json`의 AI 예산은 추출과 검증에 **각각** 적용합니다. 같은 역할의 대체 모델 호출도 합산합니다. 기본 한도는 KST 한 시간당 60회·100만 토큰, 하루당 240회·400만 토큰입니다. 하루 탐색 3회와 수집 3회에 균등 배분하면 역할별로 실행당 평균 40회이며, 작업이 몰린 시간에는 60회까지 허용합니다. 기본 예약량 14,048토큰(입력 추정 12,000 + 최대 출력 2,048)으로 60회에 842,880토큰이 필요하므로 긴 입력에도 여유가 있습니다. 단가가 없어 금액 한도는 비워 둡니다.
+
+환경 변수로 두 역할의 해당 한도를 함께 덮어쓸 수 있습니다. 일간 한도는 `AGAMAJUNG_AI_DAILY_CALL_CAP`과 `AGAMAJUNG_AI_DAILY_TOKEN_CAP`, 시간별 한도는 `AGAMAJUNG_AI_CYCLE_CALL_CAP`과 `AGAMAJUNG_AI_CYCLE_TOKEN_CAP`입니다. 미설정 시 파일 값을 사용합니다. 0 이상인 안전한 정수만 십진 숫자로 입력합니다. 빈 문자열, 공백, 음수, 소수 등은 설정 로드 시 `invalid_offer_config` 오류로 거부합니다.
+
+호출 전에 토큰을 예약하고 응답 후 실제 사용량으로 정산합니다. 사용량을 알 수 없으면 예약량을 유지합니다. 요청이 한도를 넘으면 `offer_provider_budget` 경고에 역할·기간·한도 종류를 남기고 해당 요청을 중단합니다. 수집기는 계속 실행되며 시간별 한도는 매시 정각, 일간 한도는 KST 자정에 갱신됩니다.
+
+
 상품마다 공구가, 승인된 공식 페이지의 정가, KST 마감일, 카탈로그 구성, 원문, 모델 판독 일치를 확인합니다. 두 판독은 같은 개인정보 필터링 원문을 독립적으로 읽습니다. 보류 코드는 `missing_offer_price`, `missing_deadline`, `configuration_mismatch`, `missing_official_coverage`, `source_unavailable`, `qwen_disagrees`와 가격 표시 제외 코드입니다. `model-1` 너도밤나무와 `model-2` 오크는 별도의 공식 경로와 구성으로 묶습니다. 현재 Linux registry 승인 및 사이트의 비어 있지 않은 동기화 영수증이 필요합니다. 접수된 근거가 무효화되면 사이트가 해당 가격 바인딩을 해제합니다.
 
 Linux에서 수집과 관리 토큰을 각자의 비밀 파일에서 읽고, HTTPS 사이트의 해당 API 경로로만 보냅니다. 시간별 `metrics-hourly.jsonl`은 완료된 KST 시간대의 조회와 제품·게이트·영수증·모델 사용량을 집계합니다. 사용량이나 비용을 확인할 수 없는 호출은 별도로 집계합니다. Instagram 429, checkpoint, 본인 확인, 2FA 경보는 즉시 같은 파일에 기록됩니다.

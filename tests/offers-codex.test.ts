@@ -235,7 +235,7 @@ test('DeepSeek verification fallback spends the verification budget, not extract
     expect(await complete('verification', { system: 'Instruction', user: priceText }, scope)).toMatchObject({ model: PRICE_MODELS[0] });
     await expect(complete('verification', { system: 'Instruction', user: priceText }, scope))
       .rejects.toThrow('offer_provider_budget');
-    // Extraction keeps its own (unlimited) budget and still calls DeepSeek.
+    // Extraction keeps its own budget and still calls DeepSeek.
     expect(await complete('extraction', { system: 'Instruction', user: priceText }, scope)).toMatchObject({ model: PRICE_MODELS[0] });
     expect(transport).toHaveBeenCalledTimes(2);
   } finally { f.close(); }
@@ -503,4 +503,18 @@ test('all three verification readers are valid in the second evidence slot', () 
   for (const model of [PRICE_MODELS[1], PRICE_MODELS[0], CODEX_MODEL]) expect(validReaderModel(1, model)).toBe(true);
   expect(validReaderModel(1, 'unknown-model')).toBe(false);
   expect(validReaderModel(0, PRICE_MODELS[1])).toBe(false);
+});
+
+test('a verification cap stops the request before transport or fallback', async () => {
+  vi.stubEnv('QWEN_API_KEY', 'fixture-only');
+  vi.stubEnv('AGAMAJUNG_AI_CYCLE_CALL_CAP', '0');
+  const f = temporaryOfferStore(() => now);
+  try {
+    const transport = deepseekTransport();
+    const observe = vi.fn();
+    const complete = collectorProviders(f.store, offerConfig(), transport, observe, { binary: join(f.dir, 'codex-must-not-run') });
+    await expect(complete('verification', input, scope)).rejects.toMatchObject({ code: 'offer_provider_budget', attempted: false });
+    expect(observe).toHaveBeenCalledTimes(1);
+    expect(transport).not.toHaveBeenCalled();
+  } finally { f.close(); }
 });

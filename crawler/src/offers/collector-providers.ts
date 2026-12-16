@@ -22,7 +22,6 @@ function retryReason(provider: 'deepseek' | 'qwen', error: unknown) {
     return provider + '_' + error.status;
   }
   if (retryableUnavailable.has(error.code)) return provider + '_' + error.code.replace('offer_provider_', '');
-  if (provider === 'qwen' && error.code === 'offer_provider_budget') return 'qwen_budget';
   return null;
 }
 function verificationRetryReason(provider: VerificationProvider, error: unknown) {
