@@ -1,3 +1,5 @@
+import { cache } from 'react';
+import { modelMetadata } from '../../../lib/detail-metadata';
 import { AlertForm } from '../../_alert-form';
 import { alertStatus, type AlertSearch } from '../../../lib/alert-target';
 import { chronologicalDeals, historyConfigurations, historySelection, modelDealSummaries, modelPriceHistory, selectedHistoryConfiguration, publicDealOptions, validatePublicDealOptions, publicPageParams, PublicDealPaginationError, type DealWithContext } from '../../../lib/deals';
@@ -11,6 +13,14 @@ import { DealPagination, InvalidDealPage, type DealPageSearch } from '../../deal
 import { ConfigurationSelector } from '../../sellers/_configuration';
 import { PriceHistory } from '../../sellers/_price-history';
 export const dynamic = 'force-dynamic';
+
+const loadModel = cache((id: string) =>
+  environment().DB.prepare('SELECT * FROM models WHERE id = ?').bind(id).first<Model>());
+
+export async function generateMetadata({ params }: { params: Promise<{ id: string }> }) {
+  return modelMetadata(await loadModel((await params).id));
+}
+
 export default async function Detail({ params, searchParams = Promise.resolve({}) }: { params: Promise<{ id: string }>; searchParams?: Promise<DealPageSearch & AlertSearch & { configuration?: string | string[]; prices?: string | string[] }> }) {
   // eslint-disable-next-line react-hooks/purity -- Dynamic Server Component captures request time once for all deal statuses.
   const nowMs = Date.now();
@@ -23,7 +33,7 @@ export default async function Detail({ params, searchParams = Promise.resolve({}
     throw error;
   }
   const [m, configurations] = await Promise.all([
-    db.prepare('SELECT * FROM models WHERE id = ?').bind(id).first<Model>(), historyConfigurations(db,id),
+    loadModel(id), historyConfigurations(db,id),
   ]);
   if (!m) notFound();
   let selected, options, history, page, summaries;

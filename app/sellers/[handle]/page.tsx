@@ -1,3 +1,5 @@
+import { cache } from 'react';
+import { sellerMetadata } from '../../../lib/detail-metadata';
 import { notFound } from 'next/navigation';
 import Link from 'next/link';
 import { sellersCopy as copy } from '../../../lib/copy/sellers.ko';
@@ -12,14 +14,23 @@ import { SellerTrustBadges } from '../_trust-badges';
 import { ConfigurationSelector } from '../_configuration';
 
 export const dynamic = 'force-dynamic';
+
+const loadSeller = cache(async (handle: string) => {
+  const now = Date.now();
+  return { profile: await sellerProfile(environment().DB, handle, now), now };
+});
+
+export async function generateMetadata({ params }: { params: Promise<{ handle: string }> }) {
+  const { profile } = await loadSeller((await params).handle);
+  return sellerMetadata(profile);
+}
+
 export default async function SellerPage({ params, searchParams }: {
   params: Promise<{ handle: string }>; searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const [{ handle }, query] = await Promise.all([params,searchParams]);
   const db = environment().DB;
-  // eslint-disable-next-line react-hooks/purity -- Evaluate server data at a single request instant.
-  const now = Date.now();
-  const profile = await sellerProfile(db, handle, now);
+  const { profile, now } = await loadSeller(handle);
   if (!profile) notFound();
   const { seller, first_seen, last_seen, products } = profile;
   const path = sellerHref(seller.handle);
