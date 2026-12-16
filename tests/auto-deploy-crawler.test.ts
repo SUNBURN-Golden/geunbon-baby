@@ -54,6 +54,9 @@ function fixture() {
   for (const dir of [runtime, state, join(candidate, 'crawler/deepseek-web'), join(legacy, 'crawler/deepseek-web'), dbDir, raw, deep]) {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
   }
+  mkdirSync(join(candidate, 'tools/preflight'), { recursive: true });
+  writeFileSync(join(candidate, 'tools/preflight/node.sh'), '#!/bin/bash\nexec "$PWD/node_modules/node/bin/node" "$@"\n', { mode: 0o700 });
+  writeFileSync(join(candidate, 'tools/preflight/storage.mjs'), '');
   for (const file of ['ecosystem.all.config.cjs', 'pm2-cron.cjs', 'load-managed-env.mjs', 'pm2-cron-gate.mjs', 'local-worker.mjs', 'deepseek-web/run.mjs']) {
     copyFileSync(join('crawler', file), join(candidate, 'crawler', file));
   }
@@ -244,6 +247,7 @@ test.each(['waiting restart', 'stopped'])('cutover adopts gated cron apps dorman
   expect(pm2.starts).toHaveLength(1);
   for (const app of pm2.starts[0]) {
     expect(app.cwd).toBe(f.link);
+    expect(app.interpreter).toBe(join(f.link, 'tools/preflight/node.sh'));
     expect(app.node_args).toContain(join(f.link, 'crawler/load-managed-env.mjs'));
     if (app.cron_restart) expect(app.node_args).toContain(join(f.link, 'crawler/pm2-cron-gate.mjs'));
   }
@@ -365,6 +369,7 @@ test('restore recovers legacy registrations with dormant cron apps and the contr
   expect(pm2.starts).toHaveLength(1);
   for (const app of pm2.starts[0]) {
     expect(app.cwd).toBe(f.legacy);
+    expect(app.interpreter).toBe(join(f.legacy, 'node_modules/node/bin/node'));
     expect(app.node_args).toContain(join(f.candidate, 'crawler/load-managed-env.mjs'));
     if (app.cron_restart) expect(app.node_args).toContain(join(f.candidate, 'crawler/pm2-cron-gate.mjs'));
   }

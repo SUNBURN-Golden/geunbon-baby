@@ -1,4 +1,5 @@
-import { mkdirSync, realpathSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout } from 'node:timers/promises';
@@ -42,6 +43,8 @@ async function main() {
       await npm(process.execPath, ['ci', '--include=dev'], 'dependencies_failed');
       const version = await command(node, ['--version'], { env: nodeEnv(node) });
       if (version.code !== 0 || !/^v22\./.test(version.stdout)) throw new DeployError('node_22_required');
+      const hash = createHash('sha256').update(readFileSync(join(path, 'package-lock.json'))).digest('hex');
+      writeFileSync(join(path, 'node_modules/.agamajung-lock'), hash + '\n', { flag: 'wx', mode: 0o600 });
       report('npm_ci');
       await npm(node, ['run', 'typecheck'], 'typecheck_failed');
       report('typecheck');

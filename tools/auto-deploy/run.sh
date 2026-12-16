@@ -7,4 +7,4 @@ cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
 exec 9>>"$root/controller.lock"
 /usr/bin/flock --nonblock --conflict-exit-code 75 9
 
-exec "$PWD/node_modules/node/bin/node" --import tsx tools/auto-deploy/index.ts
+exec "$PWD/tools/preflight/node.sh" --import tsx tools/auto-deploy/index.ts

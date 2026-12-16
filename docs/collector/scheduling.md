@@ -1,5 +1,17 @@
 # Linux 수집 일정
 
+## 재부팅 후 시작 전 점검
+
+통합 PM2 앱과 자동 배포 컨트롤러는 `tools/preflight/node.sh`를 거쳐 프로젝트 Node 22로 실행합니다. 따라잡기 서비스는 같은 파일을 `ExecStartPre`에서 실행합니다. 최초 적용 시 컨트롤러를 갱신하고 새 PM2 등록을 저장한 뒤 사용자 서비스 파일도 갱신하고 다시 로드하세요.
+
+작업 디렉터리별로 `flock`을 잡습니다. 로컬 Node 22 또는 tsx가 없거나 `package-lock.json`의 SHA-256이 `node_modules/.agamajung-lock`과 다르면 호스트의 npm으로 `npm ci --include=dev`를 실행합니다. 공유 심볼릭 링크는 거부합니다.
+
+기본 경로는 `/workspace/agamajung/data/collector`입니다. 변경 시 `AGAMAJUNG_COLLECTOR_DIR`에 `/collector`로 끝나는 절대 경로를 지정하고 관리 설정의 `COLLECTOR_DB`와 `COLLECTOR_RAW_DIR`도 각각 그 아래 `collector.sqlite`, `raw`로 맞춥니다.
+
+- 0700 대상은 기준 경로, `raw`, `collector.sqlite.schedule`, `collector.sqlite.watchdog`, 설정된 `DEEPSEEK_WEB_STATE_DIR`입니다. 기존 `raw/agamajung/inspected-v1/sha256/ab/cd` 각 단계도 포함합니다. 마지막 두 단계는 소문자 16진수 두 자리씩입니다.
+- 0600 대상은 기존 `collector.sqlite`와 그 `-wal`, `-shm`, `-journal`뿐입니다. 다른 사용자 소유이거나 심볼릭 링크이면 권한 변경 전에 중단합니다.
+- DB가 없으면 디렉터리만 준비하고 시작을 차단합니다. 영속 저장소 연결과 기존 DB 복원을 확인한 뒤 해당 설치 경로에서 `tools/preflight/node.sh --check-only`로 다시 점검하세요.
+
 ## 운영 호스트의 PM2 cron
 
 운영 인벤토리는 [`crawler/ecosystem.all.config.cjs`](../../crawler/ecosystem.all.config.cjs)이며 PM2 데몬의 시간대는 Asia/Seoul입니다. discover는 09:20·15:20·21:20, collect는 09:40·15:40·21:40, discover-sources는 10:05, backfill-engine은 03:30에 시작합니다. 수집 스케줄과 출처 활성화는 각각 설정합니다.
