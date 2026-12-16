@@ -1,3 +1,4 @@
+import { recordLowCtes } from './record-low';
 import { placeholderSellerSql } from './alert-target';
 import { ROUND_LINK, sellerOrdinal, validPublicationProof } from './deal-evidence-sql';
 import type { Deal } from './data';
@@ -48,7 +49,12 @@ export const PUBLIC_DEAL_COLUMNS = `id, model_id, seller_id, title, deal_price_k
 const placeholderSeller = placeholderSellerSql('s.id');
 
 // Joined IDs distinguish missing rows from rows whose price is unknown.
-export const dealFields = (asOf: string) => ({
+export const dealFields = (asOf: string, recordLow = `EXISTS (
+  WITH matching AS (
+    SELECT d.id, d.version, d.price_evidence_id, d.deal_price_krw AS price, d.ends_at AS closing
+  ), ${recordLowCtes(asOf)}
+  SELECT 1 FROM lows
+)`) => ({
   id: 'd.id', model_id: 'd.model_id', seller_id: 'd.seller_id', title: 'd.title',
   price: 'd.deal_price_krw', deal_price_krw: 'd.deal_price_krw', list_price_krw: 'd.list_price_krw',
   discount_pct: 'd.discount_pct', price_source_url: 'd.price_source_url',
@@ -81,9 +87,7 @@ export const dealFields = (asOf: string) => ({
     WHERE NOT ${placeholderSeller} AND a.seller_id=campaign.seller_id AND a.brand_id=m.brand
       AND (a.campaign_id IS NULL OR a.campaign_id=campaign.id)) || ''`,
   offer_json: `(SELECT json_object('id',o.id,'model_id',o.model_id,'configuration_key',o.configuration_key,
-      'scope',o.scope,'amount',d.deal_price_krw,'minimum',(
-        SELECT MIN(p.amount) FROM accepted_offer_prices p WHERE p.model_id=o.model_id
-          AND p.configuration_key=o.configuration_key AND p.scope=o.scope AND p.point_time<=${asOf}))
+      'scope',o.scope,'amount',d.deal_price_krw,'record_low',${recordLow})
     FROM campaign_offers o JOIN offer_price_observations price ON price.offer_id=o.id
     JOIN campaign_observations support ON support.price_id=price.id AND support.proof_id=d.price_evidence_id
       AND support.retracted_by IS NULL
@@ -555,8 +559,8 @@ export function decodeDealContext(row: DealContextRow, now: number): DealWithCon
     official_badges: JSON.parse(official_badges_json) as OfficialSellerBadge[],
   };
   if (offer_json) {
-    const { minimum, ...offer } = JSON.parse(offer_json) as Omit<ComparedOffer, 'record_low'> & { minimum: number | null };
-    result.offer = { ...offer, record_low: isDealPubliclyActive(deal, now) && minimum !== null && offer.amount <= minimum };
+    const { record_low, ...offer } = JSON.parse(offer_json) as Omit<ComparedOffer, 'record_low'> & { record_low: number };
+    result.offer = { ...offer, record_low: record_low === 1 && isDealPubliclyActive(deal, now) };
   }
   return result;
 }

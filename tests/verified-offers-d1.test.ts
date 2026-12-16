@@ -4,7 +4,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { expect, test, vi } from 'vitest';
 import { DealCard } from '../app/deals/_components';
-import { dealSelect, type DealWithContext } from '../lib/deals';
+import { campaignDetail, dealSelect, type DealWithContext } from '../lib/deals';
 import { ingestVerifiedOffer, mutateVerifiedOffer, verifiedOfferReviewPage } from '../lib/verified-offers';
 import { syncOfficialPriceScopes } from '../lib/official-price-sources';
 import { CLOSE_OFFER, INVALIDATE_OFFER, offerRegionDigest, type FailedOffer } from '../shared/verified-offer';
@@ -197,12 +197,15 @@ test('home compares accepted exact configurations across ended, invalidated and 
     await round(dupe, 'current-event', opens(2));
     const lows = section(await readHome(instant), 'low');
     expect(lows.map(d => d.id)).toEqual([current, dupe].sort());
+    expect(lows.map(d => d.offer?.record_low)).toEqual([true, true]);
+    expect((await campaignDetail(db, current, instant))?.offer?.record_low).toBe(true);
     expect(lows.map(d => d.seller_round_number)).toEqual([1, 1]);
     expect(new Set(lows.map(d => d.campaign_id))).toEqual(new Set(['round:' + current]));
 
     const conflict = await publish(fixtures.conflict);
     await round(conflict, 'current-event', opens(2));
     expect(section(await readHome(instant), 'low')).toEqual([]);
+    expect((await campaignDetail(db, current, instant))?.offer?.record_low).toBe(false);
     await voidOffer(fixtures.conflict);
     expect(section(await readHome(instant), 'low').map(d => d.id)).toEqual([current, dupe].sort());
 
