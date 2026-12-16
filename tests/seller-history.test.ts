@@ -85,7 +85,10 @@ test('verified revisions publish immediately, retain returning prices, and retra
     const f = await updateOffer(amount,index+1,index,at);
     dealId = await publish(db,f.offer,f.id);
     const detail = await campaignDetail(db,dealId,Date.now());
-    expect(detail).toMatchObject({seller_handle:'shop',seller_ordinal:1,offer:{amount,record_low:index<2}});
+    // Neither the first observation nor a revision in the same round has an earlier round to compare.
+    expect(detail).toMatchObject({seller_handle:'shop',seller_ordinal:1,offer:{amount,record_low:false}});
+    if (index === 0) expect(renderToStaticMarkup(createElement(DealCard,{deal:detail!,nowMs:Date.now()})))
+      .not.toContain(sellersCopy.lowest);
   }
   const apiChart = await get('models/model-1/price-history?limit=1');
   expect(apiChart.status).toBe(200);
@@ -104,7 +107,7 @@ test('verified revisions publish immediately, retain returning prices, and retra
   expect((await get('admin/history-retract',retract)).status).toBe(200);
   const current = await campaignDetail(db,dealId,Date.now());
   const card = renderToStaticMarkup(createElement(DealCard,{deal:current!,nowMs:Date.now()}));
-  expect(card).toContain(sellersCopy.lowest);
+  expect(card).not.toContain(sellersCopy.lowest);
   expect(card).toContain(sellersCopy.ordinal(1));
   expect(card).toContain('정가보다 9% 싸요');
   vi.setSystemTime(start+86_400_000+5000);
