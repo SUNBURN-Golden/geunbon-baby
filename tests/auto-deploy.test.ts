@@ -355,6 +355,9 @@ test('crawler preflight scopes PM2 to the known inventory and blocks a competing
   for (const dir of [state, legacy, join(path, 'crawler/deepseek-web'), join(root, 'db'), join(root, 'raw'), join(root, 'deep')]) {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
   }
+  mkdirSync(join(path, 'tools/preflight'), { recursive: true });
+  writeFileSync(join(path, 'tools/preflight/node.sh'), '#!/bin/bash\nexec "$PWD/node_modules/node/bin/node" "$@"\n', { mode: 0o700 });
+  writeFileSync(join(path, 'tools/preflight/storage.mjs'), '');
   for (const file of ['ecosystem.all.config.cjs', 'pm2-cron.cjs', 'load-managed-env.mjs', 'pm2-cron-gate.mjs', 'local-worker.mjs', 'deepseek-web/run.mjs']) {
     copyFileSync(join('crawler', file), join(path, 'crawler', file));
   }
@@ -589,6 +592,7 @@ test('reinstalling the same healthy controller preserves its PID and still saves
   writeFileSync(script, readFileSync('tools/auto-deploy/install.sh', 'utf8')
     .replace(/^root=\/workspace\/agamajung\/auto-deploy$/m, 'root=' + JSON.stringify(state)));
   writeFileSync(join(archive, shellFiles, 'run.sh'), '#!/bin/sh\n', { mode: 0o700 });
+  writeFileSync(join(archive, 'package-lock.json'), '{}');
   const tar = spawnSync('tar', ['-cf', join(root, 'controller.tar'), '-C', archive, '.']);
   expect(tar.status).toBe(0);
   symlinkSync(join(process.cwd(), 'node_modules/node/bin/node'), join(source, 'node_modules/node/bin/node'));

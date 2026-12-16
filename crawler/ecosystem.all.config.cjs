@@ -35,7 +35,7 @@ function app(entry, root = cwd, preloadRoot = root) {
     ...entry,
     cwd: root,
     script: join(root, entry.script),
-    interpreter: join(root, 'node_modules/node/bin/node'),
+    interpreter: join(root, 'tools/preflight/node.sh'),
     node_args: [
       '--import', 'tsx', '--import', join(preloadRoot, 'crawler/load-managed-env.mjs'),
       ...(scheduled ? ['--import', join(preloadRoot, 'crawler/pm2-cron-gate.mjs')] : []),

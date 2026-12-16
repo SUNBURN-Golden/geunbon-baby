@@ -63,6 +63,7 @@ if [[ ! -f $installation/.installed ]]; then
   (cd -- "$staging" && "${service_env[@]}" CI=true npm_config_userconfig=/dev/null npm_config_cache="${npm_config_cache:-$HOME/.npm}" npm ci --include=dev) >/dev/null 2>&1 ||
     fail 'Controller dependency installation failed.'
   [[ $("${service_env[@]}" "$staging/node_modules/node/bin/node" --version 2>/dev/null) == v22.* ]] || fail 'Installed Node 22 unavailable.'
+  (cd -- "$staging" && sha256sum package-lock.json | cut -d ' ' -f1 >node_modules/.agamajung-lock)
   printf '%s\n' "$revision" >"$staging/.installed"
   mv -T -- "$staging" "$installation" || fail 'Controller installation could not be finalized.'
 fi

@@ -141,7 +141,7 @@ export function crawlerAdapter(run: Command, workspace: string, stateRoot: strin
       throw new DeployError('crawler_registration_conflict');
     }
     if (entry === ecosystem.instagram &&
-        (typeof env.exec_interpreter !== 'string' || resolve(env.exec_interpreter) !== join(root, 'node_modules/node/bin/node') ||
+        (typeof env.exec_interpreter !== 'string' || ![join(root, 'node_modules/node/bin/node'), join(root, 'tools/preflight/node.sh')].includes(resolve(env.exec_interpreter)) ||
           env.autorestart !== false)) throw new DeployError('crawler_registration_conflict');
     return { name: entry.name, root, managed };
   }
@@ -293,6 +293,11 @@ export function crawlerAdapter(run: Command, workspace: string, stateRoot: strin
     for (const script of ['load-managed-env.mjs', 'pm2-cron-gate.mjs']) {
       if (!lstatSync(join(path, 'crawler', script)).isFile()) throw new DeployError('crawler_entrypoint_invalid');
     }
+    const wrapper = lstatSync(join(path, 'tools/preflight/node.sh'), { throwIfNoEntry: false });
+    if (!wrapper?.isFile() || !(wrapper.mode & 0o111) ||
+        !lstatSync(join(path, 'tools/preflight/storage.mjs'), { throwIfNoEntry: false })?.isFile()) {
+      throw new DeployError('crawler_entrypoint_invalid');
+    }
     return { link: oldTarget, apps, instagramRoot };
   }
 
@@ -306,7 +311,13 @@ export function crawlerAdapter(run: Command, workspace: string, stateRoot: strin
       const entry = known.get(registration.name);
       if (!entry) throw new DeployError('crawler_recovery_invalid');
       const root = registration.managed ? link : validRoot(registration.root, workspace);
-      return ecosystem.app(entry, root, registration.managed ? link : stableRoot);
+      const app = ecosystem.app(entry, root, registration.managed ? link : stableRoot);
+      // Rollback can target a revision predating the boot wrapper.
+      const target = registration.managed ? snapshot.link ?? root : root;
+      if (!lstatSync(join(target, 'tools/preflight/node.sh'), { throwIfNoEntry: false })) {
+        app.interpreter = join(root, 'node_modules/node/bin/node');
+      }
+      return app;
     });
   }
 
@@ -384,7 +395,7 @@ export function crawlerAdapter(run: Command, workspace: string, stateRoot: strin
           const own = identity(p.pid);
           const same = (observed: Identity) => observed?.pid === own.pid && observed.start_ticks === own.start_ticks && observed.boot_id === own.boot_id;
           if (inspectIdentity(own) !== 'alive' || realpathSync('/proc/' + p.pid + '/cwd') !== realpathSync(app.cwd) ||
-            realpathSync('/proc/' + p.pid + '/exe') !== realpathSync(app.interpreter)) throw new DeployError('crawler_process_mismatch');
+            realpathSync('/proc/' + p.pid + '/exe') !== realpathSync(join(app.cwd, 'node_modules/node/bin/node'))) throw new DeployError('crawler_process_mismatch');
           if (app.name === 'agamajung-local-worker') {
             const { data } = JSON.parse(await probe('http://127.0.0.1:4318/v1/readiness', 'application/json', {
               Authorization: 'Bearer ' + values.COLLECTOR_REVIEW_TOKEN,

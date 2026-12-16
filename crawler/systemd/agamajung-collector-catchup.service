@@ -7,6 +7,7 @@ Type=oneshot
 WorkingDirectory=/workspace/agamajung/runtime/current
 # The canonical managed-env loader validates /home/box/.secrets/agamajung_crawler.env
 # (owner, 0600, no symlinks) instead of a second systemd EnvironmentFile path.
+ExecStartPre=/workspace/agamajung/runtime/current/tools/preflight/node.sh --check-only
 ExecStart=/workspace/agamajung/runtime/current/node_modules/node/bin/node \
   --import tsx \
   --import /workspace/agamajung/runtime/current/crawler/load-managed-env.mjs \
