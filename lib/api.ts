@@ -12,6 +12,7 @@ import { dismissVerifiedOffer, ingestVerifiedOffer, mutateVerifiedOffer, retailR
 import { normalizeTimestamp, parseDate, publicDealOptions, validatePublicDealOptions, chronologicalDeals, lifecycleDeals, activeDealCount, campaignDetail, endedDealCount, historyConfigurationParam, historyConfigurations, modelDealSummaries, modelPriceHistory,
   PublicDealPaginationError, selectedHistoryConfiguration, sellerCampaignPage, sellerProfile, type HistoryConfiguration } from './deals';
 import { receiveStatus, collectionStatus } from './collection-status';
+import { supplyStatus } from './supply-monitor';
 import { digest, filterOfferCapture, httpsSource, PRICE_TEXT_LIMIT } from '../shared/deal-price-evidence';
 import { threadsPost } from '../shared/threads-url';
 import { officialPriceAllowed, officialPriceGuard, officialScopeReceipt, syncOfficialPriceScopes } from './official-price-sources';
@@ -576,6 +577,7 @@ async function dispatch(request: Request, parts: string[], env: Env): Promise<Re
       return evidence ? json({ data:evidence }) : json({ error:'proof_not_found' },404);
     }
     if (path === 'admin/history-inventory') return json(await inventory(env.DB,new URL(request.url).searchParams));
+    if (path === 'admin/supply-status') return json({ data: await supplyStatus(env.DB, env) });
     if (parts[0] === 'sellers' && parts.length === 2) {
       const now = Date.now();
       const profile = await sellerProfile(env.DB,parts[1],now);
