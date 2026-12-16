@@ -1,5 +1,5 @@
 import { expect, test, vi } from 'vitest';
-import { parseOfferConfig } from '../crawler/src/offers/config';
+import { offerConfig, parseOfferConfig } from '../crawler/src/offers/config';
 import raw from '../crawler/deepseek-web/offers.json';
 import { claimSource, enqueueSource, finishSource, offerCycle, reserveDetail } from '../crawler/src/offers/frontier';
 import { providerClient } from '../crawler/src/offers/providers';
@@ -35,7 +35,7 @@ test('the frontier applies an exact source override before the claim and persist
   } finally { f.close(); }
 });
 
-test('unlimited defaults exceed prior page and detail limits and a provider call retains its caller cycle', async () => {
+test('unlimited page and detail defaults exceed prior limits and a provider call retains its caller cycle', async () => {
   vi.stubEnv('DEEPSEEK_API_KEY', 'fixture-key');
   const now = Date.parse('2026-11-23T15:00:00Z');
   const f = temporaryOfferStore(() => now);
@@ -62,4 +62,51 @@ test('unlimited defaults exceed prior page and detail limits and a provider call
     await client('extraction', input, { ...scope, cycle: 'cycle-two' });
     expect(transport).toHaveBeenCalledTimes(2);
   } finally { f.close(); vi.unstubAllEnvs(); }
+});
+
+test('shipped role budgets bound calls and tokens without requiring prices', () => {
+  for (const { budget } of Object.values(parseOfferConfig(raw).providers)) {
+    expect(budget.cycle).toEqual({ calls: 60, tokens: 1_000_000, cost: null });
+    expect(budget.day).toEqual({ calls: 240, tokens: 4_000_000, cost: null });
+    expect(Object.values(budget).every(cap => cap.cost === null)).toBe(true);
+  }
+});
+
+test('environment caps override both roles independently of the file, including zero', () => {
+  vi.stubEnv('AGAMAJUNG_AI_DAILY_CALL_CAP', '42');
+  vi.stubEnv('AGAMAJUNG_AI_DAILY_TOKEN_CAP', '60000');
+  vi.stubEnv('AGAMAJUNG_AI_CYCLE_CALL_CAP', '0');
+  vi.stubEnv('AGAMAJUNG_AI_CYCLE_TOKEN_CAP', '15000');
+  for (const { budget } of Object.values(offerConfig().providers)) {
+    expect(budget.day).toEqual({ calls: 42, tokens: 60_000, cost: null });
+    expect(budget.cycle).toEqual({ calls: 0, tokens: 15_000, cost: null });
+  }
+});
+
+test.each(['', ' 1', '-1', '1.5', '1e3', '0xff', '10x', '9007199254740992'])('rejects invalid cap %j', value => {
+  vi.stubEnv('AGAMAJUNG_AI_DAILY_TOKEN_CAP', value);
+  expect(offerConfig).toThrow('invalid_offer_config');
+});
+
+test.each(['calls', 'tokens'] as const)('daily %s cap blocks requests across cycles until KST midnight', async limit => {
+  let now = Date.parse('2026-11-23T14:59:59Z');
+  const f = temporaryOfferStore(() => now);
+  try {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const config = parseOfferConfig(raw);
+    const profile = config.providers.extraction;
+    profile.budget.day[limit] = limit === 'calls' ? 1 : profile.estimated_input_tokens + profile.max_output_tokens;
+    const transport = vi.fn(async () => ({ status: 200, body: JSON.stringify({ model: profile.model,
+      usage: { prompt_tokens: 20, completion_tokens: 10, total_tokens: 30 },
+      choices: [{ finish_reason: 'stop', message: { content: '{}' } }] }) })) as unknown as OfferTransport;
+    const client = providerClient(f.store, config, transport);
+    const request = (cycle: string) => client('extraction', { system: 'test', user: 'fixture' }, { run: cycle, cycle });
+    await request('first');
+    await expect(request('second')).rejects.toMatchObject({ code: 'offer_provider_budget', attempted: false });
+    expect(warn).toHaveBeenCalledWith('offer_provider_budget', { role: 'extraction', window: 'day', limit });
+    expect(transport).toHaveBeenCalledTimes(1);
+    now += 1000;
+    await request('third');
+    expect(transport).toHaveBeenCalledTimes(2);
+  } finally { f.close(); }
 });

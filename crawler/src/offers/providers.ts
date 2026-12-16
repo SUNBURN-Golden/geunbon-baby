@@ -48,7 +48,7 @@ function ledger(store: CollectorStore, config: OfferConfig, name: ProviderName, 
   const unknown = { model, role: name, run: scope.run, cycle: scope.cycle, day, pending_until: now + pendingMs, input: null, output: null, total: null, cost: null, currency: null,
     rate_basis: null, reserved_tokens: heldTokens, reserved_cost: heldCost };
   const scopes = { run: scope.run, cycle: scope.cycle, day, cumulative: 0 };
-  const admitted = store.transaction(() => {
+  const blocked = store.transaction(() => {
     for (const window of budgetScopes) {
       const budget = profile.budget[window];
       if (budget.calls === null && budget.tokens === null && budget.cost === null) continue;
@@ -58,13 +58,17 @@ function ledger(store: CollectorStore, config: OfferConfig, name: ProviderName, 
         AND json_extract(data,'$.model') IN (${roleModels.map(() => '?').join(',')})
         AND (?='cumulative' OR json_extract(data,?)=?)`)
         .get(name, ...roleModels, window, '$.' + window, scopes[window]) as { calls: number; tokens: number; cost: number };
-      if (budget.calls !== null && spent.calls + 1 > budget.calls || budget.tokens !== null && spent.tokens + heldTokens > budget.tokens
-        || budget.cost !== null && (heldCost === null || spent.cost + heldCost > budget.cost)) return false;
+      if (budget.calls !== null && spent.calls + 1 > budget.calls) return { window, limit: 'calls' };
+      if (budget.tokens !== null && spent.tokens + heldTokens > budget.tokens) return { window, limit: 'tokens' };
+      if (budget.cost !== null && (heldCost === null || spent.cost + heldCost > budget.cost)) return { window, limit: 'cost' };
     }
     offerEvent(store, id, 'model', unknown, now);
-    return true;
+    return null;
   });
-  if (!admitted) throw new ProviderFailure('offer_provider_budget', false);
+  if (blocked) {
+    console.warn('offer_provider_budget', { role: name, ...blocked });
+    throw new ProviderFailure('offer_provider_budget', false);
+  }
   return { rates, settle: (usage: Awaited<ReturnType<DeepSeekClient['complete']>>['usage'], cost: number | null,
     currency: string | null, rate_basis: string | null) => {
     store.db.prepare('UPDATE offer_metric_events SET data=? WHERE id=?').run(JSON.stringify({

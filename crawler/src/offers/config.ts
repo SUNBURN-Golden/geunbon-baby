@@ -62,7 +62,17 @@ export function offerConfig() {
     if (model) raw.providers[name].model = model;
     if (endpoint) raw.providers[name].endpoint = endpoint;
   }
-  return parseOfferConfig(raw);
+  const config = parseOfferConfig(raw);
+  for (const [scope, period] of [['day', 'DAILY'], ['cycle', 'CYCLE']] as const) {
+    for (const [field, unit] of [['calls', 'CALL'], ['tokens', 'TOKEN']] as const) {
+      const value = process.env[`AGAMAJUNG_AI_${period}_${unit}_CAP`];
+      if (value === undefined) continue;
+      if (!/^\d+$/.test(value)) return invalid();
+      const cap = configuredLimit(Number(value));
+      for (const profile of Object.values(config.providers)) profile.budget[scope][field] = cap;
+    }
+  }
+  return config;
 }
 export const sourceLimits = (config: OfferConfig, source: string): Limits => Object.fromEntries(limits.map(name => [
   name, Object.hasOwn(config.source_limits[source] ?? {}, name) ? configuredLimit(config.source_limits[source][name]) : config.limits[name],
