@@ -1,30 +1,20 @@
 import data from '../data/influencer-tiers.json';
+import { influencerBandLabels, influencerShortNames, uncountedFollowersLabel } from './influencer-labels';
+
+export { influencersTitle } from './influencer-labels';
 
 export const influencers = data.accounts;
 export type Influencer = (typeof influencers)[number];
 
-export const influencersTitle = '육아용품 인플루언서 계급도';
-export const followersFootnote = '팔로워 수는 표시된 날짜 기준이며, 공개 정보를 바탕으로 정리했어요.';
 export const influencerHref = (handle: string) => `/influencers/${encodeURIComponent(handle)}`;
-export const influencerName = (account: Influencer) => account.display_name || `@${account.handle}`;
 export const findInfluencer = (handle: string) => influencers.find(account => account.handle === handle.toLowerCase());
 export const canShowInfluencerDeals = (account: Influencer) => account.tier !== 1 || account.gonggu_verified;
 
 const followerBands = [
-  { minimum: 1_000_000, label: '100만+' },
-  { minimum: 500_000, label: '50만+' },
-  { minimum: 300_000, label: '30만+' },
-  { minimum: 200_000, label: '20만+' },
-  { minimum: 150_000, label: '15만+' },
-  { minimum: 100_000, label: '10만+' },
-  { minimum: 70_000, label: '7만+' },
-  { minimum: 50_000, label: '5만+' },
-  { minimum: 30_000, label: '3만+' },
-  { minimum: 20_000, label: '2만+' },
-  { minimum: 10_000, label: '1만+' },
-  { minimum: 0, label: '1만 미만' },
-];
-const uncountedBand = { minimum: null, label: '구간만 확인' };
+  1_000_000, 500_000, 300_000, 200_000, 150_000, 100_000,
+  70_000, 50_000, 30_000, 20_000, 10_000, 0,
+].map(minimum => ({ minimum, ...influencerBandLabels[minimum] }));
+const uncountedBand = { minimum: null, ...influencerBandLabels.range };
 
 export function followerBand(count: number | null) {
   return (count === null ? undefined : followerBands.find(({ minimum }) => count >= minimum)) ?? uncountedBand;
@@ -35,5 +25,26 @@ export function influencerBands(accounts: readonly Influencer[]) {
   const byMinimum = new Map(bands.map(band => [band.minimum, band.accounts]));
   const sorted = [...accounts].sort((a, b) => (b.followers ?? -1) - (a.followers ?? -1) || a.handle.localeCompare(b.handle));
   for (const account of sorted) byMinimum.get(followerBand(account.followers).minimum)!.push(account);
-  return bands.filter(band => band.accounts.length);
+  return bands;
 }
+
+// Keep the observed precision rather than recalculating from raw counts.
+export const compactFollowers = (account: Influencer) => account.followers === null
+  ? uncountedFollowersLabel : account.followers_label.replace(/^약\s+/u, '');
+
+export function isForbiddenCopy(value: string) {
+  return /계급|사업자|인공지능|\bAI\b/iu.test(value.normalize('NFKC').replace(/[_-]+/gu, ' '));
+}
+
+export function influencerShortName(account: Influencer) {
+  const name = influencerShortNames[account.handle] ?? account.display_name
+    .replace(/\s*\([^()]*\p{Script=Latin}[^()]*\)\s*$/u, '').trim();
+  return !name || /표기명\s*미확인/u.test(name) || isForbiddenCopy(name) ? `@${account.handle}` : name;
+}
+
+export function influencerPublicDescription(account: Influencer, fallback: string) {
+  const text = account.public_description.trim();
+  return text && !isForbiddenCopy(text) ? text : fallback;
+}
+
+export const tierBandKey = (account: Influencer) => String(followerBand(account.followers).minimum ?? 'range');
