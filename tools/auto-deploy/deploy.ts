@@ -29,7 +29,7 @@ export type Adapters = {
   restore(path: string, snapshot: CrawlerSnapshot): Promise<void>;
 };
 
-const rejectedChecks = new Set(['typecheck_failed', 'tests_failed', 'worker_build_failed', 'worker_bundle_failed', 'wrangler_config_invalid']);
+const rejectedChecks = new Set(['lint_failed', 'typecheck_failed', 'tests_failed', 'worker_build_failed', 'worker_bundle_failed', 'wrangler_config_invalid']);
 const recoverablePhases = new Set<Phase>(['promote', 'health', 'rollback', 'cutover', 'restore']);
 const pollMs = 300_000;
 class StateWriteError extends DeployError {}

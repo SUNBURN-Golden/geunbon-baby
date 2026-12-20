@@ -1,3 +1,4 @@
+import { publicName } from '../../lib/public-name';
 import Link from 'next/link';
 import { money } from '../../lib/data';
 import { formatDealDate, parseDate, roundHref, sellerHref, type modelPriceHistory, type PricePoint } from '../../lib/deals';
@@ -40,15 +41,15 @@ export function PriceHistory({ history, nextHref, seller, title = copy.priceTren
       <figcaption>{copy.chartDescription}</figcaption>
     </figure>}
     {marker && <p><strong>{copy.lowest} · {money(marker.amount)}</strong> · {pointLabel(marker)}{' · '}
-      <Link href={sellerHref(marker.handle)}>{marker.seller_name}</Link>{' · '}<Link href={roundHref(marker.handle, marker.campaign_id)}>{copy.lowestSource}</Link>
+      <Link href={sellerHref(marker.handle)}>{publicName(marker.seller_name, '판매자')}</Link>{' · '}<Link href={roundHref(marker.handle, marker.campaign_id)}>{copy.lowestSource}</Link>
     </p>}
     {!!data.length && <div className="seller-history-table"><table>
       <caption>{copy.observationTable}</caption>
       <thead><tr><th scope="col">{copy.date}</th><th scope="col">{copy.seller}</th><th scope="col">{copy.price}</th><th scope="col">{copy.listPrice}</th><th scope="col">{copy.deal}</th></tr></thead>
       <tbody>{data.map(point => <tr key={point.id}>
         <td><time dateTime={point.observed_at}>{pointLabel(point)}</time></td>
-        <td><Link href={sellerHref(point.handle)}>{point.seller_name}</Link></td><td><a href={point.source_url}>{money(point.amount)}</a></td><td><a href={point.official_url}>{money(point.list_amount)}</a></td>
-        <td><Link href={roundHref(point.handle, point.campaign_id)}>{point.title}</Link></td>
+        <td><Link href={sellerHref(point.handle)}>{publicName(point.seller_name, '판매자')}</Link></td><td><a href={point.source_url}>{money(point.amount)}</a></td><td><a href={point.official_url}>{money(point.list_amount)}</a></td>
+        <td><Link href={roundHref(point.handle, point.campaign_id)}>{publicName(point.title, '공구')}</Link></td>
       </tr>)}</tbody>
     </table></div>}
     {nextHref && <Link href={nextHref}>{copy.next}</Link>}

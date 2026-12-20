@@ -67,7 +67,7 @@ async function original(db: D1Database) {
   return candidate;
 }
 
-test.each(['renew', 'change', 'press_denied', 'retail_403', 'expired_failure', 'redirect', 'closed', 'clock_lag'] as const)('rechecks a site-owned verified offer (%s)', async scenario => {
+test.each(['renew', 'change', 'press_denied', 'retail_denied', 'official_denied', 'retail_403', 'expired_failure', 'redirect', 'closed', 'clock_lag'] as const)('rechecks a site-owned verified offer (%s)', async scenario => {
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(at);
   const { db, close } = memoryD1();
@@ -94,7 +94,8 @@ test.each(['renew', 'change', 'press_denied', 'retail_403', 'expired_failure', '
       fetched.push(url);
       const robots = url.endsWith('/robots.txt');
       const changed = scenario === 'change';
-      const text = robots ? 'User-agent: *\nDisallow: /' : url.endsWith('/api/v1/models') ? catalog :
+      const denied = ['press_denied', 'retail_denied'].includes(scenario) || scenario === 'official_denied' && url.startsWith(new URL(official).origin);
+      const text = robots ? (denied ? 'User-agent: *\nDisallow: /' : '') : url.endsWith('/api/v1/models') ? catalog :
         url === source ? storefrontHtml(scenario === 'closed' ? '판매 종료' : changed ? '[11/21~11/27] Test brand event' : title,
           changed ? '375,000' : '390,000') : officialHtml(changed ? '440,000' : '430,000');
       const status = url === source ? sourceStatus[scenario] ?? 200 : 200;
@@ -111,18 +112,21 @@ test.each(['renew', 'change', 'press_denied', 'retail_403', 'expired_failure', '
       expect(fetched).toEqual([]);
     }
     const expiry = at + OFFICIAL_PRICE_MAX_AGE_MS;
-    const failed = ['press_denied', 'retail_403', 'expired_failure', 'redirect'].includes(scenario);
+    const failed = ['press_denied', 'retail_denied', 'official_denied', 'retail_403', 'expired_failure', 'redirect'].includes(scenario);
     vi.setSystemTime(expiry + (scenario === 'expired_failure' || scenario === 'closed' ? 1000 : -1000));
     collectorBase = Date.now();
     clockStartedAt = performance.now();
-    const expected = { renew: 'verified', change: 'updated', press_denied: 'robots_denied', retail_403: 'http_403',
+    const expected = { renew: 'verified', change: 'updated', press_denied: 'robots_denied', retail_denied: 'robots_denied',
+      official_denied: 'robots_denied', retail_403: 'http_403',
       expired_failure: 'http_429', redirect: 'unsafe_redirect', closed: 'source_ended', clock_lag: 'verified' };
     expect(await run()).toMatchObject([{ id, outcome: expected[scenario] }]);
     if (failed && scenario !== 'expired_failure') expect(await activeDealCount(db, Date.now())).toBe(0);
     vi.setSystemTime(expiry + 1001);
     expect(await activeDealCount(db, Date.now())).toBe(failed || scenario === 'closed' ? 0 : 1);
-    const expectedRequests = scenario === 'press_denied' ? ['https://www.ssg.com/robots.txt']
-      : failed || scenario === 'closed' ? [source] : [source, official];
+    const expectedRequests = ['https://www.ssg.com/robots.txt'];
+    if (!['press_denied', 'retail_denied'].includes(scenario)) expectedRequests.push(source);
+    if (!failed && scenario !== 'closed' || scenario === 'official_denied') expectedRequests.push('https://www.babyseatmall.net/robots.txt');
+    if (!failed && scenario !== 'closed') expectedRequests.push(official);
     expect(fetched).toEqual(['https://example.com/api/v1/models', ...expectedRequests]);
     if (scenario === 'closed') {
       expect(await db.prepare('SELECT source_ended,price_checked_at FROM deals').first()).toEqual({ source_ended: 1, price_checked_at: checkedAt });
@@ -135,4 +139,31 @@ test.each(['renew', 'change', 'press_denied', 'retail_403', 'expired_failure', '
     close();
     vi.useRealTimers();
   }
+});
+
+test.each(['revoked', 'expired'] as const)('force cannot revisit a %s retail authority', async mode => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(at);
+  const { db, close } = memoryD1();
+  const collector = temporaryOfferStore(() => Date.now());
+  try {
+    await migrate(db);
+    await original(db);
+    const request = api(db);
+    const url = 'admin/price-sources';
+    const { data } = await (await request(url)).json<{ data: { approved_scopes: Record<string, unknown>[] } }>();
+    const observed_at = new Date(at + 1).toISOString();
+    const body = mode === 'revoked' ? { observed_at, revoke_at_revision: checkedAt, scopes: [] } :
+      { observed_at, scopes: [{ ...data.approved_scopes[0], expires_at: new Date(at + 2).toISOString() }] };
+    expect((await request(url, body)).status).toBe(200);
+    vi.setSystemTime(at + 2);
+    const site: SiteClient = async path => {
+      const response = await request(path.replace('/api/v1/', ''));
+      return { status: response.status, data: (await response.json<{ data: unknown }>()).data };
+    };
+    const transport = vi.fn<OfferTransport>();
+    expect(await runRetailRecheck({ store: collector.store, config: offerConfig(), origin: 'https://example.com',
+      force: true, site, transport })).toEqual([]);
+    expect(transport).not.toHaveBeenCalled();
+  } finally { collector.close(); close(); vi.useRealTimers(); }
 });

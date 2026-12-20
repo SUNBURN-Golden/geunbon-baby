@@ -15,7 +15,7 @@ import { receiveStatus, collectionStatus } from './collection-status';
 import { supplyStatus } from './supply-monitor';
 import { digest, filterOfferCapture, httpsSource, PRICE_TEXT_LIMIT } from '../shared/deal-price-evidence';
 import { threadsPost } from '../shared/threads-url';
-import { officialPriceAllowed, officialPriceGuard, officialScopeReceipt, syncOfficialPriceScopes } from './official-price-sources';
+import { officialPriceAllowed, officialPriceGuard, officialScopeReceipt, revokedOfficialVariants, syncOfficialPriceScopes } from './official-price-sources';
 import { bundleComponents, configurationMatches, currentReviewEvidence, externalPriceSource, nextExternalPriceTarget, pendingPriceObservation, reviewEvidenceGuard, priceBindings, priceCaptureSql, priceColumns, previousDealPrices, priceTarget, priceTargetTables, recordBackfill, reviewDealPrices, reviewPricesFor, stageIngestEvidence, validatedEvidence, type PriceObservationReceipt, type PriceTargetKind, type PriceReview } from './deal-price-review';
 import { isImageUrl } from './image-url';
 import { all, type Env } from './db';
@@ -720,7 +720,8 @@ async function dispatch(request: Request, parts: string[], env: Env): Promise<Re
     if (!snapshot) return json({ error: 'price_scope_snapshot_missing' }, 404);
     const approved_scopes = JSON.parse(snapshot.scopes);
     const receipt = await officialScopeReceipt({ observed_at: snapshot.observed_at, scopes: approved_scopes }, new URL(request.url).origin);
-    return json({ data: { ...receipt, approved_scopes } });
+    const revoked_variants = await revokedOfficialVariants(env.DB, snapshot.observed_at);
+    return json({ data: { ...receipt, approved_scopes, revoked_variants } });
   }
   if (request.method === 'POST' && ['admin/history-import','admin/history-merge','admin/history-retract','admin/history-reassign','admin/official-sellers'].includes(path)) {
     let payload: unknown;

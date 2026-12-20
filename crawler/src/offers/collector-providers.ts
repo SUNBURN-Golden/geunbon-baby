@@ -1,15 +1,14 @@
-import { CODEX_MODEL, PRICE_MODELS, readProviderReading } from '../../../shared/deal-price-evidence';
+import { CODEX_MODEL, PRICE_MODELS } from '../../../shared/deal-price-evidence';
 import type { CollectorStore } from '../store';
 import { isGlobalEmergencyStop } from '../deepseek-web/domain-policy';
 import { codexClient, CODEX_REASONING_EFFORTS, CODEX_TIMEOUT_MS, type CodexReasoningEffort } from './codex';
 import type { OfferConfig, ProviderName } from './config';
-import { METADATA_OUTPUT_SCHEMA, parseExtraction } from './evidence';
-import { accountCodex, parseProductReading, PRODUCT_OUTPUT_SCHEMA, ProviderFailure, providerClient, type CallScope, type CompletionInput, type ProviderClients } from './providers';
+import { accountCodex, inspectOutput, ProviderFailure, providerClient, type CallScope, type CompletionInput, type ProviderClients } from './providers';
 import type { OfferTransport } from './transport';
 
 export type ModelOutcome = CallScope & {
   role: ProviderName; provider: string; fallback_reason: string | null; attempted: boolean;
-  error: string | null; tokens: number | null;
+  error: string | null; tokens: number | null; field?: string; parsed?: boolean; supported_price?: boolean;
 };
 
 type VerificationProvider = 'qwen' | 'deepseek' | 'codex';
@@ -68,29 +67,33 @@ export function collectorProviders(store: CollectorStore, config: OfferConfig, t
   const call = async (name: ProviderName, input: CompletionInput, scope: CallScope, provider: string, fallback_reason: string | null,
     via: ProviderClients = http) => {
     const row = { ...scope, role: name, provider, fallback_reason };
+    let charge: string | undefined;
+    const charged = { ...scope, onCharge: (id: string) => { charge = id; } };
+    const record = (outcome: ModelOutcome) => {
+      if (charge && outcome.attempted) {
+        store.db.prepare(`UPDATE offer_metric_events SET data=json_set(data,'$.error',?) WHERE id=?`).run(outcome.error, charge);
+      }
+      observe(outcome);
+    };
     let result;
     try {
       if (provider === CODEX_MODEL) {
         const task = queue.then(() => {
           if (input.signal?.aborted || isGlobalEmergencyStop(store)) throw new ProviderFailure('offer_provider_cancelled', false);
-          return accountCodex(store, config, name, input, scope, options.timeout ?? CODEX_TIMEOUT_MS,
+          return accountCodex(store, config, name, input, charged, options.timeout ?? CODEX_TIMEOUT_MS,
             name === 'extraction' ? cli : verificationCli);
         });
         queue = task.catch(() => {});
         result = await task;
-      } else result = await via(name, input, scope);
-      const content = result.content;
-      const reading = input.schema === PRODUCT_OUTPUT_SCHEMA ? parseProductReading(content) :
-        input.schema === METADATA_OUTPUT_SCHEMA ? parseExtraction(content) : readProviderReading(JSON.parse(content));
-      if (!reading) {
-        throw new ProviderFailure('offer_provider_output', true);
-      }
+      } else result = await via(name, input, charged);
+      const diagnosis = inspectOutput(input, result.content);
+      record({ ...row, attempted: true, parsed: true, ...diagnosis, tokens: result.usage.total_tokens });
     } catch (error) {
-      const failure = error instanceof ProviderFailure ? error : new ProviderFailure('offer_provider_output', true);
-      observe({ ...row, attempted: failure.attempted, error: failure.status ? 'http_' + failure.status : failure.code, tokens: result?.usage.total_tokens ?? null });
+      const failure = error instanceof ProviderFailure ? error : new ProviderFailure('response_incomplete', true);
+      record({ ...row, attempted: failure.attempted, error: failure.status ? 'http_' + failure.status : failure.code,
+        field: failure.field, tokens: result?.usage.total_tokens ?? failure.tokens ?? null });
       throw failure;
     }
-    observe({ ...row, attempted: true, error: null, tokens: result.usage.total_tokens });
     return result;
   };
 

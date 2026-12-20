@@ -1,6 +1,8 @@
+import type { ProductFamily } from './admission';
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import { CODEX_MODEL, PRICE_MODELS, readProviderReading } from '../../../shared/deal-price-evidence';
+import { CODEX_MODEL, PRICE_MODELS, labeledAmount, readProviderReading } from '../../../shared/deal-price-evidence';
+import { metadataFields } from '../../../shared/verified-offer';
 import type { CollectorStore } from '../store';
 import { usageFrom } from '../deepseek-web/client';
 import { METADATA_OUTPUT_SCHEMA, parseExtraction, PROVIDER_SCHEMA, type CatalogSnapshot, type ProductRegion } from './evidence';
@@ -18,11 +20,12 @@ For offer use the supplied exact URL only if this is the matching offer. Each qu
 For start quote the complete written date line, including its label or range. Use null if no single line contains this evidence.
 The catalog guides model naming and cannot supply missing evidence.`;
 
-export type CallScope = { run: string; cycle: string; product?: string; evidence?: 'offer' | 'official' };
+export type CallScope = { run: string; cycle: string; product?: string; evidence?: 'offer' | 'official'; family?: ProductFamily;
+  onCharge?: (id: string) => void };
 export type CompletionInput = Parameters<DeepSeekClient['complete']>[0];
 export type ProviderClients = (name: ProviderName, input: CompletionInput, scope: CallScope) => ReturnType<DeepSeekClient['complete']>;
 export class ProviderFailure extends Error {
-  constructor(readonly code: string, readonly attempted: boolean, readonly status?: number) { super(code); }
+  constructor(readonly code: string, readonly attempted: boolean, readonly status?: number, readonly tokens?: number | null, readonly field?: string) { super(code); }
 }
 
 export type ProviderKind = 'deepseek' | 'qwen';
@@ -45,7 +48,7 @@ function ledger(store: CollectorStore, config: OfferConfig, name: ProviderName, 
   const heldCost = rates ? ((heldTokens - api.max_output_tokens) * rates.input_per_million + api.max_output_tokens * rates.output_per_million) / 1e6 : null;
   const day = kstMidnight(now) - 86_400_000;
   const id = `model:${randomUUID()}`;
-  const unknown = { model, role: name, run: scope.run, cycle: scope.cycle, day, pending_until: now + pendingMs, input: null, output: null, total: null, cost: null, currency: null,
+  const unknown = { model, role: name, family: scope.family, evidence: scope.evidence, run: scope.run, cycle: scope.cycle, day, pending_until: now + pendingMs, input: null, output: null, total: null, cost: null, currency: null,
     rate_basis: null, reserved_tokens: heldTokens, reserved_cost: heldCost };
   const scopes = { run: scope.run, cycle: scope.cycle, day, cumulative: 0 };
   const blocked = store.transaction(() => {
@@ -69,6 +72,7 @@ function ledger(store: CollectorStore, config: OfferConfig, name: ProviderName, 
     console.warn('offer_provider_budget', { role: name, ...blocked });
     throw new ProviderFailure('offer_provider_budget', false);
   }
+  scope.onCharge?.(id);
   return { rates, settle: (usage: Awaited<ReturnType<DeepSeekClient['complete']>>['usage'], cost: number | null,
     currency: string | null, rate_basis: string | null) => {
     store.db.prepare('UPDATE offer_metric_events SET data=? WHERE id=?').run(JSON.stringify({
@@ -117,8 +121,8 @@ export function providerClient(store: CollectorStore, config: OfferConfig, trans
       });
       if (response.status !== 200) throw new ProviderFailure('offer_provider_response', true, response.status);
       let parsed;
-      try { parsed = JSON.parse(response.body); } catch { throw new ProviderFailure('offer_provider_output', true); }
-      if (!parsed || typeof parsed !== 'object') throw new ProviderFailure('offer_provider_output', true);
+      try { parsed = JSON.parse(response.body); } catch { throw new ProviderFailure('response_invalid_json', true); }
+      if (!parsed || typeof parsed !== 'object') throw new ProviderFailure('response_incomplete', true);
       const usage = usageFrom(parsed);
       const actual = parsed.usage?.cost;
       const currency = parsed.usage?.currency;
@@ -128,8 +132,9 @@ export function providerClient(store: CollectorStore, config: OfferConfig, trans
         ? (usage.prompt_tokens * rates.input_per_million + usage.completion_tokens * rates.output_per_million) / 1e6 : null;
       held.settle(usage, actualCost ? actual : estimate, actualCost ? currency : rates?.currency ?? null,
         actualCost ? 'provider_reported' : rates?.basis ?? null);
-      if (parsed.model !== model || parsed.choices?.[0]?.finish_reason !== 'stop' || typeof parsed.choices[0].message?.content !== 'string') {
-        throw new ProviderFailure('offer_provider_output', true);
+      if (parsed.model !== model) throw new ProviderFailure('response_model_mismatch', true, undefined, usage.total_tokens, 'model');
+      if (parsed.choices?.[0]?.finish_reason !== 'stop' || typeof parsed.choices[0].message?.content !== 'string') {
+        throw new ProviderFailure('response_incomplete', true, undefined, usage.total_tokens, 'choices');
       }
       return { model, content: parsed.choices[0].message.content as string, finish_reason: 'stop', usage };
     } catch (error) {
@@ -183,4 +188,55 @@ export function productPrompt(region: ProductRegion, catalog: CatalogSnapshot | 
     ].join('\n'),
     user: productInput(region, catalog), schema: PRODUCT_OUTPUT_SCHEMA, signal,
   };
+}
+
+// Diagnostics never contain source text, model output or a model-supplied key.
+// An empty but well-formed reading is distinguishable from a parse failure.
+export function inspectOutput(input: CompletionInput, content: string) {
+  let raw;
+  try { raw = JSON.parse(content); } catch { throw new ProviderFailure('response_invalid_json', true); }
+  const product = input.schema === PRODUCT_OUTPUT_SCHEMA;
+  const metadataOnly = input.schema === METADATA_OUTPUT_SCHEMA;
+  const metadata = product ? raw?.metadata : raw;
+  if (product || metadataOnly) {
+    if (!parseExtraction(JSON.stringify(metadata)) || product && Object.keys(raw).length !== 2) {
+      const field = metadataFields.find(key => !Object.hasOwn(metadata ?? {}, key));
+      throw new ProviderFailure('metadata_schema_invalid', true, undefined, undefined, field ?? 'metadata');
+    }
+    if (metadataOnly) return { error: null };
+  }
+  const price = product ? raw.price_reading : raw;
+  const reading = readProviderReading(price);
+  if (!reading) {
+    const invalidIdentity = price && readProviderReading({ ...price, configuration: null, identity: null });
+    throw new ProviderFailure(invalidIdentity ? 'configuration_identity_invalid' : 'price_schema_invalid',
+      true, undefined, undefined, invalidIdentity ? 'identity' : 'price_reading');
+  }
+  if (!Object.values(reading).some(v => v != null) && (!product || Object.values(metadata).every(v => v == null))) {
+    return { error: 'empty_reading' };
+  }
+  // Only the product prompt and the official reader carry structured captures.
+  let capture;
+  try { capture = JSON.parse(input.user.split('\n').at(-1)!); } catch { return { error: null }; }
+  const text = product ? capture?.text : capture?.untrusted_source_data;
+  if (typeof text !== 'string') return { error: null };
+  for (const [key, span] of Object.entries({ price: reading.price, deadline: reading.deadline,
+    orders_open: reading.orders_open, ...reading.identity })) {
+    if (span && text.slice(span.start, span.start + span.quote.length) !== span.quote)
+      return { error: 'unsupported_quote', field: key };
+  }
+  if (product) {
+    for (const field of metadataFields) {
+      const quote = metadata[field]?.quote;
+      if (quote && !text.includes(quote) && !(field === 'offer' && quote === capture.source) &&
+          !(field === 'seller' && capture.seller_urls?.includes(quote)) && !(field === 'availability' && quote === capture.badge?.locator))
+        return { error: 'unsupported_quote', field };
+    }
+  }
+  if (reading.amount !== null || reading.price) {
+    const url = product ? capture.source : capture.url;
+    if (!labeledAmount({ url, text }, reading, !product, !product)) return { error: 'unsupported_quote', field: 'price' };
+    return { error: null, supported_price: true };
+  }
+  return { error: null };
 }

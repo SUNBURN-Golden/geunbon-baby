@@ -1,3 +1,4 @@
+import { requestNow } from '../lib/request-time';
 import Link from 'next/link';
 import { homeCopy } from '../lib/copy/home.ko';
 import { environment } from '../lib/db';
@@ -10,8 +11,7 @@ type Search = { category?: string | string[]; brand?: string | string[] };
 const first = (value: string | string[] | undefined) => (Array.isArray(value) ? value[0] : value) || null;
 
 export default async function Home({ searchParams = Promise.resolve({}) }: { searchParams?: Promise<Search> } = {}) {
-  // eslint-disable-next-line react-hooks/purity -- The whole response uses this request instant.
-  const asOf = Date.now();
+  const asOf = requestNow();
   const { category, brand } = await searchParams;
   const filters = { category: first(category), brand: first(brand) };
   const inventory = await homeDeals(environment().DB, asOf, filters);

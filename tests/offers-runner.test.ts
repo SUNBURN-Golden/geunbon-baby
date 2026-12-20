@@ -1,4 +1,6 @@
 import { expect, test, vi } from 'vitest';
+import { homeDeals } from '../lib/home-deals';
+import { campaignDetail, publicActiveDeals, publicDealIds } from '../lib/deals';
 import { loadGeunbonCatalog } from '../crawler/src/deepseek-web/catalog';
 import { productText } from '../crawler/src/deal-prices/verify';
 import { readCaptionOffer } from '../crawler/src/ig-research/parse';
@@ -39,12 +41,12 @@ function setup(url: string, page: string | number | TransportError, complete: Pr
   const transport = vi.fn(async (target: string) => {
     if (target === url && page instanceof TransportError) throw page;
     const body = target === officialUrl ? officialHtml : target === url && typeof page === 'string' ? page : '';
-    return { status: target === url ? typeof page === 'number' ? page : 200 : target === officialUrl ? 200 : 503,
+    return { status: target.endsWith('/robots.txt') ? 404 : target === url ? typeof page === 'number' ? page : 200 : target === officialUrl ? 200 : 503,
       body, finalUrl: target, headers: {}, cookies: [], bytes: Buffer.from(body) };
   });
   enqueuePublicSource(f.store, config, { destination: url, parent: '', relation: 'seed', locator: 'fixture',
     depth: 0, source: new URL(url).hostname, category: '' });
-  const runner = new OfferRunner({ ...f, config, origin, transport: transport as OfferTransport, complete, site });
+  const runner = new OfferRunner({ ...f, config, origin, transport: transport as OfferTransport, complete, site, journal: true });
   return { ...f, runner, transport, advance: (ms: number) => { clock += ms; } };
 }
 
@@ -169,12 +171,15 @@ test('a DeepSeek second reading passes runner capture validation', async () => {
     const product = input.schema === PRODUCT_OUTPUT_SCHEMA;
     const raw = JSON.parse(product ? input.user : input.user.split('\n').at(-1)!);
     const reading = mockReading(product ? raw.text : raw.untrusted_source_data, !product);
+    const open = '공구 주문 가능';
+    const orders_open = product ? { start: raw.text.indexOf(open), quote: open } : null;
     const metadata = { ...emptyExtraction, seller: { value: seller, quote: seller }, offer: { value: detail, quote: detail },
       brand: { value: 'Test brand', quote: '브랜드: Test brand' }, model: { value: 'Test model', quote: '모델: Test model' } };
-    return { content: JSON.stringify(product ? { metadata, price_reading: reading } : reading), model: PRICE_MODELS[0],
+    return { content: JSON.stringify(product ? { metadata, price_reading: { ...reading, orders_open } } : reading), model: PRICE_MODELS[0],
       finish_reason: 'stop', usage: { prompt_tokens: null, completion_tokens: null, total_tokens: null } };
   });
-  const f = setup(detail, offerHtml.replace('</article>', `<a rel="seller" href="${seller}">판매처</a></article>`), complete, site);
+  const f = setup(detail, offerHtml.replace('<p>공구가: 390,000원</p>', '<dl><dt>공구가:</dt><dd>390,000원</dd></dl>')
+    .replace('</article>', `<p>공구 주문 가능</p><a rel="seller" href="${seller}">판매처</a></article>`), complete, site);
   try {
     await migrate(db);
     const snapshot = catalogSnapshot(await fixtureCatalog(db))!;
@@ -186,6 +191,38 @@ test('a DeepSeek second reading passes runner capture validation', async () => {
       deal_price_krw: 390000, list_price_krw: 430000, ends_at: endsAt,
     });
     expect(complete).toHaveBeenCalledTimes(4); // Two offer and two official reads.
+    const rows = await publicDealIds(db, now);
+    expect(rows).toHaveLength(1);
+    const [{ id }] = rows;
+    const home = (time: number) => homeDeals(db, time, { brand: null, category: null });
+    expect((await home(now)).sections.flatMap(s => s.deals.map(d => d.id))).toContain(id);
+    expect(await campaignDetail(db, id, now)).toMatchObject({ id });
+    expect(await publicActiveDeals(db, now)).toMatchObject([{ id }]);
+    for (const endpoint of ['deals', 'calendar']) expect(await (await call(endpoint)).json()).toMatchObject({ data: [{ id }] });
+    const events = (kind: string) => f.store.db.prepare('SELECT count(*) AS n FROM offer_metric_events WHERE kind=?').get(kind);
+    expect(events('verified')).toEqual({ n: 1 });
+    expect(events('publication')).toEqual({ n: 1 });
+    expect(f.runner.report!.heartbeat().product_families.high_chair).toMatchObject({
+      discovered: 1, extraction_attempted: 1, extraction_parsed: 1, extraction_with_supported_price: 1,
+      verification_attempted: 1, verification_succeeded: 1, verified: 1, published: 1, official_coverage_ready: 1,
+      official_extraction_attempted: 1, official_verification_attempted: 1,
+    });
+    // Revisit this exact detail before processing newly discovered seller links.
+    f.store.db.prepare('UPDATE offer_frontier SET due_at=? WHERE url<>?').run(now + 3_600_000, detail);
+    f.advance(15 * 60_000);
+    vi.mocked(Date.now).mockReturnValue(now + 15 * 60_000);
+    await f.runner.tick();
+    expect(events('publication')).toEqual({ n: 1 });
+    expect(complete).toHaveBeenCalledTimes(4);
+    expect(f.runner.report!.heartbeat().product_families.high_chair).toMatchObject({ cache_hit: 4, extraction_attempted: 1 });
+    expect((await db.prepare('SELECT count(*) AS n FROM deals').first())).toEqual({ n: 1 });
+    expect(await publicDealIds(db, now + 25 * 3_600_000)).toEqual([]);
+    expect((await home(Date.parse(endsAt) + 1)).count).toBe(0);
+    expect((await call(scopesPath, { observed_at: new Date(now + 1).toISOString(), revoke_at_revision: checkedAt, scopes: [] })).status).toBe(200);
+    expect((await home(now)).count).toBe(0);
+    expect(await publicDealIds(db, now)).toEqual([]);
+    expect(await campaignDetail(db, id, now)).toBeNull();
+    expect(await (await call('deals')).json()).toMatchObject({ data: [] });
   } finally { f.close(); close(); }
 });
 
@@ -334,3 +371,53 @@ test.each(['linked period', 'different product', 'missing sale price', 'missing 
     } finally { f.close(); close(); }
   },
 );
+
+test.each([
+  ['revoked', 'official_site_revoked'], ['expired', 'official_approval_expired'],
+  ['wrong_model', 'configuration_mismatch'], ['wrong_option', 'configuration_mismatch'],
+  ['robots_denied', 'official_page_inaccessible'], ['empty_page', 'official_evidence_missing'],
+] as const)('an exact current approval and readable official page are required (%s)', async (mode, gate) => {
+  const { db, close } = memoryD1();
+  vi.spyOn(Date, 'now').mockReturnValue(now);
+  const call = api(db);
+  const complete = vi.fn<ProviderClients>(async (role, input) => {
+    const metadata = { ...emptyExtraction, seller: { value: seller, quote: seller }, offer: { value: detail, quote: detail },
+      brand: { value: 'Test brand', quote: '브랜드: Test brand' }, model: { value: 'Test model', quote: '모델: Test model' } };
+    return { content: JSON.stringify({ metadata, price_reading: mockReading(JSON.parse(input.user).text, false) }),
+      model: PRICE_MODELS[role === 'extraction' ? 0 : 1], finish_reason: 'stop',
+      usage: { prompt_tokens: null, completion_tokens: null, total_tokens: null } };
+  });
+  const f = setup(detail, offerHtml.replace('</article>', `<a rel="seller" href="${seller}">판매처</a></article>`), complete, testSite(db));
+  try {
+    await migrate(db);
+    const snapshot = catalogSnapshot(await fixtureCatalog(db))!;
+    f.store.db.prepare('INSERT INTO offer_catalog_snapshot VALUES (1,?,?,?)').run(snapshot.revision, JSON.stringify(snapshot), now);
+    const { scope } = await verifiedFixture();
+    if (mode === 'wrong_model') {
+      scope.variant.configuration.model = 'Another model';
+      scope.model = 'anothermodel';
+    }
+    if (mode === 'wrong_option') scope.variant.configuration.option = 'Another option';
+    if (mode === 'expired') scope.expires_at = checkedAt;
+    const before = new Date(now - 1).toISOString();
+    expect((await call(scopesPath, { observed_at: before, scopes: [scope] })).status).toBe(200);
+    if (mode === 'revoked') {
+      expect((await call(scopesPath, { observed_at: checkedAt, scopes: [], revoke_at_revision: before })).status).toBe(200);
+    }
+    const original = f.transport.getMockImplementation()!;
+    const robots = new URL('/robots.txt', officialUrl).href;
+    f.transport.mockImplementation(async target => {
+      if (mode === 'robots_denied' && target === robots || mode === 'empty_page' && target === officialUrl) {
+        const body = mode === 'robots_denied' ? 'User-agent: *\nDisallow: /products' : '';
+        return { status: 200, body, finalUrl: target, headers: {}, cookies: [], bytes: Buffer.from(body) };
+      }
+      return original(target);
+    });
+    await f.runner.tick();
+    expect(f.runner.coverage().official_price_checks).toMatchObject({ 'model-1': { outcome: gate } });
+    expect(f.transport.mock.calls.filter(([url]) => url === officialUrl)).toHaveLength(mode === 'empty_page' ? 1 : 0);
+    expect(f.transport.mock.calls.filter(([url]) => url === robots)).toHaveLength(['robots_denied', 'empty_page'].includes(mode) ? 1 : 0);
+    expect(complete).toHaveBeenCalledTimes(2);
+    expect(await db.prepare('SELECT count(*) n FROM deals').first()).toEqual({ n: 0 });
+  } finally { f.close(); close(); }
+});

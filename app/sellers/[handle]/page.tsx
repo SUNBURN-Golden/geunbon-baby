@@ -1,3 +1,4 @@
+import { publicName } from '../../../lib/public-name';
 import { cache } from 'react';
 import { sellerMetadata } from '../../../lib/detail-metadata';
 import { notFound } from 'next/navigation';
@@ -55,11 +56,11 @@ export default async function SellerPage({ params, searchParams }: {
   };
   const date = (value: typeof first_seen) => value ? formatDealDate(value.observed_at, value.precision === 'instant') : copy.unknownDate;
   return <main className="page public-page">
-    <h1>{seller.name}</h1>
+    <h1>{publicName(seller.name, '판매자')}</h1>
     <dl className="deal-facts">
       <div><dt>{copy.total}</dt><dd>{profile.total}</dd></div>
       <div><dt>{copy.completed}</dt><dd>{profile.completed}</dd></div>
-      <div><dt>{copy.brands}</dt><dd>{profile.brands.join(' · ') || copy.unknown}</dd></div>
+      <div><dt>{copy.brands}</dt><dd>{profile.brands.map(brand => publicName(brand, '')).filter(Boolean).join(' · ') || copy.unknown}</dd></div>
       <div><dt>{copy.firstSeen}</dt><dd>{date(first_seen)}</dd></div>
       <div><dt>{copy.lastSeen}</dt><dd>{date(last_seen)}</dd></div>
     </dl>
@@ -70,7 +71,7 @@ export default async function SellerPage({ params, searchParams }: {
       nextHref={history.next_cursor ? href('prices', history.next_cursor) : undefined} />}
     <section><h2>{copy.history}</h2>
       {campaigns.data.length ? campaigns.data.map(round => <section key={round.id}>
-        <h3><Link href={roundHref(seller.handle,round.id)}>{round.title}</Link></h3>
+        <h3><Link href={roundHref(seller.handle,round.id)}>{publicName(round.title, '공구')}</Link></h3>
         <p><time dateTime={round.starts_at ?? round.sort_at}>{formatDealDate(round.starts_at ?? round.sort_at)}</time>{' · '}
           <a href={round.source_url}>{copy.source}</a></p>
         {round.deals.length > 0 && <DealList deals={round.deals} nowMs={now} />}

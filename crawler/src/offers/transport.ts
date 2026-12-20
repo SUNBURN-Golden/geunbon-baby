@@ -16,7 +16,8 @@ import { USER_AGENT } from '../../lib/external/robots';
 import { isGlobalEmergencyStop, isHostDomainStopped } from '../deepseek-web/domain-policy';
 import { offerEvent, kstMidnight, nextOfferCycle, exportOfferMetrics, recordOfferFetchFailure } from './metrics';
 
-const PUBLIC_USER_AGENT = 'Mozilla/5.0 (compatible; AgamajungCollector/1.0; +https://agamajoong.soulbound.co.kr)';
+export const PUBLIC_AGENT_TOKEN = 'AgamajungCollector';
+export const PUBLIC_USER_AGENT = `Mozilla/5.0 (compatible; ${PUBLIC_AGENT_TOKEN}/1.0; +https://agamajoong.soulbound.co.kr)`;
 const HOUR_MS = 3_600_000;
 export type Lane = 'public' | 'threads' | 'instagram' | 'service';
 export type TransportResponse = { status: number; headers: Record<string, string>; cookies: string[]; bytes: Buffer; body: string; finalUrl: string };
@@ -248,8 +249,11 @@ export function offerTransport(store: CollectorStore, dir: string, proxyOverride
           store.db.prepare('INSERT INTO offer_network_stops(host,reason,until) VALUES (?,?,?) ON CONFLICT(host) DO UPDATE SET reason=excluded.reason,until=excluded.until')
             .run(host, 'source_backoff', due);
         }
-      } else if (options.lane !== 'service' && lane !== 'instagram' && /html/i.test(result.headers['content-type'] ?? '')) {
-        const body = result.body.replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, '');
+      } else if (options.lane !== 'service' && lane !== 'instagram') {
+        const text = result.body.replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, '');
+        // A /captcha path in robots directives is not a challenge response.
+        const body = url.pathname === '/robots.txt' && !/<[a-z!]/i.test(text)
+          ? text.replace(/^\s*(?:#|(?:allow|disallow|sitemap)\s*:).*$/gim, '') : text;
         const redirectedToLogin = result.status >= 300 && result.status < 400 && result.headers.location &&
           isAccessPath(new URL(result.headers.location, url).href);
         // The storefront can include a passive Google legal notice alongside
@@ -294,4 +298,7 @@ export function offerTransport(store: CollectorStore, dir: string, proxyOverride
   };
 }
 export type OfferTransport = ReturnType<typeof offerTransport>;
-export const isAccessPath = (url: string) => restrictionPath.test(new URL(url).pathname);
+export function isAccessPath(url: string) {
+  try { return restrictionPath.test(decodeURIComponent(new URL(url).pathname)); }
+  catch { return true; }
+}

@@ -1,5 +1,5 @@
 import { setTimeout as wait } from 'node:timers/promises';
-import { digest } from '../../../shared/deal-price-evidence';
+import { digest, instant } from '../../../shared/deal-price-evidence';
 import {
   CLOSE_OFFER, INVALIDATE_OFFER, OFFER_FRESHNESS_MS, offerCandidateId, offerDigestFields, offerHash, offerRegionDigest, PROMOTE_OFFER, RETAIL_RECHECK_BATCH,
   type OfferClaim, type OfferPayload, type RetailRecheckTarget, type VerifiedOffer,
@@ -9,11 +9,10 @@ import { sourceLimits, type OfferConfig } from '../offers/config';
 import { exactAck, exactReceipt, publicationClient, type SiteClient } from '../offers/delivery';
 import { catalogSnapshot } from '../offers/evidence';
 import { publicReader } from '../offers/frontier';
-import { TransportError, type OfferTransport } from '../offers/transport';
+import { PUBLIC_USER_AGENT, TransportError, type OfferTransport } from '../offers/transport';
 import { retailCampaign, retailDocument, retailOffer, retailPrices, retailUrls } from './retail-capture';
 
 export const RETAIL_RECHECK_POLL_MS = 15 * 60_000;
-const USER_AGENT = 'Mozilla/5.0 (compatible; AgamajungCollector/1.0; +https://agamajoong.soulbound.co.kr)';
 type Options = { store: CollectorStore; config: OfferConfig; origin: string; transport: OfferTransport;
   site?: SiteClient; force?: boolean; unchangedOnly?: boolean; signal?: AbortSignal };
 
@@ -37,11 +36,10 @@ async function commit(site: SiteClient, offer: OfferPayload, action: OfferClaim[
 }
 
 export async function runRetailRecheck({ store, config, origin, transport, site: suppliedSite, force, unchangedOnly, signal }: Options) {
-  const requests: OfferTransport = (url, options) => transport(url, { ...options, userAgent: USER_AGENT,
+  const requests: OfferTransport = (url, options) => transport(url, { ...options, userAgent: PUBLIC_USER_AGENT,
     paceHost: options.lane === 'public' });
   const site = suppliedSite ?? publicationClient(origin, requests);
-  const readRetail = publicReader(store, config, requests);
-  const readWithRobots = publicReader(store, config, requests, 'AgamajungCollector');
+  const read = publicReader(store, config, requests);
   const now = () => new Date(store.now()).toISOString();
   let siteClockLag = 0;
   const commitWhenCurrent = async (offer: OfferPayload, action: OfferClaim['action']) => {
@@ -50,17 +48,13 @@ export async function runRetailRecheck({ store, config, origin, transport, site:
     if (delay > 0) await wait(delay, undefined, { signal });
     return commit(site, offer, action, signal);
   };
-  const fetchDocument = async (url: string, official = false) => {
+  const fetchDocument = async (url: string, officialExpiry?: string) => {
     const { hostname } = new URL(url);
     if (sourceLimits(config, hostname).max_pages === 0) throw new TransportError('source_blocked');
-    // Owner policy requires robots checks for Korean news sites. Apply the retail
-    // exception only to the exact verified price URLs selected by retailUrls.
-    const read = config.retail_recheck_robots_press_only && !Object.hasOwn(config.press, hostname)
-      ? readRetail : readWithRobots;
-    const result = await read({ url, lane: 'public' }, signal, next => next === url);
+    const result = await read({ url, lane: 'public' }, signal, next => next === url && (!officialExpiry || now() < officialExpiry));
     if (!result.response || result.response.finalUrl !== url) throw new TransportError('source_unavailable');
     if (result.response.status !== 200) throw new TransportError('http_' + result.response.status);
-    return { page: retailDocument(result.response.body, official), at: now() };
+    return { page: retailDocument(result.response.body, !!officialExpiry), at: now() };
   };
   const pages = new Map<string, Promise<{ page: Awaited<ReturnType<typeof retailCampaign>>; at: string }>>();
   const campaign = (url: string) => {
@@ -75,6 +69,7 @@ export async function runRetailRecheck({ store, config, origin, transport, site:
     const { prior } = target;
     const urls = retailUrls(prior);
     if (!urls || target.id !== offerCandidateId(prior.offer_id)) return 'unsupported_source';
+    if (!instant(target.official_expires_at) || now() >= target.official_expires_at) return 'official_approval_expired';
     const version = { revision: target.revision + 1, expected_version: target.version, catalog_revision: catalogRevision };
     const region = { url: urls.offer, seller_url: prior.facts.seller_url, locator: prior.locator, availability_badge: null };
     const failure = async (gate: string) => {
@@ -114,7 +109,8 @@ export async function runRetailRecheck({ store, config, origin, transport, site:
     if (!('offer' in sales) || !sales.offer) return failure('offer_quotes_unverified');
     let prices: Awaited<ReturnType<typeof retailPrices>>;
     try {
-      const { page, at } = await fetchDocument(urls.official, true);
+      const { page, at } = await fetchDocument(urls.official, target.official_expires_at);
+      if (at >= target.official_expires_at) return 'official_approval_expired';
       prices = await retailPrices(page, sales.offer, prior, at);
     } catch (error) {
       return failure(error instanceof TransportError ? error.code : 'official_source_unavailable');

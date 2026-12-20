@@ -66,7 +66,7 @@ test('binds both prices to proof and version, withdraws immediately, republishes
     expect(await verifiedOfferReviewPage(db)).toEqual({ data: [], next_cursor: null });
     const capturedClosure = '공구 종료';
     const closureRegion = { url: offer.facts.source_url, seller_url: offer.facts.seller_url,
-      locator: offer.locator, availability_badge: { value: 'closed' as const, locator: 'product:closed' } };
+      locator: offer.locator, availability_badge: { value: 'closed' as const, locator: offer.locator + ':product:0:0' } };
     const content_digest = await offerRegionDigest(capturedClosure, closureRegion, offer.facts.image_url);
     const closed = await seal({ ...updated, revision: 4, expected_version: 3, content_digest, facts: { ...updated.facts, availability: 'closed' as const },
       closure: { text: capturedClosure, hash: await digest(capturedClosure) },
@@ -178,7 +178,7 @@ test('home compares accepted exact configurations across ended, invalidated and 
     const captured = '공구 종료';
     const { offer } = fixtures.old;
     const region = { url: offer.facts.source_url, seller_url: offer.facts.seller_url, locator: offer.locator,
-      availability_badge: { value: 'closed' as const, locator: 'product:closed' } };
+      availability_badge: { value: 'closed' as const, locator: offer.locator + ':product:0:0' } };
     const content_digest = await offerRegionDigest(captured, region, offer.facts.image_url);
     const closed = await seal({ ...offer, revision: 2, expected_version: 1, content_digest, facts: { ...offer.facts, availability: 'closed' as const },
       closure: { text: captured, hash: await digest(captured) },
@@ -246,4 +246,20 @@ test('checks labeled metadata on Codex offers before accepting the existing pric
     const result = await mutateVerifiedOffer(db, id, await requestClaim(valid), false, now);
     expect(result.status, await result.text()).toBe(200);
   } finally { close(); }
+});
+
+test('accepts an internal numeric hash without relaxing text, digest, or locator binding', async () => {
+  const { verifyBody } = await import('../lib/verified-offers');
+  const { offer } = await verifiedFixture();
+  const { facts, metadata, price_evidence, liveness, ...identity } = offer;
+  void [metadata, price_evidence, liveness];
+  const failure: FailedOffer = await seal({ ...identity, locator: 'product:a01012345678abcd:1', previous_digest: null,
+    failure: { title: 'Changed fixture', source_url: facts.source_url, gates: ['missing_offer_price'], retry_at: null, evidence: '' } });
+  expect(await verifyBody(failure, now)).toEqual({ offer: failure, result: null });
+  for (const locator of ['arbitrary', 'product:abcdef:1', 'product:a01012345678abcd:0', '010-1234-5678']) {
+    expect(await verifyBody(await seal({ ...failure, locator }), now)).toBeNull();
+  }
+  expect(await verifyBody({ ...failure, locator: 'caption' }, now)).toBeNull();
+  expect(await verifyBody(await seal({ ...failure, failure: { ...failure.failure, title: '010-1234-5678' } }), now)).toBeNull();
+  expect(await verifyBody(await seal({ ...offer, locator: failure.locator }), now)).toBeNull();
 });

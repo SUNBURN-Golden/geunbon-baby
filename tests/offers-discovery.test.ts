@@ -131,13 +131,14 @@ test('same-identity slash redirect uses the directory for relative links and ret
     const source = 'https://shop.example.com/catalog/child';
     const page = source + '/';
     const html = '<main><h1>트립트랩</h1><a href="seller" rel="seller">판매처</a></main>';
-    const transport = vi.fn(async (url: string) => url === source
+    const transport = vi.fn(async (url: string) => url.endsWith('/robots.txt') ? { finalUrl: url, status: 404 }
+      : url === source
       ? { finalUrl: url, status: 301, headers: { location: page } }
       : { finalUrl: url, status: 200, headers: {}, body: html }) as unknown as OfferTransport;
     const reader = publicReader(f.store, parseOfferConfig(raw), transport);
     const result = await reader({ url: source, lane: 'public' }, undefined, url => url === source);
     expect(result).toMatchObject({ pageUrl: page, response: { finalUrl: source, status: 200 } });
-    expect(vi.mocked(transport).mock.calls.map(([url]) => url)).toEqual([source, page]);
+    expect(vi.mocked(transport).mock.calls.map(([url]) => url)).toEqual(['https://shop.example.com/robots.txt', source, page]);
     expect(prepareProductRegions(html, source, result.pageUrl)[0]).toMatchObject({ source, sellers: [page + 'seller'] });
   } finally { f.close(); }
 });

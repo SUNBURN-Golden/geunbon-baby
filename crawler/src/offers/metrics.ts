@@ -10,14 +10,16 @@ export const kstMidnight = (time: number) => (Math.floor((time + KST) / (24 * HO
 const kst = (time: number) => new Date(time + KST).toISOString().replace('Z', '+09:00');
 type Event = { id: string; at: number; kind: string; data: string };
 type FetchFailure = { code: string; hosts: Record<string, number> };
-type Usage = { model: string; input: number | null; output: number | null; total: number | null; cost: number | null; currency: string | null; rate_basis: string | null };
+type Usage = { error?: string | null; model: string; input: number | null; output: number | null; total: number | null; cost: number | null; currency: string | null; rate_basis: string | null };
 type EventData = {
   scan: object;
   product: { product: string };
-  verified: { product: string };
+  verified: { product: string; family?: string };
+  verification: { product: string };
   rejected: { product: string; gates: string[] };
   model: Usage;
   publication: { committed_at: string };
+  quarantine: { phase: string; reason: string };
   instagram_stop: { reason: 'rate_limited' | 'checkpoint' | 'identity' | 'two_factor'; resume_at: number };
 };
 export function offerEvent<K extends keyof EventData>(store: CollectorStore, id: string, kind: K, data: EventData[K], at = store.now()) {
@@ -40,14 +42,20 @@ export function recordOfferFetchFailure(store: CollectorStore, host: string, cod
 }
 
 function hourRecord(events: Event[], start: number) {
-  const models: Record<string, { calls: number; input_tokens: number; output_tokens: number; total_tokens: number; unknown_usage: number; unknown_cost: number; costs: Record<string, number> }> = Object.create(null);
+  const models: Record<string, { calls: number; input_tokens: number; output_tokens: number; total_tokens: number; error_tokens: number; success_tokens: number; unknown_usage: number; unknown_cost: number; costs: Record<string, number> }> = Object.create(null);
   const fetchFailures: Record<string, FetchFailure['hosts']> = Object.create(null);
+  const quarantined: Record<string, number> = Object.create(null);
   const products = new Set<string>(), verified = new Set<string>(), rejected = new Set<string>();
   const gates = new Map<string, Set<string>>();
   let sources = 0, published = 0;
   for (const event of events) {
     if (event.kind === 'scan') sources++;
     if (event.kind === 'publication') published++;
+    if (event.kind === 'quarantine') {
+      const { phase, reason } = JSON.parse(event.data) as EventData['quarantine'];
+      const key = phase + '_' + reason;
+      quarantined[key] = (quarantined[key] ?? 0) + 1;
+    }
     if (event.kind === 'product') products.add((JSON.parse(event.data) as EventData['product']).product);
     if (event.kind === 'verified') verified.add((JSON.parse(event.data) as EventData['verified']).product);
     if (event.kind === 'fetch_failed') {
@@ -64,11 +72,14 @@ function hourRecord(events: Event[], start: number) {
     }
     if (event.kind === 'model') {
       const usage = JSON.parse(event.data) as Usage;
-      const model = models[usage.model] ??= { calls: 0, input_tokens: 0, output_tokens: 0, total_tokens: 0, unknown_usage: 0, unknown_cost: 0, costs: {} };
+      const model = models[usage.model] ??= { calls: 0, input_tokens: 0, output_tokens: 0, total_tokens: 0, error_tokens: 0, success_tokens: 0, unknown_usage: 0, unknown_cost: 0, costs: {} };
       model.calls++;
       model.input_tokens += usage.input ?? 0;
       model.output_tokens += usage.output ?? 0;
       model.total_tokens += usage.total ?? 0;
+      // Historical charges without a recorded result remain unclassified.
+      if (usage.error === null) model.success_tokens += usage.total ?? 0;
+      if (usage.error) model.error_tokens += usage.total ?? 0;
       if (usage.input === null || usage.output === null || usage.total === null) model.unknown_usage++;
       if (usage.cost === null || usage.currency === null || usage.rate_basis === null) model.unknown_cost++;
       else {
@@ -78,7 +89,7 @@ function hourRecord(events: Event[], start: number) {
     }
   }
   return { id: `hour:${start}`, type: 'hour', start_kst: kst(start), end_kst: kst(start + HOUR),
-    sources_scanned: sources, fetch_failed_by_code: fetchFailures, candidates: products.size, verified: verified.size, published,
+    sources_scanned: sources, fetch_failed_by_code: fetchFailures, quarantined, candidates: products.size, verified: verified.size, published,
     rejected: rejected.size, rejected_by_gate: Object.fromEntries([...gates].map(([gate, products]) => [gate, products.size])), models };
 }
 
@@ -119,4 +130,22 @@ export function exportOfferMetrics(store: CollectorStore, dir: string) {
       store.db.prepare("INSERT INTO offer_runtime(key,value) VALUES ('metrics_cursor',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(String(current));
     } finally { closeSync(fd); }
   });
+}
+
+// Process liveness and data progress are independent. Use durable event times
+// across restarts so a fresh heartbeat cannot clear a stalled collection.
+export function offerActivity(store: CollectorStore) {
+  const latest = store.db.prepare('SELECT at FROM offer_metric_events WHERE kind=? ORDER BY at DESC LIMIT 1');
+  const time = (kind: string) => {
+    const row = latest.get(kind) as { at: number } | undefined;
+    return row ? new Date(row.at).toISOString() : null;
+  };
+  const last_scan_at = time('scan');
+  const last_verification_at = time('verification');
+  const last_verified_at = time('verified');
+  const stale = (at: string | null, hours: number) => !at || store.now() - Date.parse(at) >= hours * HOUR;
+  return { last_scan_at, last_verification_at, last_verified_at, activity_alerts: {
+    scan_stalled: stale(last_scan_at, 2), verification_stalled: stale(last_verification_at, 12),
+    no_verified_offers: stale(last_verified_at, 12),
+  } };
 }

@@ -5,6 +5,7 @@ import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
+import { checkScheduleStorage, storageDiagnostic } from '../../crawler/storage-guard.mjs';
 import { readCrawlerEnv } from '../../crawler/managed-env.mjs';
 import { identity, inspectIdentity, type Identity } from '../../crawler/src/process-identity';
 import { ownerOf, readLock } from '../../crawler/src/run-lock';
@@ -177,13 +178,8 @@ export function crawlerAdapter(run: Command, workspace: string, stateRoot: strin
   }
 
   async function checkSupervisors(instagram: boolean) {
-    const units = ['agamajung-collector-watchdog.timer', 'agamajung-collector-watchdog.service'];
+    const units = ['agamajung-collector-watchdog.timer', 'agamajung-collector-watchdog.service', 'agamajung-collector-catchup.timer'];
     if (instagram) units.push('agamajung-crawler.service');
-    // Catch-up is optional at first deploy: an inactive timer is a warning, not
-    // a fatal condition, so install ordering cannot block the cutover. Only the
-    // timer is checked: the oneshot .service is `static` and normally inactive
-    // between firings, so treating it as a supervised unit would always warn.
-    const catchup = ['agamajung-collector-catchup.timer'];
     const userRuntime = process.env.XDG_RUNTIME_DIR ?? '/run/user/' + process.getuid!();
     for (const scope of ['--user', '--system']) {
       const hasManager = lstatSync(scope === '--system' ? '/run/systemd/system' : join(userRuntime, 'systemd/private'), { throwIfNoEntry: false });
@@ -191,18 +187,12 @@ export function crawlerAdapter(run: Command, workspace: string, stateRoot: strin
         ...hostEnv(), LC_ALL: 'C', XDG_RUNTIME_DIR: userRuntime,
         ...(lstatSync(join(userRuntime, 'bus'), { throwIfNoEntry: false }) ? { DBUS_SESSION_BUS_ADDRESS: 'unix:path=' + join(userRuntime, 'bus') } : {}),
       };
-      if (hasManager) {
-        for (const unit of catchup) {
-          try {
-            const status = await run('systemctl', [scope, '--no-pager', '--no-ask-password', 'show',
-              '--property=LoadState,ActiveState,UnitFileState', unit], { env, timeout: 5000 });
-            if (catchUpTimerWarning(status)) log('crawler_catchup_timer_inactive');
-          } catch { /* Unreadable systemd state is not fatal for an optional timer. */ }
-        }
-      }
       for (const unit of units) {
         const check = (verb: string, ...args: string[]) => run('systemctl', [scope, '--no-pager', '--no-ask-password', verb, ...args, unit], { env, timeout: 5000 });
-        const enabled = (await check('is-enabled')).stdout.trim();
+        const enabled = (await check('is-enabled').catch(error => {
+          if (hasManager) throw error;
+          return { stdout: '' }; // No systemctl binary. Inspect offline enablement links below.
+        })).stdout.trim();
         if (['enabled', 'enabled-runtime'].includes(enabled)) throw new DeployError('crawler_competing_watchdog');
         if (hasManager) {
           const status = await check('show', '--property=LoadState,ActiveState,UnitFileState');
@@ -247,6 +237,11 @@ export function crawlerAdapter(run: Command, workspace: string, stateRoot: strin
         throw new DeployError('crawler_storage_invalid');
       }
     }
+    try { checkScheduleStorage(db); }
+    catch (error) {
+      log('crawler_storage_invalid ' + storageDiagnostic(error));
+      throw new DeployError('crawler_storage_invalid');
+    }
     const dbStat = lstatSync(db);
     if (!dbStat.isFile() || dbStat.uid !== process.getuid!() || (dbStat.mode & 0o777) !== 0o600) throw new DeployError('crawler_storage_invalid');
     return values;
@@ -258,7 +253,7 @@ export function crawlerAdapter(run: Command, workspace: string, stateRoot: strin
     if (!lstatSync(config, { throwIfNoEntry: false })?.isFile()) throw new DeployError(code);
     // Load the declaration outside the pinned controller's module graph.
     const output = await checked(run, code, process.execPath, ['-e',
-      'process.stdout.write(JSON.stringify(require(process.argv[1]).apps))', config,
+      'require("node:fs").writeSync(1,JSON.stringify(require(process.argv[1]).apps))', config,
     ], { cwd: path, env: nodeEnv(process.execPath), timeout: 5000 });
     let apps: unknown;
     try { apps = JSON.parse(output); } catch { throw new DeployError(code); }
@@ -401,6 +396,13 @@ export function crawlerAdapter(run: Command, workspace: string, stateRoot: strin
               Authorization: 'Bearer ' + values.COLLECTOR_REVIEW_TOKEN,
             }));
             if (data?.ready !== true || !same(data.identity)) throw new DeployError('crawler_readiness_failed');
+          }
+          if (app.name === 'agamajung-collector-catchup') {
+            const beat = JSON.parse(readFileSync(values.COLLECTOR_DB + '.schedule/catchup.json', 'utf8'));
+            const age = Date.now() - beat.at;
+            if (!same(beat.identity) || !Number.isFinite(age) || age < 0 || age > 45_000 ||
+                beat.at < (p.pm2_env.pm_uptime ?? 0) || beat.outcome === 'systemd_timer_active')
+              throw new DeployError('crawler_heartbeat_failed');
           }
           if (app.name === 'agamajung-deepseek-web') {
             const dir = values.DEEPSEEK_WEB_STATE_DIR;

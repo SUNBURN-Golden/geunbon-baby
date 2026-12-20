@@ -1,3 +1,4 @@
+import { requestNow } from '../../lib/request-time';
 import Link from 'next/link';
 import { verifiedDealsCopy } from '../../lib/copy/deals.ko';
 import { RefreshAtDeadline } from './_countdown';
@@ -11,8 +12,7 @@ import { DealPagination, InvalidDealPage, type DealPageSearch } from './_paginat
 export const dynamic = 'force-dynamic';
 
 export default async function DealsPage({ searchParams = Promise.resolve({}) }: { searchParams?: Promise<DealPageSearch> } = {}) {
-  // eslint-disable-next-line react-hooks/purity -- Capture request time once; continuation reuses the cursor time.
-  const requestTime = Date.now();
+  const requestTime = requestNow();
   let options;
   try { options = publicDealOptions(publicPageParams(await searchParams), 'page-deals'); }
   catch (error) { if (error instanceof PublicDealPaginationError) return <main className="page deals-page"><h1>{dealsCopy.title}</h1><InvalidDealPage path="/deals" /></main>; throw error; }

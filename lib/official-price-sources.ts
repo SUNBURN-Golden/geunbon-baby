@@ -1,4 +1,4 @@
-import { assessPriceEvidence, digest, identityToken, instant, isOfficialPriceScope, type PriceEvidence } from '../shared/deal-price-evidence';
+import { assessPriceEvidence, digest, identityToken, instant, isOfficialPriceScope, officialScopeKey, type OfficialPriceScope, type PriceEvidence } from '../shared/deal-price-evidence';
 
 export function officialPriceGuard(evidence: PriceEvidence | null, now = Date.now()) {
   if (!evidence?.official) return { sql: '1', values: [] };
@@ -25,6 +25,23 @@ export async function officialPriceAllowed(db: D1Database, evidence: PriceEviden
   return !!await db.prepare(`SELECT 1 WHERE ${guard.sql}`).bind(...guard.values).first();
 }
 
+// A partial revocation leaves a non-empty snapshot. An approval that disappeared
+// before its expiry must stay removed until an operator explicitly restores it.
+export async function revokedOfficialVariants(db: D1Database, revision: string) {
+  const rows = await db.prepare(`WITH snapshots AS (
+      SELECT observed_at, scopes, lead(observed_at) OVER (ORDER BY observed_at) AS replaced
+      FROM history_price_authority WHERE observed_at <= ?
+    ), entries AS (
+      SELECT observed_at, replaced, json_extract(s.value,'$.expires_at') AS expires,
+        json_extract(s.value,'$.url') AS url, json_extract(s.value,'$.variant.id') AS variant
+      FROM snapshots, json_each(scopes) AS s
+    ), ranked AS (
+      SELECT *, row_number() OVER (PARTITION BY url, variant ORDER BY observed_at DESC) AS position FROM entries
+    ) SELECT url, variant FROM ranked WHERE position=1 AND replaced < expires`)
+    .bind(revision).all<{ url: string; variant: string | null }>();
+  return rows.results.map(({ url, variant }) => JSON.stringify([url, variant]));
+}
+
 export async function syncOfficialPriceScopes(db: D1Database, input: unknown) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) return 'invalid_source_approvals';
   const { observed_at, scopes, revoke_at_revision, expected_revision } = input as Record<string, unknown>;
@@ -34,7 +51,7 @@ export async function syncOfficialPriceScopes(db: D1Database, input: unknown) {
       (revoke_at_revision === undefined ? !scopes.length : !instant(revoke_at_revision) || revoke_at_revision >= observed_at) ||
       !scopes.every(scope => isOfficialPriceScope(scope) && scope.approved_at <= observed_at && scope.expires_at > observed_at &&
         scope.brand === identityToken(scope.brand) && scope.model === identityToken(scope.model)) ||
-      new Set(scopes.map(scope => JSON.stringify([scope.url, scope.variant?.id]))).size !== scopes.length) return 'invalid_source_approvals';
+      new Set(scopes.map(officialScopeKey)).size !== scopes.length) return 'invalid_source_approvals';
   const body = JSON.stringify(scopes);
   if (revoke_at_revision !== undefined) {
     const previous = await db.prepare('SELECT scopes FROM official_price_approvals WHERE id=1 AND observed_at=?')
@@ -46,6 +63,19 @@ export async function syncOfficialPriceScopes(db: D1Database, input: unknown) {
     const changed = await db.prepare('UPDATE official_price_approvals SET observed_at=?,scopes=? WHERE id=1 AND observed_at=?')
       .bind(observed_at,body,revoke_at_revision).run();
     return changed.meta.changes ? null : 'stale_source_approvals';
+  }
+  // Automatic compare-and-swap writes can add approvals or replace expired ones.
+  // Only an explicit operator action can remove active scopes or undo revocations.
+  if (typeof expected_revision === 'string') {
+    const snapshot = await db.prepare('SELECT scopes FROM official_price_approvals WHERE id=1 AND observed_at=?')
+      .bind(expected_revision).first<{ scopes: string }>();
+    if (snapshot) {
+      const current = JSON.parse(snapshot.scopes) as OfficialPriceScope[];
+      const revoked = new Set(await revokedOfficialVariants(db, expected_revision));
+      if (!current.length || scopes.some(scope => revoked.has(officialScopeKey(scope))) ||
+          current.some(old => old.expires_at > observed_at && !scopes.some(scope => JSON.stringify(scope) === JSON.stringify(old))))
+        return 'stale_source_approvals';
+    }
   }
   const result = expected_revision === null ? await db.prepare(
     'INSERT INTO official_price_approvals (id,observed_at,scopes) VALUES (1,?,?) ON CONFLICT(id) DO NOTHING').bind(observed_at, body).run()

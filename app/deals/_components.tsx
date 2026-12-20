@@ -1,3 +1,4 @@
+import { publicName } from '../../lib/public-name';
 import { homeCopy } from '../../lib/copy/home.ko';
 import { sellerTrustHref, type Deal, type DealBundleItem } from '../../lib/data';
 import { DealImage } from './_image';
@@ -50,8 +51,8 @@ function SellerAttribution({ deal }: { deal: DealWithContext }) {
   const ordinal = deal.seller_round_number ?? deal.seller_ordinal;
   return <div className="deal-seller deal-seller-context">
     {deal.seller_handle && deal.seller_name
-      ? <Link href={sellerHref(deal.seller_handle)}>{deal.seller_name}</Link>
-      : deal.seller_name || dealsCopy.unknownSeller}
+      ? <Link href={sellerHref(deal.seller_handle)}>{publicName(deal.seller_name, dealsCopy.unknownSeller)}</Link>
+      : publicName(deal.seller_name, dealsCopy.unknownSeller)}
     {ordinal != null && <> · {homeCopy.rounds(ordinal)}<small>{homeCopy.roundsBasis}</small></>}
     <OfficialSellerBadges badges={deal.official_badges} />
   </div>;
@@ -75,7 +76,7 @@ export function DealBundleList({ items }: { items: readonly DealBundleItem[] }) 
       <ul>
         {items.map(item => (
           <li key={item.id}>
-            <p>{item.brand ? `${item.brand} · ` : ''}{item.product_name}</p>
+            <p>{item.brand ? `${publicName(item.brand)} · ` : ''}{publicName(item.product_name)}</p>
             <p className="deal-context">
               {item.price !== null && Number.isFinite(item.price) ? `${item.price.toLocaleString('ko-KR')}${dealsCopy.won}` : dealsCopy.unknownGongguPrice}
               {item.model_id && <> · <Link href={`/models/${encodeURIComponent(item.model_id)}`}>{dealsCopy.secondary}</Link></>}
@@ -91,12 +92,12 @@ export function DealCard({ deal, nowMs, clockMs = nowMs }: { deal: DealWithConte
   const timing = dealTimingFor(deal, nowMs);
   return (
     <article className="deal-card">
-      <h2><Link prefetch={false} className="deal-title-link" href={`/deals/${encodeURIComponent(deal.id)}`}><span>{deal.title}</span></Link></h2>
+      <h2><Link prefetch={false} className="deal-title-link" href={`/deals/${encodeURIComponent(deal.id)}`}><span>{publicName(deal.title)}</span></Link></h2>
       <div className="deal-summary">
         <div><DealComparison deal={deal} /></div>
         <div className="deal-card-media">
           <DealImage src={deal.image_url} verifiedOffer={deal.verify_level === 'verified_offer_v2'}
-            alt={homeCopy.productImage((deal.model_joined_id && deal.model_name) || deal.title)} />
+            alt={homeCopy.productImage(publicName((deal.model_joined_id && deal.model_name) || deal.title))} />
         </div>
       </div>
       {timing.state === 'active' && deal.ends_at && <DealCountdown endsAt={deal.ends_at} nowMs={clockMs} />}
@@ -135,7 +136,7 @@ export function DealHeader({ deal, timing }: { deal: DealWithContext; timing: Ti
   return (
     <header className="deal-header">
       <div className="deal-labels"><span className="deal-ad">{dealsCopy.ad}</span><DealStateChip timing={timing} countdown /></div>
-      <h1>{deal.title}</h1>
+      <h1>{publicName(deal.title)}</h1>
     </header>
   );
 }
@@ -157,8 +158,8 @@ export function DealFacts({ deal, timing }: { deal: DealWithContext; timing: Tim
   return (
     <dl className="deal-facts">
       <div><dt>{dealsCopy.seller}</dt><dd><SellerAttribution deal={deal} /></dd></div>
-      {deal.model_joined_id && <div><dt>{dealsCopy.model}</dt><dd>{deal.model_name}</dd></div>}
-      {!deal.model_joined_id && deal.brand_label && <div><dt>{dealsCopy.model}</dt><dd>{deal.brand_label}{deal.category_label ? ` · ${deal.category_label}` : ''}</dd></div>}
+      {deal.model_joined_id && <div><dt>{dealsCopy.model}</dt><dd>{publicName(deal.model_name)}</dd></div>}
+      {!deal.model_joined_id && deal.brand_label && <div><dt>{dealsCopy.model}</dt><dd>{publicName(deal.brand_label)}{deal.category_label ? ` · ${publicName(deal.category_label)}` : ''}</dd></div>}
       <div><dt>{dealsCopy.period}</dt><dd><DealPeriod deal={deal} timing={timing} external={deal.origin === 'external_web'} /></dd></div>
       {deal.price_checked_at && <div><dt>{verifiedDealsCopy.checked}</dt><dd><time dateTime={deal.price_checked_at}>{formatDealDate(deal.price_checked_at, true)}</time></dd></div>}
       {deal.price_source_url && <div><dt>{verifiedDealsCopy.offerSource}</dt><dd><a href={deal.price_source_url} target="_blank" rel="sponsored noopener noreferrer">{verifiedDealsCopy.offerSource}</a></dd></div>}
@@ -192,7 +193,7 @@ export function DealDetail({ deal, nowMs, bundleItems = [] }: { deal: DealWithCo
         {timing.state === 'active' && deal.ends_at && <DealCountdown endsAt={deal.ends_at} nowMs={nowMs} />}
         <DealActions deal={deal} />
         <OfficialPriceLink deal={deal} />
-        <div className="deal-detail-media" hidden={!deal.image_url}><DealImage src={deal.image_url} verifiedOffer={deal.verify_level === 'verified_offer_v2'} alt={homeCopy.productImage((deal.model_joined_id && deal.model_name) || deal.title)} /></div>
+        <div className="deal-detail-media" hidden={!deal.image_url}><DealImage src={deal.image_url} verifiedOffer={deal.verify_level === 'verified_offer_v2'} alt={homeCopy.productImage(publicName((deal.model_joined_id && deal.model_name) || deal.title))} /></div>
         <DealExternalSource deal={deal} />
         <DealFacts deal={deal} timing={timing} />
         <DealBundleList items={bundleItems} />

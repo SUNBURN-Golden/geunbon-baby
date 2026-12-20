@@ -77,6 +77,7 @@ test('simultaneous boots use one fake npm ci, recheck the lock and exec local No
   mkdirSync(join(root, 'tools/preflight'), { recursive: true });
   for (const file of ['node.sh', 'storage.mjs']) copyFileSync('tools/preflight/' + file, join(root, 'tools/preflight', file));
   mkdirSync(join(root, 'crawler'));
+  copyFileSync('crawler/storage-guard.mjs', join(root, 'crawler/storage-guard.mjs'));
   writeFileSync(join(root, 'crawler/managed-env.mjs'), `export const readCrawlerEnv = () => (${JSON.stringify({
     COLLECTOR_DB: db, COLLECTOR_RAW_DIR: join(dir, 'raw'),
   })});`);
@@ -109,4 +110,19 @@ touch node_modules/tsx/index.js
   symlinkSync(root, join(root, 'node_modules'));
   await expect(run()).rejects.toMatchObject({ code: 1 });
   expect(readFileSync(join(root, 'calls'), 'utf8')).toBe('ci\nci\nci\n');
+});
+
+test('summary file checks reject links and foreign ownership with path-free diagnostics', () => {
+  mkdirSync(dir, { mode: 0o700 });
+  mkdirSync(db + '.schedule', { mode: 0o700 });
+  const summary = db + '.schedule/discover.json';
+  symlinkSync(root, summary);
+  expect(() => repairStorage(dir)).toThrow('storage_kind=schedule check=symlink phase=initialize');
+  expect(() => repairStorage(dir, {}, statSync(dir).uid + 1)).toThrow('storage_kind=database check=owner phase=initialize');
+  rmSync(summary);
+  writeFileSync(summary, '{}');
+  chmodSync(summary, 0o644);
+  writeFileSync(db, '', { mode: 0o600 });
+  repairStorage(dir);
+  expect(mode(summary)).toBe(0o600);
 });

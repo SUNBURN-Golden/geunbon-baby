@@ -22,12 +22,14 @@ export function jobDefinition(store:CollectorStore,job:CollectionJob,trusted:Cid
   // outside PM2, so it passes pm2Job explicitly instead of relying on the env.
   const pm2Job=options.pm2Job??!!process.env.AGAMAJUNG_PM2_JOB;
   if (pm2Job && (process.env.AGAMAJUNG_API_URL || process.env.COLLECTOR_SITE_URL) && job !== 'backfill-engine') {
-    return { create: () => ({ enabled: true,
-      async run() { return enqueueConfigured(store, offerConfig(), store.settings.sources.filter(source => source.enabled).map(source => source.origin)); },
+    return { frontier: true, create: () => ({ enabled: true,
+      async run(_id, callId) { return enqueueConfigured(store, offerConfig(), store.settings.sources.filter(source => source.enabled).map(source => source.origin), callId); },
       preview: () => ({ dry_run: true, frontier: true }),
       result: output => {
-        const seeds=output&&typeof (output as {seeds?:unknown}).seeds==='number'?(output as {seeds:number}).seeds:0;
-        return { status: 'succeeded', reason: 'completed', output: { frontier: true }, counts: { frontier_seeds: seeds } };
+        const { seeds, inputs, inserted, duplicates } = output as ReturnType<typeof enqueueConfigured>;
+        return { status: seeds ? 'succeeded' : 'partial_failure', reason: seeds ? 'frontier_enqueued' : 'no_work', output: { frontier: true },
+          counts: { frontier_inputs: inputs, frontier_seeds: seeds, frontier_inserted: inserted, frontier_duplicates: duplicates,
+            frontier_consumed: 0, frontier_scanned: 0, frontier_scan_ok: 0 } };
       },
     }) };
   }
@@ -37,7 +39,7 @@ export function jobDefinition(store:CollectorStore,job:CollectionJob,trusted:Cid
     const cfg=loadDiscoveryConfig(),runner=new SourceDiscoveryRunner(store,cfg,{scheduler:scheduler(),offline});
     const preview=runner.preview();return {enabled:cfg.enabled&&(preview.providers.length>0||preview.sources.length>0),start:slot=>runner.start(slot),seed:id=>runner.seed(id),resume:id=>runner.resume(id),run:async id=>runner.run(id!),preview:()=>preview};
   }};
-  if(job==='backfill-engine')return {create:()=>({enabled:true,run:async()=>backfillEngine(store),result:output=>({status:'succeeded',reason:'completed',output}),preview:()=>({dry_run:true})})};
+  if(job==='backfill-engine')return {create:()=>({enabled:true,run:async()=>backfillEngine(store),result:output=>({status:'succeeded',reason:'completed',output,counts:output as ReturnType<typeof backfillEngine>}),preview:()=>({dry_run:true})})};
   return {create:()=>{
     const runner=new DiscoveryRunner(store,scheduler());
     const run=async(dry:boolean,callId?:string)=>{

@@ -57,10 +57,11 @@ function fixture() {
   mkdirSync(join(candidate, 'tools/preflight'), { recursive: true });
   writeFileSync(join(candidate, 'tools/preflight/node.sh'), '#!/bin/bash\nexec "$PWD/node_modules/node/bin/node" "$@"\n', { mode: 0o700 });
   writeFileSync(join(candidate, 'tools/preflight/storage.mjs'), '');
-  for (const file of ['ecosystem.all.config.cjs', 'pm2-cron.cjs', 'load-managed-env.mjs', 'pm2-cron-gate.mjs', 'local-worker.mjs', 'deepseek-web/run.mjs']) {
+  for (const file of ['ecosystem.all.config.cjs', 'pm2-cron.cjs', 'load-managed-env.mjs', 'pm2-cron-gate.mjs', 'local-worker.mjs', 'collector-catchup-loop.mjs', 'deepseek-web/run.mjs']) {
     copyFileSync(join('crawler', file), join(candidate, 'crawler', file));
   }
   writeFileSync(join(legacy, 'crawler/local-worker.mjs'), '');
+  writeFileSync(join(legacy, 'crawler/collector-catchup-loop.mjs'), '');
   writeFileSync(join(legacy, 'crawler/deepseek-web/run.mjs'), '');
   for (const dir of [candidate, legacy]) mkdirSync(join(dir, 'node_modules/node/bin'), { recursive: true });
   symlinkSync(process.execPath, join(candidate, 'node_modules/node/bin/node'));
@@ -130,6 +131,10 @@ function fakePm2(f: ReturnType<typeof fixture>, {
       child!.once('error', reject);
       child!.once('exit', () => reject(new Error('fixture process failed to start')));
     });
+    if (app.name === 'agamajung-collector-catchup') {
+      mkdirSync(f.db + '.schedule', { mode: 0o700, recursive: true });
+      writeFileSync(f.db + '.schedule/catchup.json', JSON.stringify({ at: Date.now(), identity: identity(child!.pid!) }), { mode: 0o600 });
+    }
     if (app.name === 'agamajung-deepseek-web') {
       const owner = staleHeartbeat ? identity(process.pid) : identity(child!.pid!);
       if (app.cwd === f.link) {
@@ -296,7 +301,7 @@ test.each([
   expect(currentTarget(f.link)).toBeNull();
 });
 
-test('recreates a missing app and resurrects all six with private preloads and gated schedules', async () => {
+test('recreates a missing app and resurrects all seven with private preloads and gated schedules', async () => {
   const f = fixture(), pm2 = fakePm2(f, { exercisePreloads: true });
   symlinkSync(join(process.cwd(), 'node_modules/tsx'), join(f.candidate, 'node_modules/tsx'));
   writeFileSync(join(f.candidate, 'crawler/managed-env.mjs'), readFileSync('crawler/managed-env.mjs', 'utf8')
@@ -308,7 +313,7 @@ test('recreates a missing app and resurrects all six with private preloads and g
       constructor(...args) { super(...(args.length ? args : ['2026-11-20T03:00:00Z'])); }
     };
   `);
-  for (const script of ['local-worker.mjs', 'deepseek-web/run.mjs']) {
+  for (const script of ['local-worker.mjs', 'collector-catchup-loop.mjs', 'deepseek-web/run.mjs']) {
     writeFileSync(join(f.candidate, 'crawler', script), `
       if (process.env.AGAMAJUNG_PM2_JOB) process.exit(42);
       process.send('fixture-ready');
@@ -318,7 +323,7 @@ test('recreates a missing app and resurrects all six with private preloads and g
   pm2.seed(seed(f, f.legacy).filter(p => p.name !== 'agamajung-collect'));
   const adapter = adapterFor(f, pm2);
   const snapshot = await adapter.preflight(f.candidate, null);
-  expect(snapshot.apps).toHaveLength(5);
+  expect(snapshot.apps).toHaveLength(f.entries.length - 1);
   await adapter.cutover(f.candidate, snapshot);
   expectDormantCron(f, pm2, 'waiting restart');
   const saved = readFileSync(join(f.state, 'dump.pm2'), 'utf8');

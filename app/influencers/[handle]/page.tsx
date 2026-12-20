@@ -1,3 +1,4 @@
+import { requestNow } from '../../../lib/request-time';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
@@ -33,8 +34,7 @@ export default async function InfluencerDetailPage({ params }: PageProps) {
   const account = findInfluencer((await params).handle);
   if (!account) notFound();
   const showDeals = canShowInfluencerDeals(account);
-  // eslint-disable-next-line react-hooks/purity -- The dynamic route checks the current deal window once per request.
-  const now = Date.now();
+  const now = requestNow();
   const deals = showDeals ? await activeDealsForInstagram(environment().DB, account.handle, now) : [];
 
   return <main className={`page ${styles.detailPage}`}>

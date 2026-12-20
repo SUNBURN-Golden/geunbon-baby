@@ -18,31 +18,53 @@ export function priceSourceAuthority(store?: CollectorStore, config = loadDeepSe
     ...collectorConfig.sources, ...officialLegacySources(config, loadRegistrySeed()),
   ]) : null);
   const domainAllowed = (url: string) => !evaluateUrlDomainPolicy(store, url, config).blocked;
-  const approvedScope = (source: OfficialSourceConfig, url: string) => {
-    if (!registry || !source.fields.includes('official_msrp') || !domainAllowed(url) ||
-        canonicalUrl(url) !== canonicalUrl(source.url)) return null;
+  const inspectSource = (source: OfficialSourceConfig, url: string) => {
+    if (!registry || !source.fields.includes('official_msrp') || canonicalUrl(url) !== canonicalUrl(source.url))
+      return 'official_source_unmapped';
+    if (!domainAllowed(url)) return 'official_page_inaccessible';
     const decision = registry.decide(source.registry_id, source.url, ['official_msrp']);
-    if (!decision.allowed || decision.revision === null || !decision.approval || registry.get(source.registry_id, decision.revision)?.kind !== 'manufacturer_importer') return null;
-    const scope = { ...decision.approval, revision: decision.revision, url: canonicalUrl(source.url),
-      brand: identityToken(source.brand) };
-    return scope;
+    if (decision.reason === 'permission_unknown') return 'official_permission_unknown';
+    if (decision.reason === 'permission_denied') return 'official_permission_denied';
+    if (decision.reason === 'approval_expired' || decision.reason === 'reevaluation_due') return 'official_approval_expired';
+    if (!decision.allowed || decision.revision === null || !decision.approval ||
+        registry.get(source.registry_id, decision.revision)?.kind !== 'manufacturer_importer') return 'official_approval_missing';
+    return { ...decision.approval, revision: decision.revision, url: canonicalUrl(source.url), brand: identityToken(source.brand) };
+  };
+  const approvedScope = (source: OfficialSourceConfig, url: string) => {
+    const result = inspectSource(source, url);
+    return typeof result === 'string' ? null : result;
   };
   const catalog = loadGeunbonCatalog();
-  const scopes = () => enabledOfficialSources(config).flatMap(source => {
-    const approval = approvedScope(source, source.url);
-    if (!approval) return [];
-    return (source.price_variants ?? []).flatMap(mapping => {
-      const product = catalog.products.find(entry => entry.id === mapping.catalog_id);
-      if (!product || ![product.brand, ...product.brand_aliases].some(brand => identityToken(brand) === approval.brand) ||
-          identityToken(mapping.configuration.brand) !== approval.brand) return [];
-      const brand_aliases = product.brand_aliases;
-      const model_aliases = [...new Set(mapping.model_aliases ?? [product.product_line, ...product.ko_aliases, ...product.en_aliases])]
-        .filter(alias => !brand_aliases.some(brand => identityToken(alias) === identityToken(brand)));
-      const scope: OfficialPriceScope = { ...approval, model: identityToken(mapping.configuration.model),
-        variant: { ...mapping, brand_aliases, model_aliases } };
-      return isOfficialPriceScope(scope) ? [{ source, scope }] : [];
-    });
-  });
+  const inspect = () => {
+    const mappings: { source: OfficialSourceConfig; scope: OfficialPriceScope }[] = [];
+    const brands = new Set<string>();
+    const issues = new Map<string, string>();
+    const variantKeys = new Map<string, string>();
+    for (const source of enabledOfficialSources(config)) {
+      brands.add(identityToken(source.brand));
+      const approval = inspectSource(source, source.url);
+      for (const mapping of source.price_variants ?? []) {
+        const id = mapping.site_model_id;
+        if (id) {
+          variantKeys.set(id, JSON.stringify([canonicalUrl(source.url), mapping.id]));
+          issues.set(id, typeof approval === 'string' ? approval : 'official_variant_unmapped');
+        }
+        if (typeof approval === 'string') continue;
+        const product = catalog.products.find(entry => entry.id === mapping.catalog_id);
+        if (!product || ![product.brand, ...product.brand_aliases].some(brand => identityToken(brand) === approval.brand) ||
+            identityToken(mapping.configuration.brand) !== approval.brand) continue;
+        const brand_aliases = product.brand_aliases;
+        const model_aliases = [...new Set(mapping.model_aliases ?? [product.product_line, ...product.ko_aliases, ...product.en_aliases])]
+          .filter(alias => !brand_aliases.some(brand => identityToken(alias) === identityToken(brand)));
+        const scope: OfficialPriceScope = { ...approval, model: identityToken(mapping.configuration.model),
+          variant: { ...mapping, brand_aliases, model_aliases } };
+        if (isOfficialPriceScope(scope)) mappings.push({ source, scope });
+      }
+    }
+    for (const { scope } of mappings) if (scope.variant?.site_model_id) issues.delete(scope.variant.site_model_id);
+    return { mappings, brands, issues, variantKeys };
+  };
+  const scopes = () => inspect().mappings;
   const approved = (evidence: PriceEvidence) => {
     if (!evidence.official) return true;
     const { url, observed_at } = evidence.official.source;
@@ -57,7 +79,7 @@ export function priceSourceAuthority(store?: CollectorStore, config = loadDeepSe
     return config.official_sources.flatMap(source => source.price_variants?.length ?
       source.price_variants.map(variant => source.id + '/' + variant.id) : [source.id]).filter(id => !covered.has(id));
   };
-  return { domainAllowed, scopes, approvedScope, approved, uncovered };
+  return { domainAllowed, scopes, approvedScope, approved, uncovered, inspect };
 }
 
 export function priceRuntime(complete: PriceCompletion, store?: CollectorStore, config = loadDeepSeekWebConfig(), suppliedRegistry?: SourceRegistryStore,

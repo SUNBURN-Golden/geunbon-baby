@@ -6,7 +6,7 @@ import {
   OFFICIAL_PRICE_MAX_AGE_MS, evidenceDeadlinePrecision, offerSourceClosed, parsePriceEvidence, supportedMetadataAmount, type PriceResult,
 } from '../shared/deal-price-evidence';
 import {
-  catalogIdentity, CLOSE_OFFER, digestId, INVALIDATE_OFFER, metadataFields, OFFER_CATEGORIES, OFFER_FRESHNESS_MS,
+  catalogIdentity, CLOSE_OFFER, digestId, INVALIDATE_OFFER, metadataFields, OFFER_CATEGORIES, OFFER_FRESHNESS_MS, offerBadgeLocator, offerLocator,
   OFFER_KIND, offerCandidateId, offerDigestFields, offerHash, offerImage, offerKeyFields, offerRegionDigest, offerText, offerUrl, PROMOTE_OFFER,
   RETAIL_RECHECK_BATCH, RETAIL_RECHECK_MS, sellerHandle, type RetailRecheckTarget, type FailedOffer, type OfferAck, type OfferClaim, type OfferPayload, type OfferReceipt, type VerifiedOffer,
 } from '../shared/verified-offer';
@@ -30,7 +30,7 @@ const valuesOf = (r: Record<string, unknown>, keys: string[]) => keys.every(k =>
 export async function verifyBody(value: Record<string, unknown>, now: number) {
   if (value.kind !== OFFER_KIND || !digestId(value.offer_id) || !digestId(value.offer_key) || !digestId(value.campaign_key)
     || !sequence(value.revision) || !version(value.expected_version) || !digestId(value.digest) || !instant(value.checked_at)
-    || Date.parse(value.checked_at) > now || !offerText(value.locator, 160) || !digestId(value.catalog_revision) || !digestId(value.content_digest)) return null;
+    || Date.parse(value.checked_at) > now || !offerLocator(value.locator) || !digestId(value.catalog_revision) || !digestId(value.content_digest)) return null;
   const { digest: asserted, ...body } = value;
   if (await offerHash(offerDigestFields(body as Omit<OfferPayload, 'digest'>)) !== asserted) return null;
   if ('failure' in value) {
@@ -59,7 +59,7 @@ export async function verifyBody(value: Record<string, unknown>, now: number) {
     || live.seller_url !== f.seller_url || live.product_digest !== value.content_digest) return null;
   const badge = live.availability_badge;
   if (!(badge === null || record(badge) && exact(badge, ['value','locator']) && availability.some(v => v === badge.value)
-    && offerText(badge.locator, 200))) return null;
+    && offerBadgeLocator(badge.locator, value.locator))) return null;
   const evidence = await parsePriceEvidence(value.price_evidence, true);
   const variant = evidence?.official_approval?.variant;
   if (!evidence || !evidence.offer || !evidence.official || !variant
@@ -293,7 +293,9 @@ export async function dismissVerifiedOffer(db: D1Database, id: string, value: Re
 
 // The site owns the committed versions, including offers created outside the collector's outbox.
 export async function retailRecheckTargets(db: D1Database, cursor: string, now: number, force: boolean) {
+  const at = new Date(now).toISOString();
   const { results } = await db.prepare(`SELECT c.id,d.version,c.revision,c.digest,
+      json_extract(scope.value,'$.expires_at') AS official_expires_at,
       CASE WHEN ${publicDealEligibility('d', now)} THEN 1 ELSE 0 END AS needs_hide, e.payload
     FROM deals d
     JOIN ingested_items i ON i.id=d.id AND i.status='approved'
@@ -301,6 +303,13 @@ export async function retailRecheckTargets(db: D1Database, cursor: string, now: 
     JOIN verified_offer_operations op ON op.candidate_id=c.id
     JOIN verified_offer_receipts r ON r.request_id=op.request_id
     JOIN verified_offer_evidence e ON e.candidate_id=c.id AND e.revision=op.revision
+    JOIN official_price_approvals a ON a.id=1
+    JOIN json_each(a.scopes) scope ON json_extract(scope.value,'$.url')=json_extract(e.payload,'$.price_evidence.official.source.url')
+      AND json_extract(scope.value,'$.id')=json_extract(e.payload,'$.price_evidence.official_approval.id')
+      AND json_extract(scope.value,'$.revision')=json_extract(e.payload,'$.price_evidence.official_approval.revision')
+      AND json_extract(scope.value,'$.variant')=json_extract(e.payload,'$.price_evidence.official_approval.variant')
+      AND json_extract(scope.value,'$.approved_at')<=json_extract(e.payload,'$.price_evidence.official.source.observed_at')
+      AND json_extract(scope.value,'$.expires_at')>?
     WHERE d.status='published' AND d.source_ended=0 AND d.ends_at>? AND c.id>? AND c.state IN ('published','eligible','review')
       AND instr(d.source_url, 'https://www.ssg.com/item/dealItemView.ssg?')=1
       AND instr(json_extract(e.payload,'$.price_evidence.official.source.url'), 'https://www.babyseatmall.net/?act=shop.goods_view&CM=')=1
@@ -311,8 +320,8 @@ export async function retailRecheckTargets(db: D1Database, cursor: string, now: 
         AND COALESCE(json_extract((SELECT payload FROM verified_offer_evidence head
           WHERE head.candidate_id=c.id AND head.revision=c.revision),'$.failure.retry_at'),'')<=?)
     ORDER BY c.id LIMIT ?`)
-    .bind(new Date(now).toISOString(), cursor, force ? 1 : 0, new Date(now - RETAIL_RECHECK_MS).toISOString(),
-      new Date(now).toISOString(), RETAIL_RECHECK_BATCH).all<Omit<RetailRecheckTarget, 'prior' | 'needs_hide'> & { payload: string; needs_hide: number }>();
+    .bind(at, at, cursor, force ? 1 : 0, new Date(now - RETAIL_RECHECK_MS).toISOString(),
+      at, RETAIL_RECHECK_BATCH).all<Omit<RetailRecheckTarget, 'prior' | 'needs_hide'> & { payload: string; needs_hide: number }>();
   return results.map(({ payload, needs_hide, ...row }): RetailRecheckTarget =>
     ({ ...row, needs_hide: needs_hide === 1, prior: JSON.parse(payload) as VerifiedOffer }));
 }

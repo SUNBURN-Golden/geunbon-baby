@@ -1,10 +1,14 @@
 import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test, vi } from 'vitest';
+import { runCatchUpLoop } from '../crawler/src/catch-up-loop';
+import { claimSource } from '../crawler/src/offers/frontier';
+import { offerConfig } from '../crawler/src/offers/config';
+import { recordScheduledScan } from '../crawler/src/schedule-seeds';
 import { runCatchUp } from '../crawler/src/catch-up';
 import { catchUpStatus } from '../crawler/src/catch-up-status';
 import { jobDefinition } from '../crawler/src/collector-runners';
@@ -90,7 +94,8 @@ test('a long outage merges every missed slot into one run per job and a second t
       expect(jobRuns.at(-1)).toMatchObject({ status: 'succeeded', target_slot: due.target, first_slot: due.first, slot_count: due.count });
       expect(jobRuns.at(-1)!.finished_at).toBeTypeOf('number');
       const summary = JSON.parse(readFileSync(join(`${f.file}.schedule`, `${job}.json`), 'utf8'));
-      expect(summary.last_success_slot).toBe(kstTime(due.target));
+      // Frontier submission is complete, but the daemon hasn't scanned a seed yet.
+      expect(summary.last_success_slot).toBe(kstTime(job === 'backfill-engine' ? due.target : watermarks[job]));
       const call = f.store.db.prepare("SELECT * FROM collection_schedule_calls WHERE job=? AND source='scheduled' AND outcome='succeeded' ORDER BY rowid DESC LIMIT 1").get(job) as Record<string, unknown>;
       expect(call).toMatchObject({ expected_slot: due.target });
       expect(call.started_at).toBeTypeOf('number');
@@ -277,4 +282,114 @@ test('collector-catchup.mjs is not classified as a resident service or job', () 
     realpath: path => path === `/proc/${decoy}/cwd` ? '/fixture-root' : path,
   };
   expect(serviceProcesses('/fixture-root', read, scan)).toEqual([]);
+});
+
+test('the resident evaluates at boot and after resume, sleeps unlocked, and yields to systemd', async () => {
+  const f = prepared(), abort = new AbortController();
+  const captured = capture();
+  let wake = 0;
+  try {
+    await runCatchUpLoop(f.store, { trusted: [], signal: abort.signal, onJob: () => {} }, {
+      timerActive: () => wake === 0,
+      pause: async ms => {
+        expect(ms).toBeGreaterThan(0);
+        expect(existsSync(f.file + '.schedule.lock')).toBe(false);
+        if (wake === 0) {
+          expect(runs(f, 'discover')).toHaveLength(1);
+          f.advance(300_000);
+        } else if (wake === 1) {
+          expect(runs(f, 'discover')).toHaveLength(2);
+          f.advance(24 * 3600_000);
+        } else abort.abort();
+        wake++;
+      },
+    });
+    expect(captured.events().filter(e => e.event === 'catch_up_pass').map(e => e.outcome))
+      .toEqual(['systemd_timer_active', 'succeeded', 'succeeded']);
+    expect(runs(f, 'discover')).toHaveLength(3);
+    expect(JSON.parse(readFileSync(f.file + '.schedule/catchup.json', 'utf8')))
+      .toMatchObject({ at: f.now(), evaluated: f.now(), outcome: 'succeeded' });
+  } finally { f.close(); }
+});
+
+test('catch-up waits for the entire cron dispatch grace, including the next minute', async () => {
+  const f = prepared();
+  capture();
+  try {
+    const slot = Date.parse('2026-12-09T09:20:00+09:00');
+    f.advance(slot - f.now());
+    await catchUp(f);
+    f.advance(119_999);
+    await catchUp(f);
+    expect(runs(f, 'discover')).toHaveLength(1);
+    f.advance(1);
+    await catchUp(f);
+    expect(runs(f, 'discover').at(-1)).toMatchObject({ target_slot: slot });
+    expect(runs(f, 'discover')).toHaveLength(2);
+  } finally { f.close(); }
+});
+
+test('an unsafe summary fails the pass, then the same pre-effect intent covers all 20 slots once', async () => {
+  const f = prepared();
+  const captured = capture();
+  try {
+    const path = f.file + '.schedule';
+    mkdirSync(path);
+    chmodSync(path, 0o755);
+    expect(await catchUp(f)).toMatchObject({ outcome: 'partial_failure' });
+    const original = runs(f, 'discover').at(-1)!;
+    expect(original).toMatchObject({ status: 'intent', reason: 'claimed', engine_id: null });
+    expect(captured.err.join(' ')).toContain('storage_kind=schedule check=mode phase=claim');
+    expect(captured.err.join(' ')).not.toContain(f.file);
+    expect(statSync(path).mode & 0o777).toBe(0o755);
+    chmodSync(path, 0o700);
+    f.advance(Date.parse('2026-12-10T09:22:00+09:00') - f.now());
+    await Promise.all(Array.from({ length: 10 }, () => catchUp(f)));
+    const results = f.store.db.prepare("SELECT * FROM collection_schedule_results WHERE job='discover' ORDER BY target_slot").all();
+    expect(results).toHaveLength(2);
+    expect(results.at(-1)).toMatchObject({ id: original.id, slot_count: 20, status: 'succeeded', success_at: null });
+    expect(f.store.db.prepare("SELECT count(*) n FROM collection_schedule_calls WHERE job='discover' AND outcome='succeeded'").get()).toEqual({ n: 1 });
+    expect(catchUpStatus(f.file, f.now())).toMatchObject({ ok: true, jobs: expect.arrayContaining([expect.objectContaining({ job: 'discover', due: null })]) });
+  } finally { f.close(); }
+});
+
+test('claims and HTTP results credit one scheduled call per lease, never three duplicate seeds', async () => {
+  const f = prepared();
+  capture();
+  try {
+    await catchUp(f);
+    const summary = (job: CollectionJob) => JSON.parse(readFileSync(f.file + '.schedule/' + job + '.json', 'utf8'));
+    const first = summary('discover').call.counts.invocation;
+    expect(first.frontier_inserted).toBeGreaterThan(0);
+    expect(first.frontier_inserted + first.frontier_duplicates).toBe(first.frontier_seeds);
+    expect(summary('collect').call.counts.invocation.frontier_inserted).toBe(0);
+    const config = offerConfig();
+    const failed = claimSource(f.store, 'web', config)!;
+    expect(summary('discover').call.counts.invocation).toMatchObject({ frontier_consumed: 1, frontier_scanned: 0 });
+    recordScheduledScan(f.store, failed.lease, 403);
+    expect(summary('discover').last_success_slot).toBe(kstTime(watermarks.discover));
+    const ok = claimSource(f.store, 'web', config)!;
+    recordScheduledScan(f.store, ok.lease, 200);
+    recordScheduledScan(f.store, ok.lease, 200);
+    const actual = summary('discover');
+    expect(actual.last_success_slot).toBe(kstTime(dueSlots(schedules[0], f.now())!.target));
+    expect(actual.call.counts.invocation).toMatchObject({ frontier_consumed: 2, frontier_scanned: 2, frontier_scan_ok: 1 });
+    expect(summary('collect').call.counts.invocation.frontier_scanned).toBe(0);
+    expect(summary('discover-sources').call.counts.invocation.frontier_scanned).toBe(0);
+  } finally { f.close(); }
+});
+
+test('a non-engine adapter cannot claim a prior engine intent or repeat an ambiguous interrupted call', async () => {
+  const f = prepared();
+  capture();
+  try {
+    const state = new ScheduleState(f.store);
+    const owned = state.create('collect', dueSlots(schedules[1], f.now()), 'existing-key');
+    const uncertain = state.create('discover', dueSlots(schedules[0], f.now()), null);
+    state.call(randomUUID(), 'discover', 'scheduled', 'new', f.now(), uncertain);
+    expect(await catchUp(f)).toMatchObject({ outcome: 'partial_failure' });
+    expect(state.get(owned.id).status).toBe('halted');
+    expect(state.get(uncertain.id).status).toBe('interrupted');
+    expect(f.store.db.prepare("SELECT count(*) n FROM collection_schedule_calls WHERE job IN ('discover','collect') AND outcome='succeeded'").get()).toEqual({ n: 0 });
+  } finally { f.close(); }
 });

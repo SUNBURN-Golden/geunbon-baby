@@ -184,9 +184,10 @@ test('only approved current evidence produces public cards, counts, feeds, histo
     expect(detail).toContain(record!.list_price_source_url);
     const feed = await (await rss()).text(), map = await (await sitemap()).text();
     for (const id of ids) {
-      expect(map).toContain(id);
-      if (id === high.id || id === normal.id) expect(feed).toContain(id);
-      else expect(feed).not.toContain(id);
+      for (const surface of [map, feed]) {
+        if (id === high.id || id === normal.id) expect(surface).toContain(id);
+        else expect(surface).not.toContain(id);
+      }
     }
     expect(map).not.toContain(equal.id);
     expect(map).not.toContain(legacyRow.id);

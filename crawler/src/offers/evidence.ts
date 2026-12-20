@@ -4,13 +4,12 @@ import { createHash } from 'node:crypto';
 import { filterText } from '../../../shared/privacy-rules';
 import { catalogIdentity, metadataFields, OFFER_CATEGORIES, offerImage, offerText, offerUrl, sellerHandle,
   type Availability, type MetadataReading, type OfferCategory, type OfferFacts } from '../../../shared/verified-offer';
-import { offerSourceClosed, assessPriceEvidence, displayExclusion, filterOfferCapture, metadataStart, evidenceDeadlinePrecision,
+import { offerSourceClosed, assessPriceEvidence, displayExclusion, filterOfferCapture, hasLabeledPrice, writtenOfferTiming, metadataStart, evidenceDeadlinePrecision,
   isSocialOfferHost, purchaseListingUrl, type PriceEvidence } from '../../../shared/deal-price-evidence';
 import { decodeEntities, parseHtml, selectAll, type El } from '../../lib/external/parse';
 import { ParseBudget } from '../../lib/external/parse-budget';
-import { BUNDLE_HINT } from '../deepseek-web/page-content';
+import { BUNDLE_HINT, outsideProduct, priceRegionText } from '../deepseek-web/page-content';
 import type { GeunbonCatalog } from '../deepseek-web/catalog';
-import { loadRegistrySeed } from '../source-registry/seed';
 
 export const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 export type CatalogRow = { id: string; brand: string; name: string; category: OfferCategory; source_url?: string };
@@ -44,9 +43,8 @@ export type ProductRegion = {
   digest: string; truncated: boolean; image: string | null;
 };
 
-const hidden = (node: El) => ['script', 'style', 'template', 'noscript', 'nav', 'aside', 'footer', 'form', 'head'].includes(node.tag)
-  || 'hidden' in node.attrs || node.attrs['aria-hidden'] === 'true' || /display\s*:\s*none|visibility\s*:\s*hidden/i.test(node.attrs.style ?? '')
-  || /(?:^|[\s_-])(?:recommendations?|related|private|upsell)(?:$|[\s_-])/i.test(node.attrs.class ?? '');
+const hidden = (node: El) => ['script', 'style', 'template', 'noscript', 'nav', 'aside', 'footer', 'form', 'head', 'header'].includes(node.tag) || outsideProduct(node)
+  || 'hidden' in node.attrs || node.attrs['aria-hidden'] === 'true' || /display\s*:\s*none|visibility\s*:\s*hidden/i.test(node.attrs.style ?? '');
 function visible(node: El) {
   for (let parent: El | null = node; parent; parent = parent.parent) if (hidden(parent)) return false;
   return true;
@@ -59,7 +57,7 @@ function textOf(node: El | string): string {
 }
 const clean = (text: string, limit: number) => text.split(/\r?\n/).map(line => filterText(line, limit)).filter(line => line && !line.includes('[redacted]')).join(' ');
 const classify = (text: string): Availability | null => ENDED.test(text) ? 'closed' : SCHEDULED.test(text) ? 'scheduled' : ONGOING.test(text) ? 'ongoing' : OPEN.test(text) ? 'open' : null;
-const heading = 'h1,h2,h3,[itemprop=name]';
+const heading = 'h1,h2,h3,[itemprop=name],.item_name,.product-title';
 const html4Transitional = /^\s*<!DOCTYPE HTML PUBLIC\s+"-\/\/W3C\/\/DTD HTML 4\.01 Transitional\/\/EN"\s+"http:\/\/www\.w3\.org\/TR\/html4\/loose\.dtd"\s*>/i;
 function parseOfferDocument(html: string) {
   // Official storefronts include inline icon paths longer than the default tag limit.
@@ -82,7 +80,7 @@ function sellerUrl(url: string) {
 }
 const purchaseLabel = /^(?:공구\s*)?(?:구매\s*(?:하러\s*가기|링크|바로가기|하기)|공구\s*(?:하러\s*가기|링크|참여하기)|buy\s*now|shop\s*now)(?:\s*[↗→›>])?$/i;
 function purchaseDestination(link: El, source: string, pageUrl: string) {
-  if (!purchaseLabel.test(clean(textOf(link), 120))) return null;
+  if ('disabled' in link.attrs || link.attrs['aria-disabled'] === 'true' || !purchaseLabel.test(clean(textOf(link), 120))) return null;
   const url = safeLink(link.attrs.href, pageUrl);
   if (!url || new URL(url).origin === new URL(source).origin || isSocialOfferHost(new URL(url).hostname)) return null;
   return url;
@@ -106,13 +104,17 @@ function region(source: string, pageUrl: string, locator: string, title: string,
     return value ? [{ value, locator: `${locator}:${group < nodes.length ? 'product' : 'shared'}:${group}:${index}` }] : [];
   }));
   const badge = badges.find(item => item.value === 'closed') ?? badges[0] ?? null;
-  const evidence = clean([raw, ...shared.map(textOf)].join('\n'), 12_000);
-  const lines = [raw, ...shared.map(textOf)].join('\n').split(/\r?\n/)
-    .map(line => filterText(line, 3600)).filter(line => line && !line.includes('[redacted]'));
+  // Only explicitly global dates/status/seller identifiers can be shared.
+  const common = shared.flatMap(node => priceRegionText(node).split('\n')).map(line => line.trim())
+    .filter(line => /^(?:(?:공구|공동\s*구매|판매)\s*)?(?:마감|종료|시작|오픈|기간|deadline|ends at|offer period|@)/i.test(line));
+  const lines = [...raw.split(/\r?\n/), ...common]
+    .map(line => filterText(line, 3601).replace(/\s+/g, ' ')).filter(line => line && !line.includes('[redacted]') &&
+      !/고객\s*센터|사업자\s*(?:등록|번호|정보)|통신판매업|대표자|공구\s*문의|\b\d{3}-\d{2}-\d{5}\b/.test(line));
   if (badge?.value === 'closed' && !lines.includes('공구 종료')) lines.unshift('공구 종료');
-  const text = filterOfferCapture(lines.join('\n').slice(0, 3600));
+  const evidence = lines.join('\n');
+  const text = filterOfferCapture(evidence.slice(0, 3600));
   return { locator, title, text, links, sellers, source, badge, truncated: evidence.length > 3600, image, purchaseLinks,
-    digest: hash([text, locator, badge, links, sellers, image, 'product-region@1']) };
+    digest: hash([text, locator, badge, links, sellers, image, purchaseLinks, 'product-region@2']) };
 }
 
 /** Walk explicit product containers first. A heading-delimited bundle assigns
@@ -125,7 +127,9 @@ export function prepareProductRegions(html: string, source: string, pageUrl = so
   }
   const root = parseOfferDocument(html);
   const select = (node: El, query: string) => selectAll(node, query).filter(visible);
-  const scopes = select(root, '[data-product],[itemtype],.product-row,.deal-item').filter(node => 'data-product' in node.attrs || /(?:^|\/)Product$/.test(node.attrs.itemtype ?? '') || /(?:product-row|deal-item)/.test(node.attrs.class ?? ''));
+  const scopes = select(root, '[data-product],[data-product-id],[itemtype],.product-row,.product-card,.product-item,.deal-item,.xans-product-detail')
+    .filter(node => 'data-product' in node.attrs || 'data-product-id' in node.attrs || /(?:^|\/)Product$/.test(node.attrs.itemtype ?? '') ||
+      /(?:product-row|product-card|product-item|deal-item|xans-product-detail)/.test(node.attrs.class ?? ''));
   const articles = select(root, 'article');
   const main = select(root, 'main')[0] ?? root;
   const blocks = scopes.length ? scopes : articles;
@@ -150,30 +154,54 @@ export function prepareProductRegions(html: string, source: string, pageUrl = so
     })[0] ?? null;
     result.push(region(source, pageUrl, `product:${key}:${occurrence}`, name, raw, nodes, shared, image));
   };
-  for (const block of blocks.length ? blocks.filter(block => !parentInside(block)) : [main]) {
-    const headings = select(block, heading);
+  const ancestors = (items: El[]) => {
+    const parents = new Set<El>();
+    for (const item of items) for (let p = item.parent; p && !parents.has(p); p = p.parent) parents.add(p);
+    return parents;
+  };
+  // A nested product supplies its own scope. Never combine it with the
+  // enclosing product or another sibling's price/seller/buttons.
+  const outer = ancestors(blocks);
+  for (const block of blocks.length ? blocks.filter(item => !outer.has(item)) : [main]) {
+    const found = select(block, heading);
+    const headingSet = new Set(found);
+    const headings = found.filter(node => {
+      for (let p = node.parent; p && p !== block; p = p.parent) if (headingSet.has(p)) return false;
+      return true;
+    });
     const first = headings[0];
-    const bundle = first && BUNDLE_HINT.test(clean(textOf(first), 400));
-    const productHeadings = bundle ? headings.slice(1) : headings;
-    if (bundle && productHeadings.length >= 1 || !scopes.length && productHeadings.length > 1 && !first?.tag.includes('1')) {
-      const indexes = new Map(productHeadings.map((node, index) => [node, index]));
-      const parts = productHeadings.map(node => ({ title: textOf(node), chunks: [] as string[], nodes: [] as El[] }));
-      let current: typeof parts[number] | undefined;
-      const walk = (node: El | string) => {
-        if (typeof node === 'string') { current?.chunks.push(node); return; }
-        if (hidden(node) || shared.includes(node)) return;
-        const index = indexes.get(node);
-        if (index !== undefined) current = parts[index];
-        if (/^(?:a|span|time|div|p|h[1-6])$/.test(node.tag)) current?.chunks.push('\n');
-        if (/^(?:a|time|span|img)$/.test(node.tag) || node.attrs['data-offer-status'] !== undefined)
-          current?.nodes.push({ tag: 'scope', attrs: {}, children: [node], parent: null });
-        for (const child of node.children) walk(child);
-        current?.chunks.push('\n');
+    const title = first ? clean(textOf(first), 400) : '';
+    const collection = BUNDLE_HINT.test(title) && !/(?:패키지|번들|세트)/.test(title);
+    const items = collection ? headings.slice(1) : headings.filter(item => item.tag === first.tag);
+    if (items.length > 1 || collection && items.length === 1) {
+      const cuts = new Set(items);
+      const branch = ancestors(items);
+      let current: El | undefined;
+      // Preserve DOM parents inside each partition, so a later sibling
+      // cannot donate a price or a purchase link to the previous item.
+      const partition = (node: El) => {
+        const pieces = new Map<El, El>();
+        const append = (owner: El, child: El | string) => {
+          let piece = pieces.get(owner);
+          if (!piece) { piece = { ...node, children: [] }; pieces.set(owner, piece); }
+          piece.children.push(child);
+        };
+        for (const child of node.children) {
+          if (typeof child !== 'string') {
+            if (hidden(child) || shared.includes(child)) continue;
+            if (cuts.has(child)) current = child;
+            else if (branch.has(child)) {
+              for (const [owner, group] of partition(child)) append(owner, group);
+              continue;
+            }
+          }
+          if (current) append(current, child);
+        }
+        return pieces;
       };
-      walk(block);
-      for (const part of parts) add(part.title, decodeEntities(part.chunks.join('')), part.nodes);
+      for (const [owner, part] of partition(block)) add(textOf(owner), priceRegionText(part, owner), [part]);
     } else if (first || blocks.length) {
-      add(first ? textOf(first) : '', textOf(block), [block]);
+      add(title, priceRegionText(block, first), [block]);
     }
   }
   if (result.length === 1 && new URL(source).hostname === 'moade.app' && purchaseListingUrl(source)) {
@@ -182,6 +210,16 @@ export function prepareProductRegions(html: string, source: string, pageUrl = so
       const item = result[0];
       item.purchaseLinks = [...new Set([...item.purchaseLinks ?? [], ...sticky])];
       item.digest = hash([item.digest, item.purchaseLinks]);
+    }
+  }
+  // Generic discovery can still see these links. A proof edge is reserved
+  // for the sole destination of a single product.
+  const owners = new Map<string, number>();
+  for (const item of result) for (const url of item.purchaseLinks ?? []) owners.set(url, (owners.get(url) ?? 0) + 1);
+  for (const item of result) {
+    if (item.purchaseLinks?.length && (item.purchaseLinks.length !== 1 || owners.get(item.purchaseLinks[0]) !== 1)) {
+      item.purchaseLinks = [];
+      item.digest = hash([item.digest, 'ambiguous_purchase']);
     }
   }
   return result;
@@ -202,27 +240,14 @@ export function relevant(text: string, catalog: CatalogSnapshot | null, discover
     || discovery.products.some(row => matching(text, [...row.brand_aliases, ...row.search_terms, row.product_line]));
 }
 
-const officialHosts = new Set([
-  ...loadRegistrySeed().filter(entry => entry.kind === 'manufacturer_importer').flatMap(entry => entry.scope_hosts),
-  'babyseatmall.net', 'doona.com', 'whittlestore.com', 'lovevery.com', 'ergobaby.com', 'silvercrossbaby.com',
-].map(host => host.replace(/^www\./, '')));
-const campaignSignal = /공구|공동\s*구매|기획전|모음전|(?:행사|이벤트|프로모션|할인|특가)\s*기간|기간\s*(?:한정|할인)|한정\s*특가|\bgroup[\s-]*buy|\blimited[\s-]+time\b|\b(?:promotion|sale|event)\s+(?:period|ends)\b/i;
+const campaignSignal = /공구(?!\s*문의)|공동\s*구매(?!\s*문의)|기획전|모음전|특가전|(?:행사|이벤트|프로모션|할인|특가)\s*기간|기간\s*(?:한정|할인)|한정\s*특가|\bgroup[\s-]*buy\b/i;
 export function offerCampaign(region: ProductRegion) {
-  const { hostname, pathname } = new URL(region.source);
-  if (hostname === 'brand.naver.com' || hostname.split('.').some((_, i, parts) => officialHosts.has(parts.slice(i).join('.')))) {
-    return campaignSignal.test(region.text) ||
-      /\/(?:promotions?|events?|기획전)(?:\/|$)/i.test(pathname) && offerClueFailures(region.text).length === 0;
-  }
-  return true;
+  return campaignSignal.test(region.text) && !/(?:공구|공동\s*구매)(?:가)?\s*(?:아님|아니|없음|없다)/.test(region.text);
 }
 
-// Admission hints only. The price verifier still requires exact labeled spans
-// and identical readings before they can contribute any public facts.
-export function offerClueFailures(text: string) {
-  const normalized = text.normalize('NFKC');
-  const price = /(?:₩|KRW)\s*\d|\d\s*(?:원|[억만천](?=\s*(?:\d|원|$))|KRW)|(?:공구(?:가|\s*가격)|공동\s*구매\s*가(?:격)?|판매\s*가(?:격)?|정가|정상가(?:격)?|소비자가|공식가|group.buy price|regular price|msrp)\s*[:：]?\s*\d/im;
-  const deadline = /\d{1,4}\s*[-./월년]\s*\d{1,2}|(?:마감|종료)(?:일시?|\s*(?:[:：]|까지))|\b(?:deadline|ends at|offer period)\b|(?:공구|공동\s*구매|판매)\s*기간/i;
-  return [...(price.test(normalized) ? [] : ['missing_offer_price']), ...(deadline.test(normalized) ? [] : ['missing_deadline'])];
+export function offerClueFailures(text: string, timing = writtenOfferTiming(text)) {
+  return [...(hasLabeledPrice(text) ? [] : ['missing_offer_price']),
+    ...(timing.ends.length ? [] : ['missing_deadline'])];
 }
 
 export type Assertion = { value: string; quote: string };
@@ -243,7 +268,7 @@ export function parseExtraction(content: string): Extraction | null {
   const facts = {} as Extraction;
   for (const field of fields) {
     const item = raw[field] as Partial<Assertion> | null | undefined;
-    if (item !== null && (!item || typeof item !== 'object' || !offerText(item.value, 2048) || !offerText(item.quote, 500))) return null;
+    if (item !== null && (!item || typeof item !== 'object' || Object.keys(item).length !== 2 || !offerText(item.value, 2048) || !offerText(item.quote, 500))) return null;
     facts[field] = item === null ? null : { value: item.value!, quote: item.quote! };
   }
   return facts;
@@ -296,7 +321,7 @@ export function evaluateProduct(input: {
   const variant = priceEvidence?.official_approval?.variant;
   const failures = new Set<string>();
   if (!input.extraction) failures.add('deepseek_unavailable');
-  if (!input.verification) failures.add('qwen_unavailable');
+  if (input.extraction && !input.verification) failures.add('qwen_unavailable');
   if (first.failure) failures.add(first.failure);
   if (!seller) failures.add('seller_unverified');
   if (!offer || input.live !== 'live') failures.add(input.live === 'changed' ? 'source_changed' : 'source_unavailable');
@@ -333,7 +358,7 @@ export function discoveryLinks(html: string, source: string) {
     if (!destination || destination === source) return [];
     const label = clean(textOf(node), 400);
     const relation = node.tag === 'loc' ? 'sitemap' : node.tag === 'link' ? 'feed' :
-      purchaseListingUrl(source) && purchaseDestination(node, source, source) ? 'purchase' :
+      purchaseListingUrl(source) && purchaseDestination(node, source, source) ? 'purchase_discovery' :
       /(?:^|\s)(?:seller|publisher|merchant)(?:\s|$)/i.test(node.attrs.rel ?? '') || 'data-seller' in node.attrs ? 'seller' : 'link';
     return [{ destination, label, locator: `link:${index + 1}`, relation }];
   });

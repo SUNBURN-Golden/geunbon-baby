@@ -84,3 +84,23 @@ test('dated cross-posts deduplicate, a provisional campaign reconciles, and a la
     expect(identityFor(f.store, later, later.provisional)).toBeNull();
   } finally { f.close(); }
 });
+
+test.each([400, 413, 422, 429, 503])('separates payload rejection from transient ingest failures (%i)', async status => {
+  let now = Date.parse(checkedAt);
+  const f = temporaryOfferStore(() => now);
+  try {
+    const { offer } = await verifiedFixture();
+    f.store.transaction(await stageOffer(f.store, offer));
+    const site = vi.fn<SiteClient>().mockResolvedValue({ status, data: { error: 'private response' } });
+    await deliverOffer(f.store, site);
+    now += 61_000;
+    f.reopen();
+    const permanent = [400, 413, 422].includes(status);
+    expect(await deliverOffer(f.store, site)).toBe(!permanent);
+    expect(site).toHaveBeenCalledTimes(permanent ? 1 : 2);
+    expect(f.store.db.prepare("SELECT state,receipt FROM offer_outbox").get())
+      .toEqual({ state: permanent ? 'cancelled' : 'pending', receipt: null });
+    expect(f.store.db.prepare("SELECT data FROM offer_metric_events WHERE kind='quarantine'").all())
+      .toEqual(permanent ? [{ data: JSON.stringify({ phase: 'ingest', reason: 'http_' + status }) }] : []);
+  } finally { f.close(); }
+});

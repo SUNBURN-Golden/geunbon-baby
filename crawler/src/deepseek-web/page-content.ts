@@ -1,11 +1,11 @@
 import { createHash } from 'node:crypto';
 import { canonicalUrl, filterText } from '../../../shared/privacy-rules';
-import { offerSourceClosed } from '../../../shared/deal-price-evidence';
+import { evidenceField, offerSourceClosed } from '../../../shared/deal-price-evidence';
 import { parseHtml, selectAll, decodeEntities, type El } from '../../lib/external/parse';
 import { ParseBudget } from '../../lib/external/parse-budget';
 import { pangpangPost } from '../../lib/external/pangpang';
 
-export const PREPARATION_VERSION = 3;
+export const PREPARATION_VERSION = 4;
 export const PAGE_TEXT_LIMIT = 12000;
 const BUNDLE_PREAMBLE_LIMIT = 2000;
 const BUNDLE_BODY_LIMIT = 1200;
@@ -15,7 +15,10 @@ export const BUNDLE_HINT = /(?:모음전|묶음전|패키지(?:\s*구성)?|여�
 // Changing these selectors/tokens requires a preparation/filter version bump.
 const excludedTags = new Set(['nav', 'header', 'footer', 'aside', 'form', 'title']);
 const excludedTokens = /(?:^|[\s_-])(?:related|recommendations?|recommended|upsell|crosssell|navigation|menu|private|sr-only|hidden)(?:$|[\s_-])|추천|관련상품/iu;
-const excluded = (e: El) => excludedTags.has(e.tag) || excludedTokens.test(`${e.attrs.id ?? ''} ${e.attrs.class ?? ''} ${e.attrs.role ?? ''}`) || /display\s*:\s*none|visibility\s*:\s*hidden/i.test(e.attrs.style ?? '');
+const supportTokens = /(?:^|[\s_-])(?:customer(?:service|center)?|company(?:info)?|support|footer|inquir(?:y|ies)|qna|cscenter|business(?:info)?|relation|displaynone)(?:$|[\s_-])|고객센터|사업자정보|상품문의/iu;
+export const outsideProduct = (e: El) => supportTokens.test(`${e.attrs.id ?? ''} ${e.attrs.class ?? ''} ${e.attrs.role ?? ''}`) ||
+  excludedTokens.test(`${e.attrs.id ?? ''} ${e.attrs.class ?? ''} ${e.attrs.role ?? ''}`);
+const excluded = (e: El) => outsideProduct(e) || excludedTags.has(e.tag) || /display\s*:\s*none|visibility\s*:\s*hidden/i.test(e.attrs.style ?? '');
 // The source's own status badge (text-status-*) is volatile run-state wording:
 // it never enters prepared text or the content hash, only deal_status. It stays
 // in the tree (prune keeps it) so dealStatus can still read it.
@@ -38,31 +41,53 @@ function regionText(node: El | string): string {
   const inner = node.children.map(regionText).join('');
   return /^(?:article|main|div|p|section|h[1-6]|li|tr|td|dt|dd|br)$/.test(node.tag) ? `\n${inner}\n` : inner;
 }
-// Keep heading and option-row boundaries in the price capture. Price labels
-// and values come from visible cells, in their original order.
-function priceRegionText(node: El | string): string {
+// Keep labels within a single DOM parent. A row with one label/value pair
+// describes an attribute. Other table rows retain their separate option cells.
+export function priceRegionText(node: El | string, primary?: El): string {
   if (typeof node === 'string') return decodeEntities(node).replace(/\[(?:상품|항목|옵션 행|주문 가능)\]/g, '');
   if (excluded(node) || statusBadge(node) || 'hidden' in node.attrs || node.attrs['aria-hidden'] === 'true') return '';
-  const text = () => node.children.map(priceRegionText).join('');
+  const read = (child: El | string) => priceRegionText(child, primary);
   if (node.tag === 'tr') {
     const cells = node.children.filter((child): child is El =>
       typeof child !== 'string' && ['td', 'th'].includes(child.tag) && !excluded(child) &&
       !('hidden' in child.attrs) && child.attrs['aria-hidden'] !== 'true').map(cell =>
-      normalizePageText(cell.children.map(priceRegionText).join('')).replace(/[|\n]+/g, ' '));
+      normalizePageText(cell.children.map(read).join('')).replace(/[|\n]+/g, ' '));
     const labeled: string[] = [];
-    for (const cell of cells) {
-      if (labeled.at(-1)?.endsWith(':')) labeled[labeled.length - 1] += ' ' + cell;
-      else if (cell) labeled.push(cell);
+    for (let i = 0; i < cells.length; i++) {
+      const pair = evidenceField(cells[i], cells[i + 1]);
+      if (pair) { labeled.push(pair); i++; }
+      else if (cells[i]) labeled.push(cells[i]);
     }
+    if (cells.length === 2 && labeled.length === 1 && cells.every(Boolean)) return '\n' + labeled[0] + '\n';
     return labeled.length ? '\n[옵션 행] ' + labeled.join(' | ') + '\n' : '';
   }
+  const pieces = node.children.map(read);
+  if (node === primary || /^h[1-6]$/.test(node.tag)) {
+    const product = primary ? node === primary : /^h[1-2]$/.test(node.tag);
+    return (product ? '\n[상품] ' : '\n[항목] ') + flat(pieces.join('')) + '\n';
+  }
   if (node.tag === 'button' && !('disabled' in node.attrs) && node.attrs['aria-disabled'] !== 'true' &&
-      /^(?:공구 주문하기|구매하기|주문하기)$/.test(flat(text()))) return '[주문 가능] ' + flat(text());
-  if (/^h[1-2]$/.test(node.tag)) return '\n[상품] ' + flat(text()) + '\n';
-  if (/^h[3-6]$/.test(node.tag)) return '\n[항목] ' + flat(text()) + '\n';
-  if (node.tag === 'li' && selectAll(node, 'p,div').length) return '\n[항목] ' + text().trim() + '\n';
-  const content = text();
-  return /^(?:article|main|div|p|section|li|dt|dd|br|table|caption)$/.test(node.tag) ? `\n${content}\n` : content;
+      /^(?:공구 주문하기|구매하기|주문하기)$/.test(flat(pieces.join('')))) return '[주문 가능] ' + flat(pieces.join(''));
+  const inlineField = /^(?:div|span|label|p|b|strong|em|time)$/;
+  const fieldTag = (child: El | string) => typeof child === 'string' ? '#text' : child.tag;
+  for (let i = 0; i + 1 < pieces.length; i++) {
+    const first = fieldTag(node.children[i]);
+    if (first !== 'dt' && first !== '#text' && !inlineField.test(first)) continue;
+    let j = i + 1;
+    while (typeof node.children[j] === 'string' && !pieces[j].trim()) j++;
+    if (j >= pieces.length) continue;
+    const second = fieldTag(node.children[j]);
+    if (first === 'dt' ? second !== 'dd' : !(inlineField.test(second) || first !== '#text' && second === '#text')) continue;
+    const pair = evidenceField(pieces[i].trim().normalize('NFKC'), pieces[j].trim().normalize('NFKC'));
+    if (!pair) continue;
+    pieces[i] = '\n' + pair + '\n';
+    pieces[j] = '';
+    i = j;
+  }
+  const content = pieces.join('');
+  if (node.tag === 'li' && selectAll(node, 'p,div').length) return '\n[항목] ' + content.trim() + '\n';
+  return /^(?:article|main|div|p|section|li|dt|dd|br|table|caption)$/.test(node.tag) ||
+    primary && /^(?:span|time|a)$/.test(node.tag) ? `\n${content}\n` : content;
 }
 export function normalizePageText(text: string) {
   return text.normalize('NFKC').replace(/\r\n?/g, '\n').split('\n')

@@ -1,6 +1,7 @@
 import { closeSync, constants, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, realpathSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { checkScheduleStorage, scheduleFiles, storageDiagnostic } from '../../crawler/storage-guard.mjs';
 import { readCrawlerEnv } from '../../crawler/managed-env.mjs';
 
 const defaultDir = '/workspace/agamajung/data/collector';
@@ -24,9 +25,13 @@ export function repairStorage(dir = process.env.AGAMAJUNG_COLLECTOR_DIR ?? defau
       if (create) changes.push({ path, mode, info });
       return false;
     }
-    if (info.uid !== uid) throw new Unsafe('unexpected_owner');
-    if (info.isSymbolicLink() || realpathSync(path) !== path) throw new Unsafe('symlink_refused');
-    if (mode === 0o700 ? !info.isDirectory() : !info.isFile() || info.nlink !== 1) throw new Unsafe('unsafe_storage_type');
+    const kind = path.startsWith(db + '.schedule') ? 'schedule' : path.startsWith(raw) ? 'raw'
+      : path.startsWith(db + '.watchdog') || path === paths.DEEPSEEK_WEB_STATE_DIR ? 'private_state' : 'database';
+    const fail = (reason, check) => { throw new Unsafe(`${reason} storage_kind=${kind} check=${check} phase=initialize`); };
+    if (info.uid !== uid) fail('unexpected_owner', 'owner');
+    if (info.isSymbolicLink()) fail('symlink_refused', 'symlink');
+    if (realpathSync(path) !== path) fail('symlink_refused', 'realpath');
+    if (mode === 0o700 ? !info.isDirectory() : !info.isFile() || info.nlink !== 1) fail('unsafe_storage_type', mode === 0o700 ? 'directory' : 'file');
     if ((info.mode & 0o7777) !== mode) changes.push({ path, mode, info });
     return true;
   }
@@ -40,7 +45,9 @@ export function repairStorage(dir = process.env.AGAMAJUNG_COLLECTOR_DIR ?? defau
   ancestors(dir);
   check(dir);
   check(raw);
-  check(db + '.schedule');
+  if (check(db + '.schedule')) {
+    for (const file of scheduleFiles) check(join(db + '.schedule', file), 0o600, false);
+  }
   check(db + '.watchdog');
   const present = check(db, 0o600, false);
   for (const suffix of ['-wal', '-shm', '-journal']) check(db + suffix, 0o600, false);
@@ -77,6 +84,7 @@ export function repairStorage(dir = process.env.AGAMAJUNG_COLLECTOR_DIR ?? defau
     } finally { closeSync(fd); }
   }
   if (!present) throw new Unsafe('ERROR collector.sqlite missing; restore database before startup');
+  checkScheduleStorage(db);
   return changes.length;
 }
 
@@ -87,7 +95,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     if (!paths.COLLECTOR_DB || !paths.COLLECTOR_RAW_DIR) throw new Unsafe('collector_paths_required');
     log(`ready repairs=${repairStorage(paths.AGAMAJUNG_COLLECTOR_DIR, paths)}`);
   } catch (error) {
-    log(error instanceof Unsafe ? error.message : 'storage_or_configuration_unavailable');
+    log(error instanceof Unsafe ? error.message : storageDiagnostic(error) || 'storage_or_configuration_unavailable');
     process.exitCode = 1;
   }
 }

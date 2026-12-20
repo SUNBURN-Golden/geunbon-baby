@@ -358,7 +358,7 @@ test('crawler preflight scopes PM2 to the known inventory and blocks a competing
   mkdirSync(join(path, 'tools/preflight'), { recursive: true });
   writeFileSync(join(path, 'tools/preflight/node.sh'), '#!/bin/bash\nexec "$PWD/node_modules/node/bin/node" "$@"\n', { mode: 0o700 });
   writeFileSync(join(path, 'tools/preflight/storage.mjs'), '');
-  for (const file of ['ecosystem.all.config.cjs', 'pm2-cron.cjs', 'load-managed-env.mjs', 'pm2-cron-gate.mjs', 'local-worker.mjs', 'deepseek-web/run.mjs']) {
+  for (const file of ['ecosystem.all.config.cjs', 'pm2-cron.cjs', 'load-managed-env.mjs', 'pm2-cron-gate.mjs', 'local-worker.mjs', 'collector-catchup-loop.mjs', 'deepseek-web/run.mjs']) {
     copyFileSync(join('crawler', file), join(path, 'crawler', file));
   }
   mkdirSync(join(legacy, 'crawler'));
@@ -452,7 +452,9 @@ test('candidate and rollback probes validate their distinct homepage contracts a
     String(url).endsWith('/api/v1/deals?limit=5') ? Response.json({ data: [], next_cursor: null }) :
       new Headers(request?.headers).get('Accept') === 'application/json' ? Response.json({ ok: true }) :
         new Response('<html>success</html>', { headers: { 'Content-Type': 'text/html' } }));
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
   expect(await siteProbe(false, send)).toBe(true);
+  expect(warn).toHaveBeenCalledWith(JSON.stringify({ event: 'deal_supply_alert', site: 'available', supply: 'empty' }));
   expect(await siteProbe(true, send)).toBe(true);
   expect(send.mock.calls).toHaveLength(4);
   send.mockResolvedValueOnce(Response.json({ ok: false }));

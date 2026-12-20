@@ -1,3 +1,4 @@
+import { publicName } from './public-name';
 import { recordLowCtes } from './record-low';
 import { placeholderSellerSql } from './alert-target';
 import { ROUND_LINK, sellerOrdinal, validPublicationProof } from './deal-evidence-sql';
@@ -487,7 +488,9 @@ export function activeDealsForInstagram(db: D1Database, handle: string, nowMs: n
 }
 
 export function publicDealIds(db: D1Database, nowMs = Date.now()) {
-  return publicRows<{ id: string }>(db, `SELECT id FROM deals WHERE ${publicDealEligibility('deals', nowMs)} ORDER BY id`);
+  const time = new Date(nowMs).toISOString();
+  return publicRows<{ id: string }>(db, `SELECT id FROM deals INDEXED BY verified_deal_ending
+    WHERE ${publicDealEligibility('deals', nowMs)} AND ${verifiedActive} AND ends_at >= ? AND ${activeStart} <= ? ORDER BY id`, time, time);
 }
 
 export async function nextDealDeadline(db: D1Database, nowMs: number) {
@@ -553,6 +556,11 @@ export function decodeDealContext(row: DealContextRow, now: number): DealWithCon
   const { official_badges_json, offer_json, campaign_id, seller_ordinal, ...deal } = row;
   const result: DealWithContext = {
     ...deal,
+    title: publicName(deal.title),
+    seller_name: deal.seller_name && publicName(deal.seller_name, '판매자'),
+    model_name: deal.model_name && publicName(deal.model_name),
+    brand_label: deal.brand_label && publicName(deal.brand_label, ''),
+    category_label: deal.category_label && publicName(deal.category_label, ''),
     seller_id: deal.seller_joined_id ?? deal.seller_id,
     campaign_id: campaign_id ?? undefined,
     seller_ordinal: seller_ordinal ?? undefined,

@@ -45,6 +45,8 @@ export type OfficialApproval = { id: string; revision: number; variant?: PriceVa
 export type OfficialPriceScope = OfficialApproval & {
   url: string; brand: string; model: string; approved_at: string; expires_at: string;
 };
+export const officialScopeKey = (scope: Pick<OfficialPriceScope, 'url' | 'variant'>) =>
+  JSON.stringify([scope.url, scope.variant?.id ?? null]);
 export type PriceOutcome = 'verified' | 'missing_offer_price' | 'offer_price_disagreement' | 'unsupported_offer_price' |
   'missing_deadline' | 'deadline_disagreement' | 'unsupported_deadline' | 'configuration_mismatch' |
   'missing_official_coverage' | 'missing_list_price' | 'list_price_disagreement' | 'unsupported_list_price' |
@@ -150,15 +152,22 @@ export function purchaseListingUrl(url: string) {
     hostname === 'moade.app' && /^\/p\/[^/]+$/.test(pathname) ||
     /^(?:www\.)?buyg\.kr$/.test(hostname) && /^\/(?:[^/]+\/)*[^/]+$/.test(pathname);
 }
-export const visibleSellerHandle = (text: string, handle: string) =>
-  [...text.matchAll(/(?<![\w@])@([a-z\d._]{2,64})(?![a-z\d._])/gi)].some(match => match[1].toLowerCase() === handle);
+export function uniqueSellerHandle(text: string) {
+  const handles = new Set([...text.matchAll(/(?<![\w@])@([a-z\d._]{2,64})(?![a-z\d._])/gi)].map(match => match[1].toLowerCase()));
+  return handles.size === 1 ? [...handles][0] : null;
+}
 const titleText = (value: string) => value.normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim();
+function containsTitle(text: string, title: string) {
+  const lines = text.split('\n');
+  const headings = lines.filter(line => line.startsWith('[상품] '));
+  return headings.length ? headings.length === 1 && headings[0] === '[상품] ' + title : lines.includes(title);
+}
 export function validPurchaseLink(purchase: Pick<Capture, 'url' | 'text'>, link: PurchaseLinkEvidence) {
   return purchaseListingUrl(link.listing.url) && link.listing.url !== purchase.url && link.listing.url !== link.link_url &&
     ![link.link_url, purchase.url].some(url => isSocialOfferHost(new URL(url).hostname) || purchaseListingUrl(url)) &&
     titleText(link.listing_title) === titleText(link.purchase_title) &&
-    link.listing.text.split('\n').includes(link.listing_title) && purchase.text.split('\n').includes(link.purchase_title) &&
-    visibleSellerHandle(link.listing.text, link.seller_handle) && visibleSellerHandle(purchase.text, link.seller_handle);
+    containsTitle(link.listing.text, link.listing_title) && containsTitle(purchase.text, link.purchase_title) &&
+    uniqueSellerHandle(link.listing.text) === link.seller_handle && uniqueSellerHandle(purchase.text) === link.seller_handle;
 }
 
 export async function parsePriceEvidence(value: unknown, takeOfferUrls = false): Promise<PriceEvidence | null> {
@@ -193,10 +202,10 @@ export async function parsePriceEvidence(value: unknown, takeOfferUrls = false):
   return evidence;
 }
 
-function exactSpan(capture: Capture, span: Span | null): string | null {
+function exactSpan(capture: Pick<Capture, 'text'>, span: Span | null): string | null {
   return span && capture.text.slice(span.start, span.start + span.quote.length) === span.quote ? span.quote.normalize('NFKC').trim() : null;
 }
-function sourceLine(capture: Capture, span: Span): string {
+function sourceLine(capture: Pick<Capture, 'text'>, span: Span): string {
   const from = capture.text.lastIndexOf('\n', span.start - 1) + 1;
   const next = capture.text.indexOf('\n', span.start + span.quote.length);
   return capture.text.slice(from, next < 0 ? undefined : next).normalize('NFKC').trim();
@@ -243,16 +252,16 @@ function won(text: string): number | null {
 const optionRow = '[옵션 행] ';
 const productHeading = '[상품] ';
 const itemBoundary = /^(?:\[상품\]|\[항목\]|\[옵션 행\]) /;
-const accessory = /배송비|할부|추천 상품|거치대|액세서리|악세서리|accessor(?:y|ies)|shipping|installment/i;
+const accessory = /배송비|할부|추천 상품|거치대|액세서리|악세서리|구성품\s*(?:가격|단가)|단품\s*가격|accessor(?:y|ies)|shipping|installment/i;
 const wholeAmount = /^(전체|총액|세트|묶음|번들)\s*/;
-function lineContext(capture: Capture, span: Span) {
+function lineContext(capture: Pick<Capture, 'text'>, span: Span) {
   const before = capture.text.slice(0, span.start).split('\n');
   const line = sourceLine(capture, span);
   const item = [...before.slice(0, -1)].reverse().find(value => itemBoundary.test(value)) ?? '';
   const heading = line.startsWith(productHeading) ? line : [...before].reverse().find(value => value.startsWith(productHeading)) ?? '';
   return { line, item, heading, structured: capture.text.startsWith(productHeading) || capture.text.includes('\n' + productHeading) };
 }
-function labeledAmount(capture: Capture, reading: Reading, official: boolean, officialPage = false) {
+export function labeledAmount(capture: Pick<Capture, 'url' | 'text'>, reading: Reading, official: boolean, officialPage = false) {
   const quote = exactSpan(capture, reading.price);
   const label = officialPage && quote && manufacturerPriceLabel.test(quote) && officialStorePricePath(new URL(capture.url))
     ? manufacturerPriceLabel : official ? regularLabel : offerLabel;
@@ -282,7 +291,28 @@ export function supportedMetadataAmount(capture: Capture, field: { value: string
 }
 export function hasLabeledPrice(text: string, regular = false) {
   const label = regular ? regularLabel : offerLabel;
-  return text.normalize('NFKC').split(/\n| \| /).some(line => label.test(line) && won(line.replace(label, '').trim()) !== null);
+  let item = '';
+  return text.normalize('NFKC').split('\n').some((line, index, lines) => {
+    const row = line.startsWith(optionRow);
+    if (itemBoundary.test(line)) item = line;
+    if (!row && (item.startsWith('[항목] ') || item.startsWith(optionRow) ||
+      accessory.test(lines[index - 1] ?? '') && !wholeAmount.test(line))) return false;
+    if (row && accessory.test(line)) return false;
+    const cells = row ? line.slice(optionRow.length).split(' | ') : [line];
+    return cells.some(cell => label.test(cell) && won(cell.replace(label, '').trim()) !== null);
+  });
+}
+
+/** Pair only visible sibling fields selected by the DOM reader. Never join source lines. */
+export function evidenceField(label: string, value: string) {
+  if (!label || !value || /[\n|]/.test(label + value)) return null;
+  if ([offerLabel, regularLabel].some(pattern => pattern.test(label) && !label.replace(pattern, ''))) {
+    return won(value) === null ? null : label + ' ' + value;
+  }
+  if ([deadlineLabel, rangeLabel].some(pattern => pattern.test(label) && !label.replace(pattern, '')) &&
+      /^\[?\d/.test(value)) return label + ' ' + value;
+  if (Object.values(labels).some(pattern => pattern.test(label) && !label.replace(pattern, ''))) return label + ' ' + value;
+  return null;
 }
 const writtenDate = /^(\d{4})\s*(?:[-./]|년)\s*(\d{1,2})\s*(?:[-./]|월)\s*(\d{1,2})\s*(?:일)?(?:\s*\([월화수목금토일](?:요일)?\))?(?:[ T]*(오전|오후)?\s*(\d{1,2})(?:(?::(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?)|(?:시(?:\s*(\d{1,2})\s*분)?))\s*(KST|Z|[+-]\d{2}:\d{2})?)?\s*(?:까지)?$/i;
 function parseWrittenDate(value: string, endOfDay = true) {
@@ -346,6 +376,14 @@ function writtenDeadline(value: string | null, observedAt?: string) {
   if (parts.length !== 2) return null;
   const start = parseWrittenDate(parts[0], false), end = parseWrittenDate(parts[1]);
   return start && end && start.timestamp <= end.timestamp ? end : null;
+}
+export function writtenOfferTiming(text: string, observedAt?: string) {
+  const lines = text.normalize('NFKC').split('\n').flatMap(line =>
+    line.startsWith(optionRow) ? line.slice(optionRow.length).split(' | ') : [line]);
+  return {
+    starts: lines.flatMap(line => metadataStart(line, observedAt) ?? []),
+    ends: lines.flatMap(line => writtenDeadline(line, observedAt)?.timestamp ?? []),
+  };
 }
 export function offerDeadlinePrecision(reading: Reading | null, observedAt?: string) {
   return writtenDeadline(reading?.deadline?.quote.normalize('NFKC').trim() ?? null, observedAt)?.precision ?? null;
@@ -578,6 +616,8 @@ function supportedRetailConfiguration(source: Capture, reading: Reading, variant
 function agreedConfiguration(source: SourceReadings, variant: PriceVariant | undefined, read = supportedConfiguration) {
   const [a, b] = source.readings;
   if (!a || !b) return null;
+  if (configurationFields.some(field => a.identity?.[field]?.start !== b.identity?.[field]?.start ||
+      a.identity?.[field]?.quote !== b.identity?.[field]?.quote)) return null;
   const config = read(source.source, a, variant);
   return sameConfiguration(config, read(source.source, b, variant)) ? config : null;
 }
@@ -601,7 +641,7 @@ export function assessPriceEvidence(evidence: PriceEvidence, catalog?: CatalogId
   const { offer, official } = evidence;
   const [a, b] = offer.readings;
   if (!a || !b || a.amount === null || b.amount === null) return { outcome: 'missing_offer_price' };
-  if (a.amount !== b.amount || a.price?.start !== b.price?.start) return { outcome: 'offer_price_disagreement' };
+  if (a.amount !== b.amount || a.price?.start !== b.price?.start || a.price?.quote !== b.price?.quote) return { outcome: 'offer_price_disagreement' };
   if (!labeledAmount(offer.source, a, false) || !labeledAmount(offer.source, b, false)) return { outcome: 'unsupported_offer_price' };
   const link = evidence.purchase_link;
   const listingEnd = link ? purchaseListingPeriod(link.listing) : null;
@@ -624,6 +664,7 @@ export function assessPriceEvidence(evidence: PriceEvidence, catalog?: CatalogId
     if (endA && endB && !sameDeadline(endA, endB)) return { outcome: 'deadline_disagreement' };
     checkedEnd = supportedDeadline(offer.source, a);
     if (!checkedEnd || !supportedDeadline(offer.source, b)) return { outcome: 'unsupported_deadline' };
+    if (a.deadline.start !== b.deadline.start || a.deadline.quote !== b.deadline.quote) return { outcome: 'deadline_disagreement' };
     if (listingEnd && !sameDeadline(listingEnd, checkedEnd)) return { outcome: 'deadline_disagreement' };
   }
   if (!official && evidence.failed) return { outcome: evidence.failed };
@@ -636,7 +677,7 @@ export function assessPriceEvidence(evidence: PriceEvidence, catalog?: CatalogId
   if (!official || !evidence.official_approval) return { outcome: evidence.failed ?? 'missing_official_coverage' };
   const [c, d] = official.readings;
   if (!c || !d || c.amount === null || d.amount === null) return { outcome: 'missing_list_price' };
-  if (c.amount !== d.amount || c.price?.start !== d.price?.start) return { outcome: 'list_price_disagreement' };
+  if (c.amount !== d.amount || c.price?.start !== d.price?.start || c.price?.quote !== d.price?.quote) return { outcome: 'list_price_disagreement' };
   if (purchaseRegular !== null && purchaseRegular !== c.amount) return { outcome: 'list_price_disagreement' };
   if (c.amount <= 0 || !labeledAmount(official.source, c, true, !!variant) || !labeledAmount(official.source, d, true, !!variant))
     return { outcome: 'unsupported_list_price' };
