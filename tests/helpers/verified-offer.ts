@@ -63,7 +63,7 @@ export async function verifiedFixture(deal = 390000, list = 430000, sibling = ''
     start: starts_at ? { value: starts_at, quote: evidence.offer!.source.text.split('\n').at(-1)! } : null,
     end: null, price: null, regular: null, availability: null,
   };
-  const locator = 'product:' + (sibling || 'a');
+  const locator = 'product:' + (await offerHash(sibling || 'a')).slice(0, 16) + ':1';
   const keys = offerKeyFields(seller, model.id, prices.configuration, url, locator, starts_at);
   const offer_key = await offerHash(keys.offer);
   const liveness = { url, seller_url: seller, locator, availability_badge: null };

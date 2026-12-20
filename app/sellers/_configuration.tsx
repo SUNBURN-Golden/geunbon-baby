@@ -1,3 +1,4 @@
+import { publicName } from '../../lib/public-name';
 import { sellersCopy as copy } from '../../lib/copy/sellers.ko';
 import { historySelection, type HistoryConfiguration } from '../../lib/deals';
 
@@ -12,7 +13,7 @@ export function ConfigurationSelector({ path, options, selected }: {
           const value = historySelection(entry);
           const configuration = JSON.parse(entry.configuration_key) as string[];
           return <option key={value} value={value}>
-            {entry.brand} {entry.name} · {configuration.slice(2).join(' · ')}
+            {publicName(entry.brand)} {publicName(entry.name)} · {publicName(configuration.slice(2).join(' · '), '')}
           </option>;
         })}
       </select>

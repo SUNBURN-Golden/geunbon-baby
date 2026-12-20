@@ -108,7 +108,7 @@ export function exactReceipt(value: unknown, claim: OfferClaim, candidate: strin
 }
 
 export async function deliverOffer(store: CollectorStore, client: SiteClient, signal?: AbortSignal,
-  count?: (kind: 'items_sent_to_review' | 'items_eligible' | 'items_published') => void) {
+  count?: (kind: 'items_sent_to_review' | 'items_eligible' | 'items_published', offer: OfferPayload) => void) {
   const row = store.db.prepare("SELECT * FROM offer_outbox WHERE state='pending' AND due_at<=? ORDER BY due_at,request_id LIMIT 1")
     .get(store.now()) as Row | undefined;
   if (!row || signal?.aborted) return false;
@@ -131,10 +131,19 @@ export async function deliverOffer(store: CollectorStore, client: SiteClient, si
         if (receipt.created) offerEvent(store, `published:${receipt.deal_id}`, 'publication', { committed_at: receipt.committed_at });
       }
     });
-    if (receipt.created) count?.('items_published');
+    if (receipt.created) count?.('items_published', offer);
     return true;
   };
   const scheduleRetry = () => store.db.prepare('UPDATE offer_outbox SET due_at=? WHERE request_id=?').run(store.now() + 60_000, row.request_id);
+  // Preserve the immutable request and its claim. Only deterministic
+  // rejections are terminal. A lost acknowledgement still needs a receipt.
+  const rejected = (phase: 'ingest' | 'promotion' | 'receipt', status: number) => {
+    if (![400, 405, 410, 413, 414, 415, 422].includes(status)) return scheduleRetry();
+    store.transaction(() => {
+      store.db.prepare("UPDATE offer_outbox SET state='cancelled' WHERE request_id=? AND state='pending'").run(row.request_id);
+      offerEvent(store, 'quarantine:' + row.request_id, 'quarantine', { phase, reason: 'http_' + status });
+    });
+  };
   const invalidate = () => store.transaction(() => {
     store.db.prepare("UPDATE offer_outbox SET state='cancelled' WHERE request_id=?").run(row.request_id);
     const url = 'failure' in offer ? offer.failure.source_url : offer.facts.source_url;
@@ -145,7 +154,7 @@ export async function deliverOffer(store: CollectorStore, client: SiteClient, si
       const query = new URLSearchParams(Object.entries(claim).map(([key, value]) => [key, String(value)]));
       const recovered = await client(`/api/v1/admin/candidates/${candidate}/receipt?${query}`, 'GET', undefined, signal);
       if (settle(recovered)) return true;
-      if (recovered.status !== 404) { scheduleRetry(); return true; }
+      if (recovered.status !== 404) { rejected('receipt', recovered.status); return true; }
       if (!fresh()) { invalidate(); return true; }
     }
     if (!fresh()) { invalidate(); return true; }
@@ -154,19 +163,19 @@ export async function deliverOffer(store: CollectorStore, client: SiteClient, si
       if (ingested.status !== 202 || !exactAck(ingested.data, offer)) {
         if (ingested.status === 409 && !('failure' in offer)) invalidate();
         else if (ingested.status === 409) store.db.prepare("UPDATE offer_outbox SET state='cancelled' WHERE request_id=?").run(row.request_id);
-        else scheduleRetry();
+        else rejected('ingest', ingested.status);
         return true;
       }
       candidate = ingested.data.id;
       store.db.prepare('UPDATE offer_outbox SET candidate_id=? WHERE request_id=?').run(candidate, row.request_id);
-      count?.('failure' in offer ? 'items_sent_to_review' : 'items_eligible');
+      count?.('failure' in offer ? 'items_sent_to_review' : 'items_eligible', offer);
     }
     if (!fresh()) { invalidate(); return true; }
     store.db.prepare('UPDATE offer_outbox SET sent=1 WHERE request_id=?').run(row.request_id);
     const promoted = await client(`/api/v1/admin/candidates/${candidate}`, 'POST', claim, signal);
     if (!settle(promoted)) {
       if (promoted.status === 409) invalidate();
-      else scheduleRetry();
+      else rejected('promotion', promoted.status);
     }
   } catch { scheduleRetry(); }
   return true;

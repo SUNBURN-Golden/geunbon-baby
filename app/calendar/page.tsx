@@ -1,3 +1,4 @@
+import { requestNow } from '../../lib/request-time';
 import { chronologicalDeals, publicDealOptions, publicPageParams, PublicDealPaginationError, type DealWithContext } from '../../lib/deals';
 import { environment } from '../../lib/db';
 import { dealsCopy } from '../../lib/deals-copy';
@@ -5,8 +6,7 @@ import { DealList } from '../deals/_components';
 import { DealPagination, InvalidDealPage, type DealPageSearch } from '../deals/_pagination';
 export const dynamic = 'force-dynamic';
 export default async function Calendar({ searchParams = Promise.resolve({}) }: { searchParams?: Promise<DealPageSearch> } = {}) {
-  // eslint-disable-next-line react-hooks/purity -- Capture request time once for card labels.
-  const nowMs = Date.now();
+  const nowMs = requestNow();
   let options;
   try { options = publicDealOptions(publicPageParams(await searchParams), 'page-calendar'); }
   catch (error) { if (error instanceof PublicDealPaginationError) return <main className="page public-page"><h1>공구 달력</h1><InvalidDealPage path="/calendar" /></main>; throw error; }

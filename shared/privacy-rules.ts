@@ -94,6 +94,8 @@ function canonicalizeUrl(raw: string, offer: boolean, retailOnly: boolean): stri
   for (const [k,v] of entries) {
     if (pangpang || trackingQueryKey.test(k)) continue;
     const productKey = offer && (/^(?:product_?id|product_no|goods_?no|item_?id|pack_content_id|iniCategory|thisCategory|variant|sku|option_id|categoryId|nt_detail)$/i.test(k) ||
+      /^\/product\/(?:detail\.html|(?:[^/]+\/)?[1-9]\d*(?:\/category\/\d+)?(?:\/display\/(?:\d+|\{\$js-href\}))?)\/?$/i.test(path) &&
+        /^(?:option|(?:seller|round)(?:_id)?)$/i.test(k) && /^[a-z\d_.-]{1,60}$/i.test(v) ||
       /^\/shop_view\/?$/.test(path) && k === 'idx' && /^\d{1,12}$/.test(v) ||
       /^(?:m\.)?blog\.naver\.com$/.test(u.hostname) && path === '/PostView.naver' &&
         (k === 'blogId' && /^[a-z\d_-]+$/i.test(v) || k === 'logNo' && /^\d{1,15}$/.test(v)));

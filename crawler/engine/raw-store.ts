@@ -1,16 +1,12 @@
-import { closeSync, existsSync, fsyncSync, futimesSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, fsyncSync, futimesSync, lstatSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { StorageError, checkedDirectory, checkedFile } from '../storage-guard.mjs';
 import { hashBytes } from './util';
-function entry(path:string){try{return lstatSync(path);}catch(e){if((e as {code?:string}).code==='ENOENT')return undefined;throw e;}}
-export function externalDirectory(path:string,repository=process.cwd()){
+export function externalDirectory(path:string,repository=process.cwd(),kind='raw'){
   const target=resolve(path),repo=realpathSync(repository),r=relative(repo,target);
-  if(!isAbsolute(path)||r===''||(!r.startsWith(`..${process.platform==='win32'?'\\':'/'}`)&&r!=='..'&&!isAbsolute(r)))throw new Error('unsafe_directory');
-  // Inspect every existing ancestor before mkdir, so symlink parents cannot escape checks.
-  let cursor=target;
-  while(true){if(entry(cursor)?.isSymbolicLink())throw new Error('unsafe_directory');const parent=dirname(cursor);if(parent===cursor)break;cursor=parent;}
-  mkdirSync(target,{recursive:true,mode:0o700});
-  if(realpathSync(target)!==target||!lstatSync(target).isDirectory()||(lstatSync(target).mode&0o777)!==0o700)throw new Error('unsafe_directory');
+  if(!isAbsolute(path)||r===''||(!r.startsWith(`..${process.platform==='win32'?'\\':'/'}`)&&r!=='..'&&!isAbsolute(r)))throw new StorageError(kind, 'realpath', 'initialize');
+  checkedDirectory(target, kind);
   return target;
 }
 export type InspectedArtifact={text:string;fullTextAllowed:boolean;permissionBasis:string};
@@ -24,11 +20,14 @@ export class RawStore {
     this.root=externalDirectory(path,repository);this.directory(join(this.root,profile));
   }
   private directory(path:string){
-    if(realpathSync(this.root)!==this.root||(lstatSync(this.root).mode&0o777)!==0o700)throw new Error('unsafe_directory');
-    const rel=relative(this.root,path);let cursor=this.root;
-    for(const segment of rel.split('/').filter(Boolean)){cursor=join(cursor,segment);if(!entry(cursor))mkdirSync(cursor,{mode:0o700});if(lstatSync(cursor).isSymbolicLink()||!lstatSync(cursor).isDirectory()||(lstatSync(cursor).mode&0o777)!==0o700)throw new Error('unsafe_directory');}
+    checkedDirectory(this.root, 'raw', 'claim', false);
+    let cursor=this.root;
+    for(const segment of relative(this.root,path).split('/').filter(Boolean)){
+      cursor=join(cursor,segment);
+      checkedDirectory(cursor, 'raw', 'claim');
+    }
   }
-  private safeFile(path:string){const stat=entry(path);if(stat&&(!stat.isFile()||stat.isSymbolicLink()||(stat.mode&0o777)!==0o600))throw new Error('unsafe_file');}
+  private safeFile(path:string){checkedFile(path,'raw','claim');}
   path(hash:string){if(!/^[a-f0-9]{64}$/.test(hash))throw new Error('content_hash');return join(this.root,this.profile,'inspected-v1','sha256',hash.slice(0,2),hash.slice(2,4),hash);}
   writeInspected(artifact:InspectedArtifact){
     if(!this.validate||artifact.fullTextAllowed!==true||typeof artifact.permissionBasis!=='string'||!artifact.permissionBasis.trim())throw new Error('retention_not_allowed');

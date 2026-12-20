@@ -5,9 +5,7 @@ import schedule from './pm2-cron.cjs';
 // Every launch emits exactly one fixed diagnostic so an off-slot launch is
 // distinguishable from a scheduled run in the application log.
 const name = process.env.AGAMAJUNG_PM2_JOB;
-const override = Number(process.env.AGAMAJUNG_PM2_SLOT_GRACE_MINUTES ?? 1);
-const decision = schedule.slotDecision(name, new Date(),
-  Number.isSafeInteger(override) && override >= 0 ? override : 1);
+const decision = schedule.slotDecision(name, new Date(), schedule.graceMinutes());
 const diagnostic = {
   schema_version: 1,
   event: 'diagnostic',

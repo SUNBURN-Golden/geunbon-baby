@@ -10,6 +10,7 @@ const inventory = [
   { name: 'agamajung-collect', script: 'crawler/local-worker.mjs', args: ['collect'], cron_restart: slots['agamajung-collect'] },
   { name: 'agamajung-discover-sources', script: 'crawler/local-worker.mjs', args: ['discover-sources'], cron_restart: slots['agamajung-discover-sources'] },
   { name: 'agamajung-backfill', script: 'crawler/local-worker.mjs', args: ['backfill-engine'], cron_restart: slots['agamajung-backfill'] },
+  { name: 'agamajung-collector-catchup', script: 'crawler/collector-catchup-loop.mjs', args: ['catch-up', '--loop'] },
   { name: 'agamajung-deepseek-web', script: 'crawler/deepseek-web/run.mjs', args: ['daemon'] },
 ];
 

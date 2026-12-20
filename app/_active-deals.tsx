@@ -1,3 +1,4 @@
+import { publicName } from '../lib/public-name';
 import { homeCopy } from '../lib/copy/home.ko';
 import { type HomeFacet, type HomeFilters, type HomeInventory } from '../lib/home-deals';
 import { dealsCopy } from '../lib/deals-copy';
@@ -23,7 +24,7 @@ function FacetRow({ group, facets, filters }: { group: keyof HomeFilters; facets
         return (
           <li key={facet.value}>
             <a href={filterHref({ ...filters, [group]: facet.value })} aria-current={selected ? 'true' : undefined}>
-              {facet.label} <span>{facet.count.toLocaleString('ko-KR')}</span>
+              {publicName(facet.label, '브랜드')} <span>{facet.count.toLocaleString('ko-KR')}</span>
             </a>
           </li>
         );

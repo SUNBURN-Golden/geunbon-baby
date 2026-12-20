@@ -2,6 +2,7 @@ import { closeSync, constants, openSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { CODEX_MODEL, PRICE_MODELS } from '../../../shared/deal-price-evidence';
 import { safePath } from '../deepseek-web/atomic-state';
+import type { ProductFamily } from './admission';
 import type { ModelOutcome } from './collector-providers';
 
 // Report the provider that produced the verification reading, not its raw
@@ -12,10 +13,21 @@ const verificationProvider = (model: string | null) =>
 type Count = 'candidates' | 'items_extracted' | 'items_sent_to_review' | 'items_eligible' | 'items_published'
   | 'sources_scanned' | 'sources_claimed' | 'regions_seen';
 type Counts = Record<Count, number>;
-type Usage = { attempted: number; succeeded: number; tokens: number; unknown_tokens: number };
+type Usage = { attempted: number; succeeded: number; tokens: number; unknown_tokens: number; error_tokens: number; success_tokens: number };
+
+function emptyFamily() {
+  return {
+    discovered: 0, prefilter_rejected_by_reason: {} as Record<string, number>,
+    extraction_attempted: 0, extraction_parsed: 0, extraction_with_supported_price: 0,
+    verification_attempted: 0, verification_succeeded: 0, cache_hit: 0, official_coverage_ready: 0,
+    official_extraction_attempted: 0, official_verification_attempted: 0, verified: 0, published: 0,
+  };
+}
+type FamilyCounts = ReturnType<typeof emptyFamily>;
 
 export class OfferReport {
   private counts: Counts = this.emptyCounts();
+  private families: Partial<Record<ProductFamily, FamilyCounts>> = {};
   private models: Record<string, Usage> = {};
   private errors: Record<string, number> = {};
   private fetchErrors: Record<string, number> = {};
@@ -50,6 +62,7 @@ export class OfferReport {
     this.finish();
     this.cycle = cycle;
     this.counts = this.emptyCounts();
+    this.families = {};
     this.models = {};
     this.errors = {};
     this.fetchErrors = {};
@@ -67,15 +80,44 @@ export class OfferReport {
     this.fetchErrors[code] = (this.fetchErrors[code] ?? 0) + 1;
   }
 
-  model(outcome: ModelOutcome) {
-    const { role, provider, fallback_reason, attempted, error, tokens, product, evidence } = outcome;
+  family(name: ProductFamily) {
     this.work = true;
-    const stats = this.models[provider] ??= { attempted: 0, succeeded: 0, tokens: 0, unknown_tokens: 0 };
+    return this.families[name] ??= emptyFamily();
+  }
+
+  prefilter(name: ProductFamily, reasons: string[]) {
+    const stats = this.family(name);
+    stats.discovered++;
+    for (const reason of new Set(reasons)) {
+      const rejected = stats.prefilter_rejected_by_reason;
+      rejected[reason] = (rejected[reason] ?? 0) + 1;
+    }
+  }
+
+  model(outcome: ModelOutcome) {
+    const { role, provider, fallback_reason, attempted, error, tokens, product, evidence, family, field, parsed, supported_price } = outcome;
+    this.work = true;
+    const stats = this.models[provider] ??= { attempted: 0, succeeded: 0, tokens: 0, unknown_tokens: 0, error_tokens: 0, success_tokens: 0 };
     if (attempted) {
       stats.attempted++;
       if (!error) stats.succeeded++;
       if (tokens === null) stats.unknown_tokens++;
-      else stats.tokens += tokens;
+      else {
+        stats.tokens += tokens;
+        stats[error ? 'error_tokens' : 'success_tokens'] += tokens;
+      }
+      if (family) {
+        const counts = this.family(family);
+        if (evidence === 'official') counts[role === 'verification' ? 'official_verification_attempted' : 'official_extraction_attempted']++;
+        else if (role === 'extraction') {
+          counts.extraction_attempted++;
+          if (parsed) counts.extraction_parsed++;
+          if (supported_price) counts.extraction_with_supported_price++;
+        } else {
+          counts.verification_attempted++;
+          if (!error) counts.verification_succeeded++;
+        }
+      }
     }
     if (error) this.errors[error] = (this.errors[error] ?? 0) + 1;
     if (role === 'extraction') {
@@ -85,12 +127,12 @@ export class OfferReport {
       if (attempted) this.verification = provider;
       this.verificationReason = fallback_reason ?? this.verificationReason;
     }
-    this.append('outcomes.jsonl', { type: 'model_call', role, provider, fallback_reason, attempted, error, tokens, product, evidence,
+    this.append('outcomes.jsonl', { type: 'model_call', role, provider, fallback_reason, attempted, error, tokens, product, evidence, family, field, parsed, supported_price,
       ...(role === 'verification' ? { verification_provider: verificationProvider(provider), verification_reason: fallback_reason } : {}) });
   }
 
-  product(product: string, extracted: boolean, gates: string[]) {
-    this.append('outcomes.jsonl', { type: 'product', product, extracted, gates });
+  product(product: string, extracted: boolean, gates: string[], family?: ProductFamily) {
+    this.append('outcomes.jsonl', { type: 'product', product, family, extracted, gates });
   }
 
   private summary() {
@@ -98,7 +140,7 @@ export class OfferReport {
     return { cycle_id: 'offers:' + this.run + ':' + this.cycle, ...this.counts, provider: this.provider,
       fallback_reason: this.fallback, verification_provider: verificationProvider(this.verification),
       verification_reason: this.verificationReason, providers: structuredClone(this.models), provider_errors: { ...this.errors },
-      fetch_errors: { ...this.fetchErrors },
+      fetch_errors: { ...this.fetchErrors }, product_families: structuredClone(this.families),
       codex_calls_attempted: this.models[CODEX_MODEL]?.attempted ?? 0, codex_calls_succeeded: this.models[CODEX_MODEL]?.succeeded ?? 0,
       calls_attempted: totals.reduce((sum, row) => sum + row.attempted, 0),
       total_tokens_reported: totals.reduce((sum, row) => sum + row.tokens, 0) };

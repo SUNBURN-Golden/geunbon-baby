@@ -23,7 +23,7 @@ export async function supplyStatus(db: D1Database, env: SupplyConfig, nowMs = Da
   if (!metrics) throw new Error('Supply metrics unavailable');
   const thresholds = supplyThresholds(env);
   const alerts = evaluateSupplyAlerts(metrics, thresholds, nowMs);
-  const status = { as_of: now, ...metrics, thresholds, alerts };
+  const status = { as_of: now, ...metrics, thresholds, alerts, supply: !metrics.live_deals ? 'empty' : alerts.low_supply ? 'low' : 'available' };
   if (Object.values(alerts).some(Boolean)) {
     console.warn(JSON.stringify({ event: 'deal_supply_alert', ...status }));
   }

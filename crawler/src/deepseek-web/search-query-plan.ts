@@ -1,12 +1,12 @@
 import { catalogSearchUrls, loadGeunbonCatalog, nextCatalogSearch } from './catalog';
-import type { DeepSeekWebConfig, RunMemory } from './types';
+import type { RunMemory } from './types';
 import { isPangpangListingUrl } from './listing-discovery';
 
 export function rememberSearchHints(memory: RunMemory, hints: string[]) {
   memory.next_search_hints = [...new Set(hints)].slice(0, catalogSearchUrls(loadGeunbonCatalog()).length);
 }
 
-export function pickNextPublicSearchUrl(memory: RunMemory, _config: DeepSeekWebConfig): string | null {
+export function pickNextPublicSearchUrl(memory: RunMemory): string | null {
   const catalog = loadGeunbonCatalog();
   const picked = nextCatalogSearch(catalog, memory.catalog_search_cursor ?? 0);
   if (!picked) return null;

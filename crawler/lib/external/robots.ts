@@ -16,7 +16,10 @@ export type Robots = { denyAll: boolean; rules: RobotsRule[] };
 export const ALLOW_ALL: Robots = { denyAll: false, rules: [] };
 export const DENY_ALL: Robots = { denyAll: true, rules: [] };
 
-export const isDeniedHost = (host: string) => DENIED_HOSTS.some(denied => host === denied || host.endsWith(`.${denied}`));
+export const isDeniedHost = (host: string) => {
+  const normalized = host.toLowerCase().replace(/\.$/, '');
+  return DENIED_HOSTS.some(denied => normalized === denied || normalized.endsWith(`.${denied}`));
+};
 
 export function isHardBlockedPath(pathname: string): boolean {
   const variants = new Set<string>();
@@ -47,27 +50,46 @@ export function parseRobots(content: string, agent = USER_AGENT_TOKEN): Robots {
     } else if (field === 'allow' || field === 'disallow') {
       collecting = false;
       // 빈 Disallow는 "전부 허용"이므로 규칙으로 남기지 않는다.
-      if (current && value) current.rules.push({ allow: field === 'allow', pattern: value });
+      if (current && value) current.rules.push({ allow: field === 'allow', pattern: robotsPath(value) });
     } else collecting = false;
   }
-  const named = groups.filter(group => group.agents.some(name => name !== '*' && agent.toLowerCase().includes(name)));
+  const named = groups.filter(group => group.agents.some(name => name && name !== '*' && agent.toLowerCase().includes(name)));
   const chosen = named.length ? named : groups.filter(group => group.agents.includes('*'));
   return { denyAll: false, rules: chosen.flatMap(group => group.rules) };
+}
+
+// Match encoded and literal Korean text, preserving reserved octets (e.g. %2F).
+function robotsPath(value: string) {
+  return value.replace(/[^\x00-\x7f]+/gu, encodeURIComponent).replace(/%[a-f\d]{2}/gi, encoded => {
+    const char = String.fromCharCode(parseInt(encoded.slice(1), 16));
+    return /[a-z\d._~-]/i.test(char) ? char : encoded.toUpperCase();
+  });
 }
 
 function patternMatches(pattern: string, target: string): boolean {
   const anchored = pattern.endsWith('$');
   const body = anchored ? pattern.slice(0, -1) : pattern;
-  const source = body.split('*').map(part => part.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*');
-  return new RegExp(`^${source}${anchored ? '$' : ''}`).test(target);
+  const [first, ...parts] = body.split('*');
+  if (!target.startsWith(first)) return false;
+  if (!parts.length) return !anchored || first === target;
+  // Avoid regex backtracking on wildcard-heavy rules from untrusted origins.
+  const tail = anchored ? parts.pop()! : '';
+  let cursor = first.length;
+  for (const part of parts) {
+    const found = target.indexOf(part, cursor);
+    if (found === -1) return false;
+    cursor = found + part.length;
+  }
+  return target.endsWith(tail) && cursor <= target.length - tail.length;
 }
 
 // 가장 긴 패턴이 이기고, 길이가 같으면 Allow가 이긴다.
 export function robotsAllows(robots: Robots, pathAndQuery: string): boolean {
   if (robots.denyAll) return false;
+  const target = robotsPath(pathAndQuery);
   let best: RobotsRule | null = null;
   for (const rule of robots.rules) {
-    if (!patternMatches(rule.pattern, pathAndQuery)) continue;
+    if (!patternMatches(rule.pattern, target)) continue;
     if (!best || rule.pattern.length > best.pattern.length || (rule.pattern.length === best.pattern.length && rule.allow)) best = rule;
   }
   return best ? best.allow : true;

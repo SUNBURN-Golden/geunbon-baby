@@ -1,0 +1,66 @@
+import { hasLabeledPrice, identityToken, isSocialOfferHost, offerSourceClosed, purchaseListingPeriod, purchaseListingUrl,
+  writtenOfferTiming, type PurchaseLinkEvidence } from '../../../shared/deal-price-evidence';
+import type { OfferCategory } from '../../../shared/verified-offer';
+import { kstWeek } from '../../lib/kst';
+import { offerCampaign, offerClueFailures, type CatalogSnapshot, type ProductRegion } from './evidence';
+
+export type ProductFamily = OfferCategory | 'mobile' | 'bundle' | 'other';
+const families: [ProductFamily, RegExp][] = [
+  ['mobile', /모빌|\b(?:baby|crib|nursery|musical)\s+mobile\b/i],
+  ['play_gym', /(?:아기|베이비|신생아)?\s*체육관|플레이\s*짐|\b(?:play|baby)\s*gym\b/i],
+  ['carrier', /아기\s*띠|힙\s*시트|\b(?:baby\s*carrier|hip\s*seat)\b/i],
+  ['bouncer', /바운서|\bbouncer\b/i],
+  ['high_chair', /하이\s*체어|트립\s*트랩|\b(?:tripp\s*trapp|high\s*chair)\b/i],
+  ['car_seat', /카\s*시트|\bcar\s*seat\b/i],
+  ['stroller', /유모차|유아차|\b(?:stroller|pushchair|pram)\b/i],
+];
+const excluded = /세제|립\s*밤|클렌저|클렌져|오일|로션|물티슈|기저귀|분유|일반\s*장난감|detergent|lip\s*balm|cleanser|baby\s*oil/i;
+const accessory = /커버|거치대|컵홀더|라이너|쿠션|발판|트레이|어댑터|액세서리|악세서리|전용\s*가방|장난감|완구|\b(?:covers?|holders?|liners?|toys?|accessor(?:y|ies))\b/i;
+const bundle = /번들|패키지|세트|묶음|본품\s*포함|\bbundle\b|\s\+\s/i;
+const productTitle = (region: ProductRegion) => (region.title || region.text.split('\n')[0]).normalize('NFKC');
+
+// A parent's frontier category or a brand in a seller footer cannot establish
+// product identity. Use the visible title, then exact catalog/model fields.
+export function productFamily(region: ProductRegion, catalog: CatalogSnapshot | null): ProductFamily {
+  const title = productTitle(region);
+  const fields = region.text.split('\n').filter(line => /^(?:브랜드|모델명?|상품명|brand|model|product)\s*[:：]/i.test(line));
+  const product = [title, ...fields].join('\n');
+  const named = families.find(([, pattern]) => pattern.test(product))?.[0];
+  const token = identityToken(product);
+  const match = catalog?.models.find(row => token.includes(identityToken(row.brand)) && token.includes(identityToken(row.name)));
+  const family = named ?? match?.category;
+  if (!family) return 'other';
+  return bundle.test(title) ? 'bundle' : family;
+}
+
+export function admissionGates(region: ProductRegion, catalog: CatalogSnapshot | null, now: number,
+  proof?: PurchaseLinkEvidence, purchaseFailure?: string) {
+  const linked = !!proof || !!purchaseFailure;
+  const family = productFamily(region, catalog);
+  const title = productTitle(region);
+  const gates = new Set<string>();
+  if (excluded.test(title) || family === 'other') gates.add('non_target_product');
+  if (accessory.test(title) && !/본품\s*포함|본품\s*\+/.test(title)) gates.add('accessory_only');
+  if (family === 'bundle' && /\[항목\]|구성품\s*(?:가격|단가)/.test(region.text) &&
+      !/^(?:전체|총액|세트|묶음|번들)\s*(?:공구가|판매가|공동구매가)/m.test(region.text)) gates.add('bundle_total_missing');
+  if (!offerCampaign(region) && !proof) gates.add('no_campaign');
+  const observed = new Date(now).toISOString();
+  const timing = writtenOfferTiming(region.text, observed);
+  const clues = offerClueFailures(region.text, timing);
+  if (clues.includes('missing_offer_price')) gates.add('missing_offer_price');
+  else if (purchaseListingUrl(region.source) && !region.sellers.some(url =>
+    new URL(url).origin !== new URL(region.source).origin && !isSocialOfferHost(new URL(url).hostname))) gates.add('purchase_link_missing');
+  if (linked && !hasLabeledPrice(region.text, true)) gates.add('missing_list_price');
+  const deadline = proof && purchaseListingPeriod(proof.listing)?.timestamp;
+  if (clues.includes('missing_deadline') && !deadline) gates.add('missing_deadline');
+  if (deadline && timing.ends.some(at => at !== deadline)) gates.add('deadline_disagreement');
+  if (purchaseFailure) gates.add(purchaseFailure);
+  if (purchaseListingUrl(region.source) && region.text.replace(/^\[상품\] /, '').trim() === title) gates.add('title_only');
+  const listing = proof?.listing.text ?? '';
+  const starts = proof ? [...timing.starts, ...writtenOfferTiming(listing, observed).starts] : timing.starts;
+  if (region.badge?.value === 'closed' || offerSourceClosed(region.text) || offerSourceClosed(listing) ||
+    deadline && Date.parse(deadline) < now || timing.ends.some(at => Date.parse(at) < now)) gates.add('ended');
+  if (starts.some(at => Date.parse(at) >= kstWeek(now).end) || /다음\s*주\s*(?:시작|오픈)/.test(region.text + '\n' + listing)) gates.add('future_week');
+  if (region.truncated) gates.add('capture_truncated');
+  return [...gates];
+}

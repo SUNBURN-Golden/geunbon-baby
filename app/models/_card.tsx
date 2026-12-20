@@ -1,3 +1,4 @@
+import { publicName } from '../../lib/public-name';
 import Link from 'next/link';
 import { money } from '../../lib/data';
 import { showStrike, type ModelCardData } from '../../lib/model-cards';
@@ -5,7 +6,7 @@ import { modelIllustration } from '../../lib/model-illustrations';
 import { siteCopy } from '../../lib/site-copy';
 
 export function ModelCard({ card }: { card: ModelCardData }) {
-  const displayName = `${card.brand} ${card.name}`;
+  const displayName = publicName(`${card.brand} ${card.name}`);
   const art = modelIllustration(card.id);
   const official = money(card.official_price);
   // Static square SVGs from public/; no image optimizer. Models without art render no <img> at all.
@@ -14,7 +15,7 @@ export function ModelCard({ card }: { card: ModelCardData }) {
   return (
     <Link className="model-card" href={`/models/${card.id}`}>
       <div className={`model-art${art ? ' model-art-line' : ''}`}>
-        {image ?? <span className="model-art-mark" aria-hidden="true">{[...card.brand][0]}</span>}
+        {image ?? <span className="model-art-mark" aria-hidden="true">{[...displayName][0]}</span>}
       </div>
       <h2 className="model-name">{displayName}</h2>
       <div className="model-prices">

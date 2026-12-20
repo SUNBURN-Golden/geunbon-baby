@@ -1,3 +1,5 @@
+import { storageDiagnostic } from '../storage-guard.mjs';
+import { refreshSeedCounts } from './schedule-seeds';
 import { safeReason } from '../collector-bootstrap.mjs';
 import { invocation, jobEvent, publish, safeCounts, type Invocation, type Counts } from './collector-events';
 import { engineSnapshot, collectCounts } from './collector-measurements';
@@ -10,8 +12,8 @@ import { ScheduleState, type LogicalRun } from './schedule-state';
 import { CollectorStore, requireThat } from './store';
 export type JobResult={status:'succeeded'|'partial_failure'|'disabled';reason:string;output?:unknown;counts?:Record<string,number>};
 export type JobAdapter={enabled:boolean;start?:(slot:{kind:string;at:string;data?:Record<string,unknown>})=>string;seed?:(id:string)=>void;resume?:(id:string)=>string;run:(id?:string,callId?:string)=>Promise<unknown>;result?:(output:unknown)=>JobResult;preview?:()=>Promise<unknown>|unknown};
-export type JobDefinition={profileId?:string;create:(offline?:boolean)=>JobAdapter;output?:(id:string)=>unknown};
-export type JobOptions={source?:'manual'|'scheduled';resumeId?:string;dryRun?:boolean;lock?:RunLockOptions;log?:(line:string)=>void;fault?:(point:string)=>void;context?:Invocation;output?:(line:string)=>void;onCall?:(id:string|null)=>void};
+export type JobDefinition={frontier?:boolean;profileId?:string;create:(offline?:boolean)=>JobAdapter;output?:(id:string)=>unknown};
+export type JobOptions={catchUpGraceMs?:number;source?:'manual'|'scheduled';resumeId?:string;dryRun?:boolean;lock?:RunLockOptions;log?:(line:string)=>void;fault?:(point:string)=>void;context?:Invocation;output?:(line:string)=>void;onCall?:(id:string|null)=>void};
 export type InvocationResult={outcome:string;reason:string;run_id?:string;output?:unknown};
 export async function runCollectorJob(store:CollectorStore,schedule:JobSchedule,definition:JobDefinition,options:JobOptions={}):Promise<InvocationResult>{
   const context=options.context??invocation(schedule.job,options.source??'manual',store.now());
@@ -23,6 +25,10 @@ export async function runCollectorJob(store:CollectorStore,schedule:JobSchedule,
   options.onCall?.(callId);
   const emit=(event:string,outcome:string,reason:string)=>{try{log(`collector_${event} at=${kstTime(store.now())} job=${schedule.job} call_id=${callId} source=${source} outcome=${outcome} reason=${safeReason(reason)}`);}catch{publish({schema_version:1,event:'diagnostic',generated_at:new Date(store.now()).toISOString(),reason:'result_publish_failed'},options.output);}};
   emit('start','running','started');
+  const reportStorage=(error:unknown)=>{
+    const detail=storageDiagnostic(error);
+    if(detail)log(`collector_storage_error job=${schedule.job} call_id=${callId} ${detail}`);
+  };
   let lock;
   let logical:LogicalRun|undefined,called=false;
   try{lock=await acquireRunLockWithRetry(store,'crawl',options.lock);}
@@ -42,11 +48,15 @@ export async function runCollectorJob(store:CollectorStore,schedule:JobSchedule,
     else if(Object.keys(counts).length)measured={engine:null,invocation:counts};
     measured={engine:safeCounts(measured.engine),invocation:safeCounts(measured.invocation)};
     if(!called)call('skip');state.endCall(callId,outcome,reason,measured);
-    try{state.writeSummary(schedule.job);}catch{emit('status_error','failed','summary_write_failed');}
+    if (definition.frontier && measured.invocation?.frontier_seeds) refreshSeedCounts(store, callId);
+    try{state.writeSummary(schedule.job,'finish');}catch(error){reportStorage(error);emit('status_error','failed','summary_write_failed');}
     publishResult(outcome,reason,output);emit('end',outcome,reason);
     return {outcome,reason,...(logical?.engine_id?{run_id:logical.engine_id}:{}),...(output!==undefined?{output}:{})};
   };
   try{
+    // A catch-up pass may have waited for a live cron owner across a slot boundary.
+    if (options.catchUpGraceMs && store.now()-dueSlots(schedule,store.now())!.target < options.catchUpGraceMs)
+      return finish('skipped','cron_grace');
     // The lock proves there is no surviving crawler owner. Leases remain untouched.
     for(const recovered of state.recoverCalls(schedule.job)){
       const previous=invocation(schedule.job,recovered.source,recovered.started_at);previous.call_id=recovered.id as typeof previous.call_id;
@@ -108,6 +118,10 @@ export async function runCollectorJob(store:CollectorStore,schedule:JobSchedule,
       }
     }
     call('skip');
+    if (!profile && (logical.engine_id || logical.engine_key || logical.engine_origin || logical.seeded ||
+        logical.reason !== 'claimed' && logical.status === 'intent')) {
+      state.update(logical.id,'halted','owner_gone');return finish('halted','owner_gone');
+    }
     if(!profile&&logical.status!=='intent'){
       state.update(logical.id,'interrupted','owner_gone');return finish('interrupted','owner_gone');
     }
@@ -129,7 +143,11 @@ export async function runCollectorJob(store:CollectorStore,schedule:JobSchedule,
     }
     const adapter=definition.create();
     if(!adapter.enabled&&!logical.engine_id){state.update(logical.id,'disabled','sources_disabled',null,store.now());return finish('disabled','sources_disabled',{state:'finished',enabled:false});}
-    const resuming=!!logical.engine_id;call(resuming?'resume':'new');state.writeSummary(schedule.job);
+    const resuming=!!logical.engine_id;call(resuming?'resume':'new');state.writeSummary(schedule.job,'claim');
+    if (definition.frontier) {
+      const missed = logical.target_slot !== null ? dueSlots(schedule,store.now(),logical.target_slot) : undefined;
+      logical=state.bindFrontier(logical, missed);
+    }
     if(profile&&!logical.engine_id){
       const at=logical.target_slot===null?logical.id:new Date(logical.target_slot).toISOString();
       options.fault?.('before_engine_start');
@@ -165,10 +183,11 @@ export async function runCollectorJob(store:CollectorStore,schedule:JobSchedule,
     const result=adapter.result!(output);state.update(logical.id,result.status,safeReason(result.reason),null,store.now());options.fault?.('after_result');
     return finish(result.status,safeReason(result.reason),result.output??output,result.counts);
   }catch(error){
+    reportStorage(error);
     let recorded=true;
     try{if(!called)call('skip');state.endCall(callId,'failed','execution_error');}catch{recorded=false;}
     // Keep intents and engine ownership for deterministic recovery; do not turn errors into successes.
-    try{if(logical&&!definition.profileId&&state.get(logical.id).status==='running')state.update(logical.id,'interrupted','execution_error');state.writeSummary(schedule.job);}catch{emit('status_error','failed','summary_write_failed');}
+    try{if(logical&&!definition.profileId&&state.get(logical.id).status==='running')state.update(logical.id,'interrupted','execution_error');state.writeSummary(schedule.job,'finish');}catch(summaryError){reportStorage(summaryError);emit('status_error','failed','summary_write_failed');}
     publishResult('failed',recorded?'execution_error':'call_history_unavailable');emit('end','failed',recorded?'execution_error':'call_history_unavailable');throw error;
   }finally{options.onCall?.(null);lock.lock.release();}
 }

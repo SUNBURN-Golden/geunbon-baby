@@ -17,7 +17,10 @@ const dns = vi.mocked(lookup as (host: string, options: LookupAllOptions) => Pro
 test('pins configured egress for public pages and the service catalog', async () => {
   const f = temporaryOfferStore(Date.now);
   vi.stubEnv('COLLECTOR_TRUSTED_EGRESS_CIDRS', '198.18.0.0/15');
-  const request = vi.fn(async (url: URL, _address: string) => body(url));
+  const request = vi.fn(async (url: URL, address: string) => {
+    expect(address).toBe('198.18.0.1');
+    return body(url);
+  });
   const url = 'https://seller.example.com/deal';
   const catalog = 'https://catalog.example.com/api/v1/models';
   dns.mockResolvedValue([{ address: '198.18.0.1', family: 4 }]);

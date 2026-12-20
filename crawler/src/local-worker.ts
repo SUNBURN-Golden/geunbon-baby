@@ -1,3 +1,4 @@
+import { StorageError, storageDiagnostic } from '../storage-guard.mjs';
 import { bootstrap, envelope, publish } from '../collector-bootstrap.mjs';
 import cronSchedule from '../pm2-cron.cjs';
 import type { Invocation } from './collector-events';
@@ -7,6 +8,7 @@ import { loadSchedule, JOBS, type CollectionJob } from './collection-schedule';
 import { runCollectorJob } from './collector-job';
 import { jobDefinition } from './collector-runners';
 import { ScheduleWorker } from './schedule-worker';
+import { runCatchUpLoop } from './catch-up-loop';
 import { runCatchUp, type CatchUpJobState } from './catch-up';
 import { MissingFieldRunner, EXPLORER_RUN_ID } from './missing-field/runner';
 import { basename, dirname, resolve } from 'node:path';
@@ -34,10 +36,10 @@ export async function main(context?:Invocation){
   if(['serve','schedule','discover','collect','backfill-engine','discover-sources','explore-missing','catch-up'].includes(command))requireThat(process.platform==='linux','linux_required');
   if(command==='schedule'||command==='explore-missing'||command==='collect'||command==='discover-sources'||command==='backfill-engine'||command==='catch-up'||command==='failures'&&args[1]==='retry'){
     requireThat(process.env.COLLECTOR_DB,'engine_paths_required');
-    externalDirectory(dirname(process.env.COLLECTOR_DB!));
+    externalDirectory(dirname(process.env.COLLECTOR_DB!), process.cwd(), 'database');
     if(['schedule','collect','catch-up'].includes(command)){requireThat(process.env.COLLECTOR_RAW_DIR,'engine_paths_required');externalDirectory(process.env.COLLECTOR_RAW_DIR!);}
   }
-  if(['engine-status','failures','dedup-audit','source-candidates','missing-fields','missing-field-actions','missing-field-metrics'].includes(command)){requireThat(process.env.COLLECTOR_DB,'engine_paths_required');externalDirectory(dirname(process.env.COLLECTOR_DB!));}
+  if(['engine-status','failures','dedup-audit','source-candidates','missing-fields','missing-field-actions','missing-field-metrics'].includes(command)){requireThat(process.env.COLLECTOR_DB,'engine_paths_required');externalDirectory(dirname(process.env.COLLECTOR_DB!), process.cwd(), 'database');}
   const auth={intakeToken:process.env.COLLECTOR_INTAKE_TOKEN??'',reviewToken:process.env.COLLECTOR_REVIEW_TOKEN??'',extensionOrigin:process.env.COLLECTOR_EXTENSION_ORIGIN??'',host:'127.0.0.1:4318'};
   if(command==='serve')requireThat(auth.intakeToken.length>=24&&auth.reviewToken.length>=24&&auth.intakeToken!==auth.reviewToken&&/^chrome-extension:\/\/[a-p]{32}$/.test(auth.extensionOrigin),'local_auth_config');
   const store=new CollectorStore(resolve(process.env.COLLECTOR_DB??'crawler/.cache/collector.sqlite'),settings);
@@ -53,7 +55,8 @@ export async function main(context?:Invocation){
     const onSigint=()=>stop('SIGINT'),onSigterm=()=>stop('SIGTERM');
     process.once('SIGINT',onSigint);process.once('SIGTERM',onSigterm);
     try{
-      const result=await runCatchUp(store,{signal:controller.signal,trusted,onJob:state=>{current=state;}});
+      const run = args.includes('--loop') ? runCatchUpLoop : runCatchUp;
+      const result=await run(store,{signal:controller.signal,trusted,onJob:state=>{current=state;}});
       if(context){context.completed=true;publish(envelope(context,'service_stop',Date.now(),{outcome:result.outcome,reason:result.reason}));}
     } finally {
       process.removeListener('SIGINT',onSigint);process.removeListener('SIGTERM',onSigterm);
@@ -123,7 +126,7 @@ export async function main(context?:Invocation){
         console.log(JSON.stringify(store.db.prepare('SELECT id,run_id,stage,item_key,reason,attempts,retryable,next_retry_at,first_at,last_at FROM engine_failures ORDER BY last_at').all()));return;
       }
       requireThat(process.env.COLLECTOR_DB,'engine_paths_required');
-      externalDirectory(dirname(process.env.COLLECTOR_DB!));
+      externalDirectory(dirname(process.env.COLLECTOR_DB!), process.cwd(), 'database');
       const scheduler=new Scheduler(store,(u,m,_trusted,opts)=>pinnedRequest(u,m,trusted,opts));
       if(command==='failures'&&args[1]==='retry'){
         requireThat(args[2],'command');
@@ -162,6 +165,8 @@ export async function main(context?:Invocation){
 if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href){void bootstrap(process.argv.slice(2),async()=>({main,collectorFailure}));}
 
 export function collectorFailure(error: unknown): string {
+  if (error instanceof StorageError && storageDiagnostic(error))
+    return `collector_failed code=${error.message === 'unsafe_file' ? 'unsafe_file' : 'unsafe_directory'} ${storageDiagnostic(error)}`;
   const known=error instanceof CollectorError&&['run_locked','run_lock_unreadable','run_lock_unverifiable','unsafe_file','unsafe_directory','database_corrupt','sqlite_runtime_unsafe','local_auth_config','engine_paths_required'].includes(error.code);
   const detail=known?error.detail??{}:{};
   const fields:string[]=[];

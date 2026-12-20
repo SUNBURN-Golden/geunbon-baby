@@ -81,7 +81,10 @@ export async function siteProbe(legacy: boolean, send: typeof fetch = fetch) {
     const home = await probe(origin + '/', legacy ? 'text/html' : 'application/json', {}, send);
     if (legacy ? !home.trim() : JSON.parse(home)?.ok !== true) return false;
     const deals = JSON.parse(await probe(origin + '/api/v1/deals?limit=5', 'application/json', {}, send));
-    return Array.isArray(deals?.data) && (deals.next_cursor === null || typeof deals.next_cursor === 'string');
+    if (!Array.isArray(deals?.data) || !(deals.next_cursor === null || typeof deals.next_cursor === 'string')) return false;
+    // This endpoint includes history. Only an empty response proves absence.
+    if (!deals.data.length) console.warn(JSON.stringify({ event: 'deal_supply_alert', site: 'available', supply: 'empty' }));
+    return true;
   } catch {
     return false;
   }

@@ -1,3 +1,5 @@
+import { publicName } from '../../../lib/public-name';
+import { requestNow } from '../../../lib/request-time';
 import { cache } from 'react';
 import { modelMetadata } from '../../../lib/detail-metadata';
 import { AlertForm } from '../../_alert-form';
@@ -22,8 +24,7 @@ export async function generateMetadata({ params }: { params: Promise<{ id: strin
 }
 
 export default async function Detail({ params, searchParams = Promise.resolve({}) }: { params: Promise<{ id: string }>; searchParams?: Promise<DealPageSearch & AlertSearch & { configuration?: string | string[]; prices?: string | string[] }> }) {
-  // eslint-disable-next-line react-hooks/purity -- Dynamic Server Component captures request time once for all deal statuses.
-  const nowMs = Date.now();
+  const nowMs = requestNow();
   const { id } = await params; const db = environment().DB;
   const query = await searchParams;
   const path = `/models/${encodeURIComponent(id)}`;
@@ -56,8 +57,8 @@ export default async function Detail({ params, searchParams = Promise.resolve({}
   const current = summaries.get(id)!;
   return (
     <main className="page public-page">
-      <p className="eyebrow">{`${m.brand} / ${categories[m.category]}`}</p>
-      <h1>{m.name}</h1>
+      <p className="eyebrow">{`${publicName(m.brand, '브랜드')} / ${categories[m.category]}`}</p>
+      <h1>{publicName(m.name)}</h1>
       <p className="lead">{siteCopy.modelLead}</p>
       <div className="notice">{siteCopy.comparisonNotice}</div>
       <div className="comparison">
@@ -71,7 +72,7 @@ export default async function Detail({ params, searchParams = Promise.resolve({}
           <p className="eyebrow">02 / OFFICIAL</p>
           <h2>{siteCopy.officialPrice}</h2>
           <h3>{money(displayableOfficialPrice(m))}</h3>
-          <p>{m.importer}</p>
+          <p>{publicName(m.importer, '')}</p>
           <p className="muted">{m.checked} · {verificationLabel(m.verify_level)}</p>
           {m.source_url && <a href={m.source_url} target="_blank" rel="noopener noreferrer">{siteCopy.officialSource}</a>}
           <p className="muted">{siteCopy.officialSourceNotice}</p>

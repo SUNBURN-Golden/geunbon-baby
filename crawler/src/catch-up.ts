@@ -45,6 +45,8 @@ export async function runCatchUp(store: CollectorStore, options: CatchUpOptions)
 
   try {
     pruneScheduleCalls(store, store.now());
+    let failed = false;
+    const graceMs = (cronSchedule.graceMinutes() + 1) * 60_000;
 
     for (const schedule of schedules) {
       if (options.signal.aborted) break;
@@ -56,6 +58,7 @@ export async function runCatchUp(store: CollectorStore, options: CatchUpOptions)
         : undefined;
 
       if (!active && !due) continue;
+      if (at - dueSlots(schedule, at)!.target < graceMs) continue;
 
       // An existing parked/halted logical run already records its own reason;
       // do not create a duplicate call for it.
@@ -81,7 +84,7 @@ export async function runCatchUp(store: CollectorStore, options: CatchUpOptions)
           store,
           schedule,
           jobDefinition(store, schedule.job, options.trusted, { pm2Job: true }),
-          { source: 'scheduled', lock: { cronSignal: options.signal },
+          { source: 'scheduled', catchUpGraceMs: graceMs, lock: { cronSignal: options.signal },
             onCall: id => { if (id) { callId = id; options.onJob({ job: schedule.job, callId: id, finished: false }); } } },
         );
         options.onJob({ job: schedule.job, callId, finished: true });
@@ -90,14 +93,19 @@ export async function runCatchUp(store: CollectorStore, options: CatchUpOptions)
         result = { outcome: 'failed', reason: 'execution_error' };
       }
 
-      // Report the run that was actually resumed when one existed; otherwise
-      // report the missed-slot range that was claimed.
-      publish(catchUpEvent(store.now(), { job: schedule.job, due: active ? undefined : due, active, result, callId }),
+      if (['failed','partial_failure','halted','exhausted','interrupted'].includes(result.outcome)) failed = true;
+      // A recovered pre-effect intent may cover a larger batch while retaining
+      // its original immutable slot and ID. Report the range actually covered.
+      const range = active && store.db.prepare('SELECT target_slot,slot_count FROM collection_schedule_batches WHERE run_id=?')
+        .get(active.id) as { target_slot:number; slot_count:number } | undefined;
+      publish(catchUpEvent(store.now(), { job: schedule.job, due: active ? undefined : due,
+        active: active && range ? { ...active, ...range } : active, result, callId }),
         line => console.log(line));
     }
     return options.signal.aborted
       ? { outcome: 'interrupted', reason: 'shutdown' }
-      : { outcome: 'succeeded', reason: 'completed' };
+      : failed ? { outcome: 'partial_failure', reason: 'execution_error' }
+        : { outcome: 'succeeded', reason: 'completed' };
   } finally {
     lock.lock.release();
   }

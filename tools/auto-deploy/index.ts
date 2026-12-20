@@ -46,6 +46,8 @@ async function main() {
       const hash = createHash('sha256').update(readFileSync(join(path, 'package-lock.json'))).digest('hex');
       writeFileSync(join(path, 'node_modules/.agamajung-lock'), hash + '\n', { flag: 'wx', mode: 0o600 });
       report('npm_ci');
+      await npm(node, ['run', 'lint'], 'lint_failed');
+      report('lint');
       await npm(node, ['run', 'typecheck'], 'typecheck_failed');
       report('typecheck');
       await npm(node, ['test'], 'tests_failed');

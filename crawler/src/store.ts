@@ -6,7 +6,8 @@ import { reviewScopeValidity, ordered, REVIEW_POLICY_VERSION, type ReviewScopeSn
 import { validateProvenance, linkExtractedInside, type ProvenanceInput } from './evidence-provenance';
 import { axesOf, mergeConflict, conflictAxes, contradictoryAxes, type Axes } from './merge-rules';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
-import { chmodSync, lstatSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
+import { checkedDirectory, checkedFile } from '../storage-guard.mjs';
+import { chmodSync, lstatSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { STATUSES } from '../../shared/collection-schema';
@@ -41,12 +42,10 @@ export class CollectorStore {
     if (!sqliteRuntimeSafe(sqliteVersion)) throw new CollectorError('sqlite_runtime_unsafe',500,{sqlite:sqliteVersion,node:process.versions.node});
     validateConfig(settings); process.umask(0o077);
     const dir = dirname(resolve(file));
-    mkdirSync(dir,{recursive:true,mode:0o700});
-    requireThat(realpathSync(dir) === dir && !lstatSync(dir).isSymbolicLink() && (lstatSync(dir).mode&0o077)===0,'unsafe_directory');
+    checkedDirectory(dir, 'database');
     for (const suffix of ['', '-wal', '-shm', '-journal']) {
       if (suffix) this.fault(`aux_check:${suffix}`);
-      const stat=lstatSync(file+suffix,{throwIfNoEntry:false});
-      if (stat) requireThat(!stat.isSymbolicLink() && stat.isFile() && (stat.mode&0o077)===0,'unsafe_file');
+      checkedFile(file + suffix, 'database');
     }
     // Legacy DB-wide locks are deliberately left untouched, including empty files.
     if (lstatSync(`${file}.lock`,{throwIfNoEntry:false})) console.error('collector_warning legacy_lock_present');
@@ -76,6 +75,7 @@ export class CollectorStore {
       for (const [version, file, objects] of [
         [10, '0010_instagram_research.sql', ['offer_instagram_research', 'offer_instagram_research_pending']],
         [11, '0011_purchase_edges.sql', ['offer_purchase_destinations']],
+        [12, '0012_schedule_seeds.sql', ['collection_schedule_seeds', 'collection_seed_pending', 'collection_schedule_batches', 'collection_schedule_results']],
       ] as const) {
         const installed = () => objects.every(name => schemaObject.get(name));
         if (uv() >= version && installed()) continue;

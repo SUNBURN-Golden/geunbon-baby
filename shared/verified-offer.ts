@@ -39,6 +39,7 @@ export type FailedOffer = OfferIdentity & {
 export type OfferPayload = VerifiedOffer | FailedOffer;
 export type RetailRecheckTarget = {
   id: string; version: number; revision: number; digest: string; needs_hide: boolean; prior: VerifiedOffer;
+  official_expires_at: string;
 };
 export type OfferClaim = {
   action: typeof PROMOTE_OFFER | typeof INVALIDATE_OFFER | typeof CLOSE_OFFER; request_id: string;
@@ -67,6 +68,17 @@ export function offerImage(value: unknown): string | null {
 }
 export const offerText = (value: unknown, max: number): value is string =>
   typeof value === 'string' && value.length > 0 && value.length <= max && filterText(value, max) === value && !value.includes('[redacted]');
+// Hash digits can look like a phone number. Only accept the two locator
+// grammars emitted by the capture code, never arbitrary display text.
+export function offerLocator(value: unknown): value is string {
+  return typeof value === 'string' && (value === 'caption' || /^product:[a-f0-9]{16}:[1-9]\d{0,8}$/.test(value));
+}
+export function offerBadgeLocator(value: unknown, parent: string): value is string {
+  if (offerLocator(parent) && value === parent) return true; // Retail recheck binds the whole region.
+  if (parent === 'caption') return value === 'caption:status';
+  return offerLocator(parent) && typeof value === 'string' && value.startsWith(parent + ':') &&
+    /^(?:product|shared):\d{1,9}:\d{1,9}$/.test(value.slice(parent.length + 1));
+}
 export const providerModel = (value: unknown): value is string => typeof value === 'string' && /^[a-zA-Z0-9_.-]{1,100}$/.test(value);
 export function canonicalOfferJson(value: unknown): string {
   if (Array.isArray(value)) return '[' + value.map(canonicalOfferJson).join(',') + ']';

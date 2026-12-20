@@ -1,0 +1,215 @@
+import { expect, test, vi } from 'vitest';
+import { admissionGates, productFamily } from '../crawler/src/offers/admission';
+import { offerConfig } from '../crawler/src/offers/config';
+import { discoveryLinks, emptyExtraction, offerCampaign, offerClueFailures, prepareProductRegions } from '../crawler/src/offers/evidence';
+import { enqueuePublicSource, retireExcludedSources } from '../crawler/src/offers/frontier';
+import type { ProviderClients } from '../crawler/src/offers/providers';
+import { OfferRunner } from '../crawler/src/offers/runner';
+import { sourceIdentity } from '../crawler/src/offers/source-identity';
+import type { OfferTransport } from '../crawler/src/offers/transport';
+import { assessPriceEvidence, digest, hasLabeledPrice, PRICE_MODELS } from '../shared/deal-price-evidence';
+import { temporaryOfferStore } from './helpers/offer-store';
+import { checkedAt, exampleEvidence, mockReading, offerHtml } from './helpers/verified-deal-prices';
+
+const now = Date.parse(checkedAt);
+const productUrl = 'https://shop.example.com/product/chair/557/category/319/display/1';
+const template = productUrl.slice(0, -1) + '{$js-href}';
+const post = 'https://09pangpang.com/post/927329';
+const sale = '<div><span>공구가</span><span>68,900원</span></div>';
+const end = '<dl><dt>마감일</dt><dd>2026-11-24</dd></dl>';
+const html = (title: string, body = sale + end) => '<main><h1>' + title + '</h1>' + body + '</main>';
+const prepare = (title: string, body?: string) => prepareProductRegions(html(title, body), productUrl)[0];
+
+test.each([
+  ['stroller', '유모차'], ['car_seat', '카시트 2세대'], ['high_chair', '트립트랩 내추럴'],
+  ['bouncer', '바운서'], ['carrier', '아기띠 힙시트'], ['play_gym', '아기체육관'], ['mobile', '모빌'],
+  ['bundle', '유모차 + 카시트 본품 포함 번들'],
+])('uses the product scope for %s and recognizes sibling price and date fields', (family, title) => {
+  const item = prepare(title + ' 공동구매');
+  expect(item.text).toBe('[상품] ' + title + ' 공동구매\n공구가 68,900원\n마감일 2026-11-24');
+  expect(productFamily(item, null)).toBe(family);
+  expect(admissionGates(item, null, now)).toEqual([]);
+});
+
+test('structured captures bind exact labels in the same product to both independent readings', async () => {
+  const html = offerHtml.replace('<p>공구가: 390,000원</p>', '<table><tr><th>공구가:</th><td>390,000원</td></tr></table>')
+    .replace('<p>마감일: 2026년 11월 24일</p>', '<dl><dt>마감일:</dt><dd>2026년 11월 24일</dd></dl>');
+  const [{ text }] = prepareProductRegions(html, productUrl);
+  const evidence = await exampleEvidence(productUrl);
+  expect(text).toEqual(evidence.offer!.source.text);
+  expect(assessPriceEvidence(evidence)).toMatchObject({ outcome: 'verified', facts: { deal_price_krw: 390000 } });
+  const duplicated = text + '\n마감일: 2026년 11월 24일';
+  const reading = mockReading(duplicated, false);
+  evidence.offer!.source = { ...evidence.offer!.source, text: duplicated, hash: await digest(duplicated) };
+  reading.deadline!.start = duplicated.lastIndexOf(reading.deadline!.quote);
+  evidence.offer!.readings[1] = reading;
+  expect(assessPriceEvidence(evidence).outcome).toBe('deadline_disagreement');
+});
+
+test('never joins adjacent products, option rows, shared prices, or unlabeled components', () => {
+  const body = '<article><h2>아기띠 공구</h2><span>공구가</span></article>' +
+    '<article><h2>바운서 공구</h2><span>50,000원</span></article><p data-scope="all-products">공구가 900원</p>';
+  const items = prepareProductRegions(body, productUrl);
+  expect(items).toHaveLength(2);
+  for (const item of items) expect(hasLabeledPrice(item.text)).toBe(false);
+  const table = '<table><tr><td>옵션: A</td><td>공구가</td><td>68,900원</td></tr>' +
+    '<tr><td>옵션: B</td><td>배송비</td><td>2,000원</td></tr></table>';
+  const region = prepare('아기띠 공구', table + end);
+  expect(region.text).toContain('[옵션 행] 옵션: A | 공구가 68,900원\n[옵션 행] 옵션: B | 배송비 | 2,000원');
+  expect(admissionGates(prepare('유모차 번들 공구', '<h2>구성품 가격</h2>' + sale + end), null, now)).toContain('bundle_total_missing');
+  for (const field of ['배송비', '할부', '액세서리']) {
+    expect(hasLabeledPrice(prepare('유모차 공구', sale.replace('공구가', field)).text)).toBe(false);
+  }
+});
+
+test('product siblings retain separate purchase buttons and do not share a reused destination', () => {
+  const link = (url: string) => '<a href="' + url + '">구매하기</a>';
+  const page = '<main><h2>아기띠 공구</h2>' + link(productUrl) + '<h2>바운서 공구</h2>' + link(productUrl + '?sku=B') + '</main>';
+  const items = prepareProductRegions(page, post);
+  expect(items.map(item => item.purchaseLinks)).toEqual([[productUrl], [productUrl + '?sku=B']]);
+  expect(discoveryLinks(page, post).every(item => item.locator.startsWith('link:') && item.relation === 'purchase_discovery')).toBe(true);
+  const ambiguous = prepareProductRegions(page.replace('?sku=B', ''), post);
+  expect(ambiguous.map(item => item.purchaseLinks)).toEqual([[], []]);
+});
+
+test('product numbers, options and campaign identity survive template normalization', () => {
+  for (const path of [template, template.replace('{$js-href}', '%7B%24js-href%7D')])
+    expect(sourceIdentity(path)).toEqual({ url: productUrl, template: true });
+  const values = ['sku', 'variant', 'option_id', 'seller', 'round'].map(key => sourceIdentity(template + '?' + key + '=2')?.url);
+  expect(new Set(values)).toHaveLength(5);
+  expect(values.every(url => url?.startsWith(productUrl + '?'))).toBe(true);
+  expect(sourceIdentity(template.replace('557', '558'))?.url).not.toBe(productUrl);
+  expect(sourceIdentity(template.replace('/chair/', '/seat/'))?.url).not.toBe(productUrl);
+  expect(sourceIdentity(template + '?product_no=558')).toBeNull();
+  expect(sourceIdentity(template + '?product_no=557&product_no=557')).toBeNull();
+  for (const path of [template + '?token=private', template + '?seller=010-1234-5678', template + '?option=private%40example.com',
+    'https://shop.example.com/account?round=4', 'https://shop.example.com/news?seller=example',
+    'https://shop.example.com/product/unknown/display/{$js-href}']) expect(sourceIdentity(path)).toBeNull();
+  const detail = 'https://shop.example.com/product/detail.html';
+  expect(sourceIdentity(detail)).toBeNull();
+  expect(sourceIdentity(detail + '?product_no=42')?.url).toBe(detail + '?product_no=42');
+});
+
+function fixture(pages: Record<string, string | number>) {
+  const f = temporaryOfferStore(() => now);
+  const config = offerConfig();
+  const enqueue = (destination: string) => enqueuePublicSource(f.store, config, { destination, parent: 'https://shop.example.com/',
+    source: new URL(destination).hostname, relation: 'link', locator: 'link:1', depth: 1, category: 'play_gym' });
+  const transport = vi.fn<OfferTransport>(async url => {
+    const page = pages[url] ?? 404;
+    const body = typeof page === 'string' ? page : '';
+    return { status: typeof page === 'number' ? page : 200, finalUrl: url, body, headers: {}, cookies: [], bytes: Buffer.from(body) };
+  });
+  const complete = vi.fn<ProviderClients>(async role => ({
+    model: PRICE_MODELS[role === 'extraction' ? 0 : 1], finish_reason: 'stop', usage: { total_tokens: 3, prompt_tokens: 2, completion_tokens: 1 },
+    content: JSON.stringify({ metadata: emptyExtraction,
+      price_reading: { amount: null, price: null, deadline: null, configuration: null, identity: null } }),
+  }));
+  const runner = new OfferRunner({ ...f, config, origin: 'https://site.example.com', transport, complete, journal: true,
+    site: async () => ({ status: 404, data: null }) });
+  return { ...f, enqueue, runner, transport, complete };
+}
+
+test('one extraction across stored and rediscovered display placeholders, with original provenance retained', async () => {
+  const f = fixture({ [productUrl]: html('트립트랩 공구') });
+  try {
+    f.store.db.prepare("INSERT INTO offer_frontier(url,source,lane,due_at) VALUES (?,'shop.example.com','public',0)").run(template);
+    f.enqueue(template);
+    f.enqueue(template.replace('{$js-href}', '%7B%24js-href%7D'));
+    f.enqueue(productUrl);
+    f.enqueue('https://shop.example.com/product/detail.html');
+    retireExcludedSources(f.store);
+    await f.runner.tick();
+    await f.runner.tick();
+    expect(f.complete.mock.calls.filter(([role]) => role === 'extraction')).toHaveLength(1);
+    expect(f.complete.mock.calls[0][2].family).toBe('high_chair');
+    expect(f.transport.mock.calls.some(([path]) => /js-href|detail\.html/.test(path))).toBe(false);
+    expect(f.store.db.prepare('SELECT url FROM offer_frontier WHERE gone=0').all()).toEqual([{ url: productUrl }]);
+    expect(f.store.db.prepare("SELECT parent FROM offer_discovery_edges WHERE destination=? AND relation='display_alias'").all(productUrl))
+      .toContainEqual({ parent: template });
+  } finally { f.close(); }
+});
+
+test('a template alone cannot originate a request or join a different option, round, seller or origin', async () => {
+  const f = fixture({});
+  try {
+    f.enqueue(template);
+    expect(f.store.db.prepare('SELECT url FROM offer_frontier').all()).toEqual([]);
+    await f.runner.tick();
+    expect(f.transport.mock.calls.some(([url]) => url.startsWith('https://shop.example.com/'))).toBe(false);
+    const different = [productUrl.replace('shop.', 'other.'), productUrl + '?seller=two', productUrl + '?round=2', productUrl + '?option_id=2'];
+    for (const url of different) f.enqueue(url);
+    const aliases = () => f.store.db.prepare("SELECT destination FROM offer_discovery_edges WHERE relation='display_alias'").all();
+    expect(aliases()).toEqual([]);
+    f.enqueue(productUrl);
+    expect(aliases()).toEqual([{ destination: productUrl }]);
+    expect(f.store.db.prepare('SELECT url FROM offer_frontier').all()).toHaveLength(different.length + 1);
+    expect(f.store.db.prepare("SELECT value FROM offer_runtime WHERE key LIKE 'pending_display:%'").all()).toEqual([]);
+  } finally { f.close(); }
+});
+
+test('seller footer, inquiry and registration number cannot contribute campaign or schedule evidence', async () => {
+  const footer = '<div class="xans-layout-footer"><h2>스토케 아기띠</h2>공구문의 · 사업자번호 123-45-67890' + sale + end + '</div>';
+  const page = html('아기띠', footer + '<aside>스토케 공구</aside><div class="recommended">' + sale + '</div>');
+  const item = prepareProductRegions(page, productUrl)[0];
+  expect(item.text).toBe('[상품] 아기띠');
+  expect(offerCampaign({ ...item, text: '공구문의 · 사업자번호 123-45-67890' })).toBe(false);
+  expect(offerClueFailures('공구문의 · 사업자번호 123-45-67890')).toEqual(['missing_offer_price', 'missing_deadline']);
+  const f = fixture({ [productUrl]: page });
+  try {
+    f.enqueue(productUrl);
+    await f.runner.tick();
+    expect(f.complete).not.toHaveBeenCalled();
+  } finally { f.close(); }
+});
+
+test.each([
+  ['세제 공구'], ['립밤 공구'], ['아기띠 전용 커버 공구'], ['클렌저 공구'], ['장난감 공구'], ['베이비 오일 공구'],
+  ['Baby Carrier', '<p>Regular price $60</p><p>New colour</p>'],
+  ['아기띠 공구', sale + '<p>마감일: 수량 소진 시</p>'],
+  ['바운서 공구', sale + '<p>마감일: 2026-11-21</p>'],
+  ['바운서 공구', sale + '<p>공구 시작일: 2026-11-23</p>' + end],
+  ['바운서 공구', sale + '<span class="text-status">종료</span>' + end],
+])('spends no model calls on irrelevant or ineligible product %s', async (title, body?: string) => {
+  const f = fixture({ [productUrl]: html(title, body) });
+  try {
+    f.enqueue(productUrl);
+    await f.runner.tick();
+    expect(f.complete).not.toHaveBeenCalled();
+  } finally { f.close(); }
+});
+
+test.each([['아기띠', 'carrier'], ['바운서', 'bouncer']] as const)('title-only %s is classified before extraction', async (name, family) => {
+  const f = fixture({ [post]: html('허그파파 ' + name + ' 공구', '') });
+  try {
+    f.enqueue(post);
+    await f.runner.tick();
+    expect(f.complete).not.toHaveBeenCalled();
+    expect(f.runner.report!.heartbeat().product_families[family]?.prefilter_rejected_by_reason)
+      .toMatchObject({ title_only: 1, missing_offer_price: 1, missing_deadline: 1 });
+  } finally { f.close(); }
+});
+
+test.each(['success', 'seller', 'different', 'missing_period', 'blocked', 'multiple'] as const)(
+  'Pangpang uses a live, unambiguous product link and seller proof (%s)', async scenario => {
+    const listing = html('아기띠 공구', '<p>@one</p><a href="' + productUrl + '">구매하기</a>');
+    const destination = html(scenario === 'different' ? '바운서 공구' : '아기띠 공구',
+      (scenario === 'seller' ? '<p>@another</p>' : scenario === 'multiple' ? '<p>@one @another</p>' : '<p>@one</p>') +
+      sale + '<p>정가 90,000원</p>' + (scenario === 'missing_period' ? '' : end));
+    const f = fixture({ [post]: listing, [productUrl]: scenario === 'blocked' ? 403 : destination });
+    try {
+      f.enqueue(post);
+      await f.runner.tick();
+      const edge = f.store.db.prepare("SELECT locator FROM offer_discovery_edges WHERE relation='purchase'").get();
+      expect(edge?.locator).toMatch(/^product:[0-9a-f]{16}:1$/);
+      await f.runner.tick();
+      expect(f.complete.mock.calls.filter(([role]) => role === 'extraction')).toHaveLength(scenario === 'success' ? 1 : 0);
+      if (scenario === 'blocked') expect(f.transport.mock.calls.filter(([url]) => url === post || url === productUrl)).toHaveLength(2);
+      else if (scenario !== 'success') {
+        const row = f.store.db.prepare('SELECT failures FROM offer_product_revisions WHERE url=?').get(productUrl);
+        expect(String(row?.failures)).toContain(scenario === 'different' ? 'purchase_product_mismatch' :
+          scenario === 'missing_period' ? 'missing_deadline' : 'purchase_seller_mismatch');
+      }
+    } finally { f.close(); }
+  },
+);

@@ -1,14 +1,10 @@
+import { publicName } from './public-name';
 import type { Metadata } from 'next';
 import { isPlaceholderSeller } from './alert-target';
 import { displayableOfficialPrice, money, type Deal, type Model, type Seller } from './data';
 import { isDealPubliclyActive, sellerHref } from './deals';
 import { dealUrl, siteOrigin } from './public-xml';
 import { siteCopy } from './site-copy';
-
-function publicName(value: string, fallback: string) {
-  const name = value.replace(/[#＃]\S*/gu, '').replace(/\s+/gu, ' ').trim();
-  return !name || /검수|게시|목록|사업자\s*(?:등록|번호)|대표자|\d{3}-\d{2}-\d{5}/u.test(name) ? fallback : name;
-}
 
 function unavailable(): Metadata {
   return { title: '페이지를 찾을 수 없어요', robots: { index: false, follow: false } };

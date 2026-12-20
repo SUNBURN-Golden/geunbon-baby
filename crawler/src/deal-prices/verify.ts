@@ -26,6 +26,7 @@ function priceInstructions(official: boolean) {
     'For an offer, quote an affirmative ordering statement attached to the selected item as orders_open, or return null. A future deadline by itself is insufficient.',
     'Return exactly {"amount":number|null,"price":span|null,"deadline":span|null,"configuration":object|null,"identity":object|null,"orders_open":span|null}.',
     `Configuration has these keys with explicit written values. Identity has the same keys with exact spans in the selected row or its heading: ${configurationFields.join(', ')}.`,
+    'If either brand or model is missing, use null for both configuration and identity. Otherwise use an empty string for each absent optional configuration value and null for its matching identity span.',
     'Shipping, installment amounts, accessories, other options, suggested prices, guesses, and sum-of-parts comparisons are invalid.',
   ].join('\n');
 }

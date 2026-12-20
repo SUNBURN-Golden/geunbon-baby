@@ -24,14 +24,17 @@ export function catchUpStatus(file: string, now: number, dryRun = false) {
       return { schema_version: 1, generated_at: new Date(now).toISOString(),
         dry_run: dryRun, ok: false as const, reason: 'schema_unavailable' };
     }
+    const effective = !!db.prepare("SELECT 1 FROM sqlite_master WHERE type='view' AND name='collection_schedule_results'").get();
+    const table = effective ? 'collection_schedule_results' : 'collection_schedule_runs';
+    const successAt = effective ? 'success_at' : 'finished_at';
     const schedules = cronSchedule.pm2Schedules() as JobSchedule[];
     const jobs = schedules.map(s => {
       const active = db.prepare(activeSql).get(s.job) as ActiveRow | undefined;
       const watermark = (db.prepare(
-        'SELECT max(target_slot) at FROM collection_schedule_runs WHERE job=?').get(s.job) as { at: number | null } | undefined)?.at;
+        `SELECT max(target_slot) at FROM ${table} WHERE job=?`).get(s.job) as { at: number | null } | undefined)?.at;
       const success = db.prepare(
-        `SELECT target_slot, finished_at FROM collection_schedule_runs
-         WHERE job=? AND target_slot IS NOT NULL AND status='succeeded'
+        `SELECT target_slot, ${successAt} AS finished_at FROM ${table}
+         WHERE job=? AND target_slot IS NOT NULL AND status='succeeded' AND ${successAt} IS NOT NULL
          ORDER BY target_slot DESC LIMIT 1`).get(s.job) as { target_slot: number; finished_at: number | null } | undefined;
       const due = dueSlots(s, now, watermark ?? undefined);
       return {

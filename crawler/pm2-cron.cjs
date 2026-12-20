@@ -66,5 +66,10 @@ function pm2Schedules() {
   }));
 }
 
-module.exports = { slots, kstMinute, slotMinutes, collectorSlotTimesFor,
+function graceMinutes() {
+  const override = Number(process.env.AGAMAJUNG_PM2_SLOT_GRACE_MINUTES ?? 1);
+  return Number.isSafeInteger(override) && override >= 0 ? override : 1;
+}
+
+module.exports = { graceMinutes, slots, kstMinute, slotMinutes, collectorSlotTimesFor,
   isPm2CollectorJob, collectorSlotTimes, slotDecision, pm2Schedules };
