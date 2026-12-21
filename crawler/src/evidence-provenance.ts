@@ -17,18 +17,30 @@ export function validateProvenance(store:CollectorStore,p:ClipPayload,input:Prov
     return fact;
   });
 }
+export function legacyEvidenceColumns(e:Evidence) {
+  return {locator:e.locator || 'legacy:locator_missing', quote:e.quote?.slice(0,300) || null};
+}
 // The caller owns the intake/backfill transaction. No value/URL similarity matching.
 export function linkExtractedInside(store:CollectorStore,fact:ExtractedFact,e:Evidence,receipt:string|null,basis='native'){
-  const a=JSON.parse(fact.data).assertion as AssertionInput;
-  const transformed={...a,field:e.field,...(basis==='legacy_id'&&a.msrp_explicit===undefined?{msrp_explicit:e.msrp_explicit}:{})};
-  if(fact.source_url!==e.url||fact.locator!==e.locator||fact.quote!==e.quote||assertionDigest(transformed)!==assertionDigest(e))throw new Error('provenance_invalid');
+  const {assertion:a,legacy_id}=JSON.parse(fact.data) as {assertion:AssertionInput;legacy_id?:string};
+  const legacy=basis==='legacy_id';
+  const columns=legacy&&fact.extractor==='legacy-store@1'?legacyEvidenceColumns(e):e;
+  // The privacy filter can discard both assertions when either source coordinate is empty.
+  if(legacy && (legacy_id!==e.id || !a || a.field!==e.field || stable(a.value)!==stable(e.value) ||
+      stable(a.conditions)!==stable(e.conditions??{}) || a.locator!==e.locator || a.quote!==e.quote ||
+      (a.msrp_explicit!==undefined && a.msrp_explicit!==(e.msrp_explicit===true))))throw new Error('provenance_invalid');
+  const transformed={...a,field:e.field,...(legacy&&a.msrp_explicit===undefined?{msrp_explicit:e.msrp_explicit}:{})};
+  if(fact.source_url!==e.url||fact.locator!==columns.locator||fact.quote!==columns.quote||assertionDigest(transformed)!==assertionDigest(e))throw new Error('provenance_invalid');
   const data={claim_digest:assertionDigest(e),version:PROVENANCE_VERSION,basis,field_transform:{from:a.field,to:e.field}};
   const old=store.db.prepare('SELECT assertion_id,receipt_id,data FROM extracted_assertion_links WHERE extracted_id=?').get(fact.id) as {assertion_id:string;receipt_id:string|null;data:string}|undefined;
   if(old){if(old.assertion_id!==e.id||old.receipt_id!==receipt||old.data!==stable(data))throw new Error('provenance_reused');return;}
   store.db.prepare('INSERT INTO extracted_assertion_links VALUES(?,?,?,?,?,?)').run(fact.id,e.id,receipt,digest(data),new Date(store.now()).toISOString(),stable(data));
 }
 export function recoverLegacyLinksInside(store:CollectorStore){
-  const facts=store.db.prepare("SELECT * FROM engine_extracted WHERE json_type(data,'$.legacy_id')='text' ORDER BY id").all() as unknown as ExtractedFact[];
+  const facts=store.db.prepare(`SELECT f.* FROM engine_extracted f
+    WHERE json_type(f.data,'$.legacy_id')='text'
+      AND NOT EXISTS(SELECT 1 FROM extracted_assertion_links WHERE extracted_id=f.id)
+    ORDER BY f.id`).all() as unknown as ExtractedFact[];
   for(const f of facts){
     const e=store.get<Evidence>('evidence_assertions',JSON.parse(f.data).legacy_id);if(!e)continue;
     if(store.db.prepare('SELECT 1 FROM extracted_assertion_links WHERE assertion_id=? OR extracted_id=?').get(e.id,f.id))continue;

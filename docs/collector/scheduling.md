@@ -40,7 +40,9 @@ PM2 cron 호출이 예약 시각보다 grace(기본 1분) 넘게 지연되면 �
 - 안전망: systemd user timer가 5분마다 `crawler/collector-catchup.mjs catch-up`을 실행합니다. `OnCalendar=*:02/5`, `Persistent=true`라서 절전/재부팅 뒤 누락분을 1회 즉시 따라잡고, 정시 슬롯(`:20`, `:40`, `:05`, `:30`)과 겹치지 않습니다.
 - catch-up은 `${db}.schedule.lock`을 잡고 PM2 cron과 동일한 frontier/로컬 어댑터를 씁니다. 락을 얻지 못하면 `catch_up_skipped`(`detail=schedule_locked`, `lock_reason=run_locked`) 진단으로 끝나며 새 call/run을 만들지 않습니다. 활성 실행의 `next_at`이 미래이거나 `halted`면 새 call 없이 진단만 남깁니다.
 - 슬롯 단일 출처는 `crawler/pm2-cron.cjs`의 `collectorSlotTimesFor`/`pm2Schedules`입니다. `config/schedule.json`은 상주 모델 설정이며 times만 두 출처가 일치합니다(discover-sources/backfill은 config에서 disabled, PM2에서는 매일 기동).
-- catch-up은 새 수집 상한·호출 예산·도메인 차단 목록을 추가하지 않습니다. 기존 `runCollectorJob`/engine 예산·lease·attempts와 watermark·`UNIQUE(job,target_slot)` 제약을 그대로 씁니다. 선점 후 실패한 슬롯은 재시도하지 않고 다음 슬롯만 1회 처리합니다.
+- catch-up은 새 수집 상한·호출 예산·도메인 차단 목록을 추가하지 않습니다. 기존 `runCollectorJob`/engine 예산·lease·attempts와 watermark·`UNIQUE(job,target_slot)` 제약을 그대로 씁니다. 외부 수집 작업은 선점 후 실패한 슬롯을 재시도하지 않고 다음 슬롯만 1회 처리합니다.
+- 로컬 SQLite 트랜잭션만 실행하는 `backfill-engine`은 예외입니다. 활성 일정의 최신 슬롯에서 같은 버전의 실행이 `interrupted/execution_error`이고 최초 예약 호출이 `new`, `failed/execution_error`로 종료된 경우, 그 호출의 `ended_at`에서 15분이 지난 뒤 첫 적격 catch-up이 같은 실행 ID에 `resume`을 한 번만 기록합니다. 활성 실행과 새 슬롯이 우선하며, 잠금 대기 후에도 자격을 다시 확인합니다. 잠금 경합과 cron 유예로 건너뛰면 기회를 유지합니다.
+- 종료 이력이 불완전하거나 엔진 귀속이 있거나 `owner_gone`·`shutdown`·`halted`인 경우에는 이 예외를 적용하지 않습니다. 재시도 중 실패하거나 프로세스가 사라져도 추가로 실행하지 않습니다. `--status`와 `--dry-run`의 `retry`에서 대상 슬롯, 최초 실패 종료 시각, 재시도 가능 시각, 사용 횟수와 실행 가능 여부를 확인합니다.
 - 상주 스케줄러/watchdog과 동시에 운영하지 않습니다. 자동 배포는 enabled watchdog을 `crawler_competing_watchdog`로 막고, cutover는 crawl lock과 schedule lock 소유자 생존을 모두 확인해 대기합니다.
 
 ### 운영 설치/검증
@@ -163,7 +165,7 @@ Linux 전용 `0008_collection_observability.sql`은 calls에 expected_slot·sche
 
 스케줄러는 `${db}.schedule.lock`, 실제 작업은 `${db}.crawl.lock`을 각각 사용한다. backfill-engine도 crawl 잠금을 사용한다. PID·시작 ticks·boot ID·최소 경과 시간·판독 불가 시 보존 규칙은 기존 구현과 같다. 잠금을 얻은 뒤 시각·DB를 다시 읽는다. 선점은 짧은 SQLite 트랜잭션으로 하고 네트워크나 재개 대기 동안 트랜잭션을 유지하지 않는다. CollectorStore의 중첩 트랜잭션 제한을 지킨다.
 
-엔진 생성 전에 결정적 키를 포함한 실행 의도를 저장한다. 생성 후 반환 ID가 그 키인지 검증하고 귀속을 저장한다. 그 사이 종료하면 저장 키로 연결을 복구한다. 완료 후 요약 전 종료하면 엔진의 원래 finished_at과 귀속으로 해당 슬롯만 확정한다. 복구 관찰 시각을 성공 시각으로 만들지 않는다. 엔진 없는 작업이 실행 중 종료되면 interrupted로 끝내고 같은 슬롯을 자동 재실행하지 않는다. JSON 쓰기 실패 후에도 이미 끝난 수집은 다시 시작하지 않는다.
+엔진 생성 전에 결정적 키를 포함한 실행 의도를 저장한다. 생성 후 반환 ID가 그 키인지 검증하고 귀속을 저장한다. 그 사이 종료하면 저장 키로 연결을 복구한다. 완료 후 요약 전 종료하면 엔진의 원래 finished_at과 귀속으로 해당 슬롯만 확정한다. 복구 관찰 시각을 성공 시각으로 만들지 않는다. 엔진 없는 작업의 프로세스가 실행 중 사라지면 interrupted/owner_gone으로 끝내고 같은 슬롯을 자동 재실행하지 않는다. JSON 쓰기 실패 후에도 이미 끝난 수집은 다시 시작하지 않는다.
 
 보장은 슬롯별 신규 논리 실행 선점 중복 방지, 동시 수집 1개, 기존 엔진의 멱등 복구다. 강제 종료 전후 외부 네트워크 작업의 정확히 한 번 실행까지 보장하지 않는다. 기존 일일 예산·공유 비용 cap·도메인 간격·재시도·지터·최대 attempts를 유지한다.
 

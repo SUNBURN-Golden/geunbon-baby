@@ -1,11 +1,11 @@
 import cronSchedule from '../pm2-cron.cjs';
 import { acquireRunLockWithRetry } from './run-lock';
 import { dueSlots, type CollectionJob, type JobSchedule } from './collection-schedule';
-import { ScheduleState } from './schedule-state';
+import { backfillRetry, ScheduleState } from './schedule-state';
 import { runCollectorJob } from './collector-job';
 import { jobDefinition } from './collector-runners';
 import { pruneScheduleCalls } from './schedule-worker';
-import { catchUpEvent, publish } from './collector-events';
+import { reportExecutionError, catchUpEvent, publish } from './collector-events';
 import type { CollectorStore } from './store';
 import type { Cidr } from './egress';
 
@@ -57,7 +57,8 @@ export async function runCatchUp(store: CollectorStore, options: CatchUpOptions)
         ? dueSlots(schedule, at, state.watermark(schedule.job))
         : undefined;
 
-      if (!active && !due) continue;
+      const retry = !active && !due ? backfillRetry(store.db, schedule, at, graceMs) : undefined;
+      if (!active && !due && !retry?.eligible) continue;
       if (at - dueSlots(schedule, at)!.target < graceMs) continue;
 
       // An existing parked/halted logical run already records its own reason;
@@ -79,16 +80,19 @@ export async function runCatchUp(store: CollectorStore, options: CatchUpOptions)
       options.onJob({ job: schedule.job, callId: null, finished: false });
       let callId: string | null = null;
       let result: { outcome: string; reason: string };
+      let definition;
       try {
+        definition = jobDefinition(store, schedule.job, options.trusted, { pm2Job: true });
         result = await runCollectorJob(
           store,
           schedule,
-          jobDefinition(store, schedule.job, options.trusted, { pm2Job: true }),
-          { source: 'scheduled', catchUpGraceMs: graceMs, lock: { cronSignal: options.signal },
+          definition,
+          { source: 'scheduled', catchUpGraceMs: graceMs, backfillRetryId: retry?.run.id, lock: { cronSignal: options.signal },
             onCall: id => { if (id) { callId = id; options.onJob({ job: schedule.job, callId: id, finished: false }); } } },
         );
         options.onJob({ job: schedule.job, callId, finished: true });
-      } catch {
+      } catch (error) {
+        if (!definition) reportExecutionError(error, schedule.job, store.now(), undefined, active?.id ?? retry?.run.id);
         options.onJob({ job: schedule.job, callId, finished: true });
         result = { outcome: 'failed', reason: 'execution_error' };
       }
@@ -99,7 +103,7 @@ export async function runCatchUp(store: CollectorStore, options: CatchUpOptions)
       const range = active && store.db.prepare('SELECT target_slot,slot_count FROM collection_schedule_batches WHERE run_id=?')
         .get(active.id) as { target_slot:number; slot_count:number } | undefined;
       publish(catchUpEvent(store.now(), { job: schedule.job, due: active ? undefined : due,
-        active: active && range ? { ...active, ...range } : active, result, callId }),
+        active: active && range ? { ...active, ...range } : active ?? retry?.run, result, callId }),
         line => console.log(line));
     }
     return options.signal.aborted

@@ -22,4 +22,8 @@
 6. 같은 backfill을 다시 실행해 추가 0건을 확인한다. 수집 재개 전에 backfill을 끝낸다. 기존 fulltext:* 메타데이터는 건드리지 않는다.
 7. 기존 report total과 collection_records data를 대조한다. `dedup-audit`로 기존 위반을 확인하고 필요한 경우만 --apply한다. 원본 DB와 백업을 보관한 뒤 수집을 재개한다.
 
+백필은 삽입 전후에 `legacy_id`로 기존 증거 연결을 복구한다. `legacy-store@1`의 locator 대체값과 quote 앞 300자(빈 문자열은 NULL)는 저장 컬럼에만 적용한다. JSON의 field·값·조건·locator·전체 quote와 출처 URL 및 assertion digest를 검증한다. 과거 JSON에서 생략한 `msrp_explicit`만 비교 시 증거값으로 보완한다. 이미 연결된 증거도 슬롯 순서에 포함한다. 불변 행은 그대로 두며 같은 ID의 실제 충돌은 연결과 삽입을 함께 롤백한다.
+
+12월 21일 장애 사본 검증은 독립된 SQLite 백업 파일을 `COLLECTOR_BACKFILL_TEST_BACKUP`으로 지정하고 `npm test -- tests/collector-backfill-legacy.test.ts`로 실행한다. 테스트는 임시 복제본에서 미연결 929건의 복구, 기존 행과 귀속 보존, 두 번째 실행의 무변경 및 SQLite 무결성을 검사한다. 운영 DB 경로를 지정하지 않는다.
+
 0003은 Linux collector.sqlite 전용이며 사이트 `/migrations`와 독립적이다. 현재 최신 버전은 [소스 발견기](source-discoverer.md)의 0004이며 후보 큐·조건별 근거·질의·경로만 추가한다. 후속 마이그레이션은 현재 head를 확인하고 0005부터 번호를 잡는다.

@@ -1,3 +1,4 @@
+import { isNativeError } from 'node:util/types';
 import { digest } from './dedup';
 import { envelope, invocation, publish, safeId, safeReason, safeTime, outcomes } from '../collector-bootstrap.mjs';
 import type { LogicalRun } from './schedule-state';
@@ -51,4 +52,25 @@ export function catchUpEvent(at:number,d:{job:CollectionJob;due?:SlotBatch;activ
     reason:safeReason(d.result.reason),
     call_id:safeId(d.callId??undefined),
   };
+}
+
+const errorNames=new Set(['Error','TypeError','RangeError','SyntaxError','ReferenceError']);
+const errorCodes=new Set(['immutable_id_conflict','immutable_schedule_ownership','provenance_invalid',
+  'provenance_reused','storage_column','engine_identity_conflict','engine_origin_conflict',
+  'engine_ownership_conflict','call_history_unavailable','unsafe_directory','unsafe_file']);
+export function reportExecutionError(error:unknown,job:CollectionJob,at:number,callId?:string,runId?:string,
+  log:(line:string)=>void=line=>console.error(line)) {
+  let error_name='Error',error_message='redacted_error';
+  try {
+    if(isNativeError(error)){
+      const {name,message}=error;
+      if(errorNames.has(name))error_name=name;
+      // node:sqlite RAISE(ABORT, ...) supplies the exact code without a prefix.
+      if(errorCodes.has(message))error_message=message;
+    }
+  } catch { /* An exception can itself have throwing getters. */ }
+  try {
+    log(JSON.stringify({schema_version:1,event:'diagnostic',generated_at:safeTime(at),job,
+      call_id:safeId(callId),logical_run_id:safeId(runId),reason:'execution_error',error_name,error_message}));
+  } catch { /* Diagnostics must not interrupt call finalization. */ }
 }

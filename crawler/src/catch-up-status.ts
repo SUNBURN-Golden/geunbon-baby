@@ -1,6 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import cronSchedule from '../pm2-cron.cjs';
 import { dueSlots, kstTime, type JobSchedule } from './collection-schedule';
+import { backfillRetry } from './schedule-state';
 import { monitor } from './collector-monitor';
 
 const activeSql = `SELECT * FROM collection_schedule_runs
@@ -28,6 +29,7 @@ export function catchUpStatus(file: string, now: number, dryRun = false) {
     const table = effective ? 'collection_schedule_results' : 'collection_schedule_runs';
     const successAt = effective ? 'success_at' : 'finished_at';
     const schedules = cronSchedule.pm2Schedules() as JobSchedule[];
+    const graceMs = (cronSchedule.graceMinutes() + 1) * 60_000;
     const jobs = schedules.map(s => {
       const active = db.prepare(activeSql).get(s.job) as ActiveRow | undefined;
       const watermark = (db.prepare(
@@ -37,8 +39,15 @@ export function catchUpStatus(file: string, now: number, dryRun = false) {
          WHERE job=? AND target_slot IS NOT NULL AND status='succeeded' AND ${successAt} IS NOT NULL
          ORDER BY target_slot DESC LIMIT 1`).get(s.job) as { target_slot: number; finished_at: number | null } | undefined;
       const due = dueSlots(s, now, watermark ?? undefined);
+      const retry = !active && !due ? backfillRetry(db, s, now, graceMs) : undefined;
       return {
         job: s.job,
+        retry: retry ? {
+          run_id: retry.run.id, target_slot: kstTime(retry.run.target_slot!), version: retry.run.version,
+          failed_call_id: retry.failed_call_id, failed_at: kstTime(retry.failed_at),
+          eligible_at: kstTime(retry.eligible_at), eligible: retry.eligible,
+          attempts_used: retry.attempts_used, attempts_limit: retry.attempts_limit,
+        } : null,
         last_success_at: success?.finished_at ? kstTime(success.finished_at) : null,
         last_success_slot: success?.target_slot ? kstTime(success.target_slot) : null,
         watermark: watermark ?? null,

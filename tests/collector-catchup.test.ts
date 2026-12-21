@@ -13,7 +13,9 @@ import { runCatchUp } from '../crawler/src/catch-up';
 import { catchUpStatus } from '../crawler/src/catch-up-status';
 import { jobDefinition } from '../crawler/src/collector-runners';
 import { dueSlots, kstTime, type CollectionJob, type JobSchedule } from '../crawler/src/collection-schedule';
-import { ScheduleState } from '../crawler/src/schedule-state';
+import { reportExecutionError } from '../crawler/src/collector-events';
+import { runCollectorJob } from '../crawler/src/collector-job';
+import { backfillRetry, ScheduleState } from '../crawler/src/schedule-state';
 import { acquireRunLock, type ProcReader } from '../crawler/src/run-lock';
 import { serviceProcesses, type ProcScan } from '../crawler/src/process-identity';
 import { fixture } from './helpers/collector';
@@ -392,4 +394,121 @@ test('a non-engine adapter cannot claim a prior engine intent or repeat an ambig
     expect(state.get(uncertain.id).status).toBe('interrupted');
     expect(f.store.db.prepare("SELECT count(*) n FROM collection_schedule_calls WHERE job IN ('discover','collect') AND outcome='succeeded'").get()).toEqual({ n: 0 });
   } finally { f.close(); }
+});
+
+const backfillSchedule=schedules.find(s=>s.job==='backfill-engine')!;
+function failedSlots(){
+  const f=prepared(),state=new ScheduleState(f.store);
+  for(const schedule of schedules){
+    const batch=dueSlots(schedule,f.now())!;
+    const run=state.create(schedule.job,batch,null);
+    const id=randomUUID();
+    state.call(id,schedule.job,'scheduled','new',f.now(),run,batch);
+    state.endCall(id,'failed','execution_error');
+    state.update(run.id,'interrupted','execution_error');
+  }
+  f.advance(900000);
+  const run=state.get(String(runs(f,'backfill-engine').at(-1)!.id));
+  return {f,state,run};
+}
+
+test('only local backfill retries an interrupted execution error, once even if it fails again',async()=>{
+  const {f,state,run}=failedSlots();
+  capture();
+  try{
+    f.store.db.exec("CREATE TRIGGER fixture_failure BEFORE INSERT ON engine_runs BEGIN SELECT RAISE(ABORT,'immutable_id_conflict'); END");
+    expect(await catchUp(f)).toMatchObject({outcome:'partial_failure'});
+    f.advance(900000);
+    await catchUp(f);
+    expect(state.get(run.id)).toMatchObject({status:'interrupted',reason:'execution_error'});
+    expect(f.store.db.prepare("SELECT run_id,outcome FROM collection_schedule_calls WHERE action='resume'").all())
+      .toEqual([{run_id:run.id,outcome:'failed'}]);
+    expect(catchUpStatus(f.file,f.now())).toMatchObject({jobs:expect.arrayContaining([
+      expect.objectContaining({job:'backfill-engine',retry:expect.objectContaining({attempts_used:1,eligible:false})})])});
+    for(const job of jobs)expect(runs(f,job)).toHaveLength(2);
+    f.advance(86400000);
+    await catchUp(f);
+    expect(runs(f,'backfill-engine')).toHaveLength(3);
+    expect(f.store.db.prepare("SELECT count(*) n FROM collection_schedule_calls WHERE action='resume'").get()).toEqual({n:1});
+  }finally{f.close();}
+});
+
+test.each(['missing','shutdown','owner_gone','lost_resume','unfinished','ownership'])('no backfill retry for %s',async mode=>{
+  const {f,state,run}=failedSlots();
+  capture();
+  try{
+    const {db}=f.store;
+    if(mode==='missing')db.prepare('DELETE FROM collection_schedule_calls WHERE run_id=?').run(run.id);
+    if(mode==='unfinished')db.prepare('UPDATE collection_schedule_calls SET ended_at=NULL WHERE run_id=?').run(run.id);
+    if(mode==='shutdown')state.update(run.id,'interrupted','shutdown');
+    if(mode==='owner_gone')db.prepare("UPDATE collection_schedule_calls SET outcome='interrupted',reason='owner_gone' WHERE run_id=?").run(run.id);
+    if(mode==='lost_resume'){
+      state.call(randomUUID(),run.job,'scheduled','resume',f.now(),run);
+      state.update(run.id,'running','started');
+    }
+    if(mode==='ownership')db.prepare('UPDATE collection_schedule_runs SET seeded=1 WHERE id=?').run(run.id);
+    await catchUp(f);
+    await catchUp(f);
+    expect(db.prepare("SELECT action,outcome,reason FROM collection_schedule_calls WHERE action='resume'").all())
+      .toEqual(mode==='lost_resume'?[{action:'resume',outcome:'interrupted',reason:'owner_gone'}]:[]);
+    expect(state.get(run.id).status).toBe('interrupted');
+  }finally{f.close();}
+});
+
+test.each(['other_success','new_slot'])('rechecks a retry under the crawl lock after %s',async mode=>{
+  const {f,state,run}=failedSlots();
+  capture();
+  const lock=acquireRunLock(f.store,'crawl');
+  try{
+    const execute=vi.fn();
+    const result=await runCollectorJob(f.store,backfillSchedule,{create:()=>({enabled:true,run:execute})},{
+      source:'scheduled',backfillRetryId:run.id,lock:{sleep:async()=>{
+        if(mode==='other_success')state.update(run.id,'succeeded','completed',null,f.now());
+        else f.advance(86400000);
+        lock.release();
+      }},
+    });
+    expect(result.outcome).toBe('skipped');
+    expect(execute).not.toHaveBeenCalled();
+    expect(f.store.db.prepare("SELECT 1 FROM collection_schedule_calls WHERE action='resume'").get()).toBeUndefined();
+  }finally{f.close();}
+});
+
+test('diagnostics redact untrusted names, substrings, newlines, non-errors and throwing getters',()=>{
+  const log=vi.fn();
+  for(const message of ['immutable_id_conflict\n','immutable_id_conflict extra','prefix immutable_id_conflict',
+    'https://example.invalid/ /tmp/path cookie token SELECT *']){
+    reportExecutionError(Object.assign(new Error(message),{name:'private'}),'backfill-engine',NOW,undefined,undefined,log);
+  }
+  reportExecutionError({name:'Error',message:'immutable_id_conflict'},'backfill-engine',NOW,undefined,undefined,log);
+  reportExecutionError(Object.defineProperty(new Error(),'message',{get(){throw new Error();}}),'backfill-engine',NOW,undefined,undefined,log);
+  expect(log).toHaveBeenCalledTimes(6);
+  for(const [line] of log.mock.calls)expect(JSON.parse(line)).toMatchObject({error_name:'Error',error_message:'redacted_error'});
+});
+
+test('broken stderr preserves the original error, call, summary and lock release',async()=>{
+  const f=prepared(),failure=new TypeError('private');
+  capture();
+  try{
+    await expect(runCollectorJob(f.store,backfillSchedule,{create:()=>({enabled:true,run:async()=>{throw failure;}})},
+      {source:'scheduled',log:()=>{throw new Error();}})).rejects.toBe(failure);
+    expect(JSON.parse(readFileSync(f.file+'.schedule/backfill-engine.json','utf8'))).toMatchObject({
+      run:{status:'interrupted',reason:'execution_error'},call:{outcome:'failed',reason:'execution_error'}});
+    acquireRunLock(f.store,'crawl').release();
+  }finally{f.close();}
+});
+
+test('retry follows the current schedule version and respects extended cron grace even in status',async()=>{
+  const {f,run}=failedSlots();
+  capture();
+  try{
+    expect(backfillRetry(f.store.db,{...backfillSchedule,times:['01:00','03:30']},f.now())).toBeUndefined();
+    expect(backfillRetry(f.store.db,{...backfillSchedule,enabled:false},f.now())).toBeUndefined();
+    vi.stubEnv('AGAMAJUNG_PM2_SLOT_GRACE_MINUTES','1200');
+    const eligibleAt=run.target_slot!+1201*60000;
+    expect(catchUpStatus(f.file,f.now())).toMatchObject({jobs:expect.arrayContaining([
+      expect.objectContaining({job:run.job,retry:expect.objectContaining({eligible:false,eligible_at:kstTime(eligibleAt)})})])});
+    await catchUp(f);
+    expect(f.store.db.prepare("SELECT 1 FROM collection_schedule_calls WHERE action='resume'").get()).toBeUndefined();
+  }finally{f.close();}
 });

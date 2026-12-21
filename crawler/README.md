@@ -225,6 +225,10 @@ serve·discover·sync와 짧은 CLI 작업은 같은 로컬 DB를 동시에 열 
 
 PM2 cron은 정시 트리거로 유지하고, 슬롯 실행 보장은 PM2와 독립된 1회성 systemd timer가 담당합니다. 유닛 템플릿은 `crawler/systemd/agamajung-collector-catchup.{service,timer}`이며, 5분마다 `crawler/collector-catchup.mjs catch-up`을 실행합니다. catch-up은 `crawler/pm2-cron.cjs`의 `pm2Schedules()`(discover/collect/discover-sources/backfill-engine)만 따르고, 마지막으로 선점한 슬롯 이후 누락분을 작업별 1회 실행으로 병합합니다. 새 수집 상한·호출 예산·도메인 차단 목록은 추가하지 않습니다.
 
+로컬 `backfill-engine`은 최신 예약 슬롯의 최초 호출이 `failed/execution_error`로 끝나고 실행이 `interrupted/execution_error`로 남으면 종료 15분 뒤부터 같은 실행 ID로 한 번만 재시도합니다. 새 슬롯이나 활성 실행이 우선입니다. 프로세스 소실과 다른 수집 작업에는 적용하지 않습니다. `--status`·`--dry-run`의 `retry`에서 대기 시각과 사용 횟수를 확인합니다.
+
+실행 예외가 발생하면 stderr의 `diagnostic`에 호출·실행 ID와 허용된 예외 이름 및 오류 코드를 기록합니다. 알 수 없는 메시지는 `redacted_error`로 표시합니다. 복구 후에는 `backfill-engine.json`의 `last_success_at`과 `last_success_slot`을 확인하고 해당 슬롯에 새 `collection_slot_stale`이 발생하는지 점검합니다.
+
 유닛 파일은 저장소 `crawler/systemd/`에 있으므로 systemd 검색 경로로 복사한 뒤 활성화합니다. 복사하지 않으면 `enable`이 "Unit not found"로 실패합니다.
 
 ```sh
