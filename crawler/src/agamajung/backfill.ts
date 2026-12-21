@@ -2,7 +2,7 @@ import type { CollectionRecord } from '../../../shared/collection-schema';
 import { SqliteStorage } from '../../engine/storage';
 import { CollectorStore, type Evidence } from '../store';
 import { digest, stable } from '../dedup';
-import { recoverLegacyLinksInside } from '../evidence-provenance';
+import { legacyEvidenceColumns, recoverLegacyLinksInside } from '../evidence-provenance';
 import { conditionsKey } from './subject';
 export function backfillEngine(store:CollectorStore){
   return store.transaction(()=>{
@@ -12,6 +12,7 @@ export function backfillEngine(store:CollectorStore){
     const time=records.map(r=>r.collected_at).sort()[0]??new Date(store.now()).toISOString();
     store.db.prepare("INSERT OR IGNORE INTO engine_runs VALUES(?,'agamajung','legacy','legacy@1','finished',?,?,?)").run(run,time,time,'{}');
     const before=store.db.prepare('SELECT (SELECT count(*) FROM engine_captures) captures,(SELECT count(*) FROM engine_extracted) extracted').get() as {captures:number;extracted:number};
+    recoverLegacyLinksInside(store);
     const byNew=new Map<string,Evidence[]>();for(const e of evidence)if(e.superseded_by){const bucket=byNew.get(e.superseded_by)??[];bucket.push(e);byNew.set(e.superseded_by,bucket);}
     const window=(e:Evidence,seen=new Set<string>()):string|null=>{
       if(seen.has(e.id))return null;seen.add(e.id);
@@ -28,7 +29,7 @@ export function backfillEngine(store:CollectorStore){
         const conditions=conditionsKey(e),key=stable([e.field,conditions]),slot=slots.get(key)??0;slots.set(key,slot+1);
         if(store.db.prepare('SELECT 1 FROM extracted_assertion_links WHERE assertion_id=?').get(e.id))continue;
         const subject=r.target_model_id??`doc:${r.url}`,extractor='legacy-store@1';
-        storage.extracted({id:digest([capture,extractor,subject,e.field,conditions,slot]),capture_id:capture,subject_ref:subject,field:e.field,conditions_key:conditions,claim_slot:slot,source_url:e.url,locator:e.locator||'legacy:locator_missing',quote:e.quote?.slice(0,300)||null,collected_at:e.observed_at,effective_from:e.observed_at,effective_from_basis:'observed',change_window_start:window(e),fact_status:'source_claim',extractor,data:{assertion:{field:e.field,value:e.value,conditions:e.conditions??{},quote:e.quote,locator:e.locator,msrp_explicit:e.msrp_explicit===true},legacy_id:e.id,legacy_level:e.level}});
+        storage.extracted({id:digest([capture,extractor,subject,e.field,conditions,slot]),capture_id:capture,subject_ref:subject,field:e.field,conditions_key:conditions,claim_slot:slot,source_url:e.url,...legacyEvidenceColumns(e),collected_at:e.observed_at,effective_from:e.observed_at,effective_from_basis:'observed',change_window_start:window(e),fact_status:'source_claim',extractor,data:{assertion:{field:e.field,value:e.value,conditions:e.conditions??{},quote:e.quote,locator:e.locator,msrp_explicit:e.msrp_explicit===true},legacy_id:e.id,legacy_level:e.level}});
       }
     }
     recoverLegacyLinksInside(store);

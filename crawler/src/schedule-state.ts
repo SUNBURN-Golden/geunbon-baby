@@ -3,10 +3,49 @@ import { randomUUID } from 'node:crypto';
 import { closeSync, constants, fsyncSync, openSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { CollectorStore, requireThat } from './store';
-import { JOBS, kstTime, type CollectionJob, type SlotBatch } from './collection-schedule';
+import type { DatabaseSync } from 'node:sqlite';
+import { dueSlots, type JobSchedule, JOBS, kstTime, type CollectionJob, type SlotBatch } from './collection-schedule';
 export type LogicalRun={id:string;job:CollectionJob;version:string|null;first_slot:number|null;target_slot:number|null;slot_count:number;engine_key:string|null;engine_origin:string|null;engine_id:string|null;seeded:number;status:string;reason:string;next_at:number|null;created_at:number;finished_at:number|null};
+// Also used by the read-only status command. Only a completed, failed first
+// call proves an execution error. Process loss and ambiguous ownership do not.
+export function backfillRetry(db:DatabaseSync, schedule:JobSchedule, now:number, graceMs=0) {
+  if(schedule.job!=='backfill-engine'||!schedule.enabled)return;
+  const slot=dueSlots(schedule,now)!;
+  const row=db.prepare(`SELECT r.*, c.id AS failed_call_id, c.ended_at AS failed_at,
+      EXISTS(SELECT 1 FROM collection_schedule_calls WHERE run_id=r.id AND action='resume') AS attempts_used
+    FROM collection_schedule_runs r JOIN collection_schedule_calls c ON c.run_id=r.id AND c.job=r.job
+    WHERE r.job=? AND r.target_slot=? AND r.version=? AND r.first_slot IS NOT NULL
+      AND r.status='interrupted' AND r.reason='execution_error'
+      AND r.engine_key IS NULL AND r.engine_id IS NULL AND r.engine_origin IS NULL AND r.seeded=0
+      AND c.action='new' AND c.source='scheduled' AND c.outcome='failed' AND c.reason='execution_error'
+      AND typeof(c.ended_at)='integer' AND c.ended_at>=c.started_at AND c.ended_at>=r.target_slot
+      AND NOT EXISTS(SELECT 1 FROM collection_schedule_calls WHERE run_id=r.id
+        AND (outcome='interrupted' OR (action='new' AND id<>c.id)))
+      AND NOT EXISTS(SELECT 1 FROM collection_schedule_runs WHERE job=r.job
+        AND (status IN ('intent','running','pending','halted') OR target_slot>r.target_slot))`)
+    .get(schedule.job,slot.target,slot.version) as (LogicalRun & {failed_call_id:string;failed_at:number;attempts_used:number})|undefined;
+  if(!row)return;
+  const {failed_call_id,failed_at,attempts_used,...run}=row;
+  const eligible_at=Math.max(failed_at+15*60_000,slot.target+graceMs);
+  return {run,failed_call_id,failed_at,eligible_at,attempts_used,attempts_limit:1,
+    eligible:attempts_used===0 && now>=eligible_at};
+}
+
 export class ScheduleState {
   constructor(readonly store:CollectorStore){}
+  claimBackfillRetry(schedule:JobSchedule,runId:string,callId:string) {
+    return this.store.transaction(()=>{
+      const retry=backfillRetry(this.store.db,schedule,this.store.now());
+      if(!retry?.eligible || retry.run.id!==runId)return;
+      const claim=this.store.db.prepare(`UPDATE collection_schedule_calls SET run_id=?,action='resume'
+        WHERE id=? AND job=? AND action='skip' AND run_id IS NULL AND outcome='running' AND source='scheduled'`)
+        .run(runId,callId,schedule.job);
+      requireThat(claim.changes===1,'call_history_unavailable');
+      this.store.db.prepare(`UPDATE collection_schedule_runs SET status='running',reason='started',
+        next_at=NULL,finished_at=NULL WHERE id=?`).run(runId);
+      return this.get(runId);
+    });
+  }
   active(job:CollectionJob){return this.store.db.prepare("SELECT * FROM collection_schedule_runs WHERE job=? AND status IN ('intent','running','pending','halted') ORDER BY engine_id IS NULL,created_at,id LIMIT 1").get(job) as LogicalRun|undefined;}
   byEngine(id:string){return this.store.db.prepare('SELECT * FROM collection_schedule_runs WHERE engine_id=?').get(id) as LogicalRun|undefined;}
   get(id:string){return this.store.db.prepare('SELECT * FROM collection_schedule_runs WHERE id=?').get(id) as LogicalRun;}

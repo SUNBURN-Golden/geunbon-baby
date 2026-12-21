@@ -1,7 +1,7 @@
 import { storageDiagnostic } from '../storage-guard.mjs';
 import { refreshSeedCounts } from './schedule-seeds';
 import { safeReason } from '../collector-bootstrap.mjs';
-import { invocation, jobEvent, publish, safeCounts, type Invocation, type Counts } from './collector-events';
+import { reportExecutionError, invocation, jobEvent, publish, safeCounts, type Invocation, type Counts } from './collector-events';
 import { engineSnapshot, collectCounts } from './collector-measurements';
 import { randomUUID } from 'node:crypto';
 import { engineProgress } from '../engine/progress';
@@ -13,7 +13,7 @@ import { CollectorStore, requireThat } from './store';
 export type JobResult={status:'succeeded'|'partial_failure'|'disabled';reason:string;output?:unknown;counts?:Record<string,number>};
 export type JobAdapter={enabled:boolean;start?:(slot:{kind:string;at:string;data?:Record<string,unknown>})=>string;seed?:(id:string)=>void;resume?:(id:string)=>string;run:(id?:string,callId?:string)=>Promise<unknown>;result?:(output:unknown)=>JobResult;preview?:()=>Promise<unknown>|unknown};
 export type JobDefinition={frontier?:boolean;profileId?:string;create:(offline?:boolean)=>JobAdapter;output?:(id:string)=>unknown};
-export type JobOptions={catchUpGraceMs?:number;source?:'manual'|'scheduled';resumeId?:string;dryRun?:boolean;lock?:RunLockOptions;log?:(line:string)=>void;fault?:(point:string)=>void;context?:Invocation;output?:(line:string)=>void;onCall?:(id:string|null)=>void};
+export type JobOptions={backfillRetryId?:string;catchUpGraceMs?:number;source?:'manual'|'scheduled';resumeId?:string;dryRun?:boolean;lock?:RunLockOptions;log?:(line:string)=>void;fault?:(point:string)=>void;context?:Invocation;output?:(line:string)=>void;onCall?:(id:string|null)=>void};
 export type InvocationResult={outcome:string;reason:string;run_id?:string;output?:unknown};
 export async function runCollectorJob(store:CollectorStore,schedule:JobSchedule,definition:JobDefinition,options:JobOptions={}):Promise<InvocationResult>{
   const context=options.context??invocation(schedule.job,options.source??'manual',store.now());
@@ -26,8 +26,10 @@ export async function runCollectorJob(store:CollectorStore,schedule:JobSchedule,
   const emit=(event:string,outcome:string,reason:string)=>{try{log(`collector_${event} at=${kstTime(store.now())} job=${schedule.job} call_id=${callId} source=${source} outcome=${outcome} reason=${safeReason(reason)}`);}catch{publish({schema_version:1,event:'diagnostic',generated_at:new Date(store.now()).toISOString(),reason:'result_publish_failed'},options.output);}};
   emit('start','running','started');
   const reportStorage=(error:unknown)=>{
-    const detail=storageDiagnostic(error);
-    if(detail)log(`collector_storage_error job=${schedule.job} call_id=${callId} ${detail}`);
+    try {
+      const detail=storageDiagnostic(error);
+      if(detail)log(`collector_storage_error job=${schedule.job} call_id=${callId} ${detail}`);
+    } catch { /* Preserve the original failure even when stderr is unavailable. */ }
   };
   let lock;
   let logical:LogicalRun|undefined,called=false;
@@ -53,6 +55,11 @@ export async function runCollectorJob(store:CollectorStore,schedule:JobSchedule,
     publishResult(outcome,reason,output);emit('end',outcome,reason);
     return {outcome,reason,...(logical?.engine_id?{run_id:logical.engine_id}:{}),...(output!==undefined?{output}:{})};
   };
+  const runNonEngine=async(run:LogicalRun,adapter:JobAdapter)=>{
+    const output=await adapter.run(undefined,callId);options.fault?.('before_result');
+    const result=adapter.result!(output);state.update(run.id,result.status,safeReason(result.reason),null,store.now());options.fault?.('after_result');
+    return finish(result.status,safeReason(result.reason),result.output??output,result.counts);
+  };
   try{
     // A catch-up pass may have waited for a live cron owner across a slot boundary.
     if (options.catchUpGraceMs && store.now()-dueSlots(schedule,store.now())!.target < options.catchUpGraceMs)
@@ -66,6 +73,16 @@ export async function runCollectorJob(store:CollectorStore,schedule:JobSchedule,
     call('skip');
     options.fault?.('before_claim');
     if(options.dryRun){call('dry_run');const adapter=definition.create(true);return finish('dry_run','preview',await adapter.preview?.());}
+    if(options.backfillRetryId){
+      if(source!=='scheduled'||schedule.job!=='backfill-engine'||definition.profileId||definition.frontier||options.resumeId)
+        return finish('skipped','no_work');
+      const adapter=definition.create();
+      if(!adapter.enabled)return finish('disabled','sources_disabled');
+      logical=state.claimBackfillRetry(schedule,options.backfillRetryId,callId);
+      if(!logical)return finish('skipped','no_work');
+      state.writeSummary(schedule.job,'claim');
+      return await runNonEngine(logical,adapter);
+    }
     logical=state.active(schedule.job);
     const profile=definition.profileId;
     // A claim made before engine creation keeps its slot while separate retry work recovers.
@@ -179,10 +196,9 @@ export async function runCollectorJob(store:CollectorStore,schedule:JobSchedule,
       return finish(progress.status,reason,definition.output?.(logical.engine_id!)??{run_id:logical.engine_id,state:store.db.prepare('SELECT state FROM engine_runs WHERE id=?').get(logical.engine_id!)!.state},progress.counts);
     }
     state.update(logical.id,'running','started');state.writeSummary(schedule.job);
-    const output=await adapter.run(undefined,callId);options.fault?.('before_result');
-    const result=adapter.result!(output);state.update(logical.id,result.status,safeReason(result.reason),null,store.now());options.fault?.('after_result');
-    return finish(result.status,safeReason(result.reason),result.output??output,result.counts);
+    return await runNonEngine(logical,adapter);
   }catch(error){
+    reportExecutionError(error,schedule.job,store.now(),callId,logical?.id??options.backfillRetryId,log);
     reportStorage(error);
     let recorded=true;
     try{if(!called)call('skip');state.endCall(callId,'failed','execution_error');}catch{recorded=false;}

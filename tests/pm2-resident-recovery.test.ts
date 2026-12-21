@@ -127,3 +127,16 @@ test('a fresh process heartbeat cannot hide stale scans, verification or schedul
       expect(f.log).toHaveBeenCalledWith(code, expect.anything());
   } finally { f.close(); }
 });
+
+test('a successful latest local backfill clears only its own stale slot alert',()=>{
+  const f=host();
+  try{
+    const dir=join(f.data,'collector','collector.sqlite.schedule');
+    mkdirSync(dir,{recursive:true});
+    writeFileSync(join(dir,'backfill-engine.json'),JSON.stringify({
+      last_success_slot:'2026-12-20T03:30:00.000+09:00',last_success_at:new Date(now).toISOString()}));
+    collectionAlerts(now,f.data,f.log);
+    expect(f.log).not.toHaveBeenCalledWith('collection_slot_stale',expect.objectContaining({job:'backfill-engine'}));
+    expect(f.log).toHaveBeenCalledWith('collection_slot_stale',expect.objectContaining({job:'discover'}));
+  }finally{f.close();}
+});

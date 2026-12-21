@@ -6,6 +6,7 @@ import { backfillEngine } from '../crawler/src/agamajung/backfill';
 import { digest } from '../crawler/src/dedup';
 import { CollectorStore, type Evidence } from '../crawler/src/store';
 import type { CollectionRecord } from '../shared/collection-schema';
+import { linkExtractedInside, type ExtractedFact } from '../crawler/src/evidence-provenance';
 import { MissingFieldRunner } from '../crawler/src/missing-field/runner';
 const page='<main><h1>Example stroller example_only</h1><p>배송비: 무료</p></main>';
 const count=(f:ReturnType<typeof engineFixture>,table:string)=>Number(f.store.db.prepare(`SELECT count(*) n FROM ${table}`).get()!.n);
@@ -65,5 +66,23 @@ test('migration 0005 can be repeated, retains foreign keys, and guards immutable
   expect(()=>f.store.db.prepare('INSERT INTO missing_field_assessments VALUES(?,?,?,?,?)').run(row.id,row.slot_id,row.input_digest,row.assessed_at,'{}')).toThrow('immutable_id_conflict');
   expect(()=>f.store.db.prepare("UPDATE missing_field_assessments SET data='{}'").run()).toThrow('immutable_id_conflict');
   expect(()=>f.store.db.prepare('DELETE FROM missing_field_assessments').run()).toThrow('immutable_id_conflict');
+ }finally{f.close();}
+});
+
+test('native links require exact source coordinates and retain the original receipt through backfill',async()=>{
+ const f=engineFixture(page);
+ try{
+  await collect(f);
+  const {db}=f.store;
+  const fact=db.prepare('SELECT * FROM engine_extracted LIMIT 1').get() as ExtractedFact;
+  const links=()=>db.prepare('SELECT * FROM extracted_assertion_links ORDER BY extracted_id').all();
+  const before=links(),link=before.find(row=>row.extracted_id===fact.id)!;
+  const e=f.store.get<Evidence>('evidence_assertions',String(link.assertion_id))!;
+  expect(link.receipt_id).toBeTruthy();
+  for(const changed of [{locator:''},{quote:''}]){
+   expect(()=>linkExtractedInside(f.store,{...fact,...changed},e,String(link.receipt_id))).toThrow('provenance_invalid');
+  }
+  backfillEngine(f.store);
+  expect(links()).toEqual(before);
  }finally{f.close();}
 });
