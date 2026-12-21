@@ -2,8 +2,8 @@ import { setTimeout as wait } from 'node:timers/promises';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { OFFER_FRESHNESS_MS, PROMOTE_OFFER, offerRegionDigest, offerUrl, sellerHandle, type OfferPayload, type VerifiedOffer } from '../../../shared/verified-offer';
-import { digest, hasLabeledPrice, identityToken, matchingVariant, purchaseListingPeriod, purchaseListingUrl,
-  readProviderReading, supportedMetadataAmount, validPurchaseLink, validReaderModel, uniqueSellerHandle,
+import { digest, hasLabeledPrice, identityToken, labeledAmount, matchingVariant, purchaseListingPeriod, purchaseListingUrl,
+  readProviderReading, hasFirstReadingDeadline, supportedMetadataAmount, validPurchaseLink, validReaderModel, uniqueSellerHandle,
   type OfficialPriceScope, type PurchaseLinkEvidence } from '../../../shared/deal-price-evidence';
 import { pangpangPost } from '../../lib/external/pangpang';
 import { RETAIL_RECHECK_POLL_MS, runRetailRecheck } from '../deal-prices/retail-recheck';
@@ -30,7 +30,7 @@ import { inspectOutput, parseProductReading, productPrompt, type CallScope, type
 import { collectorProviders } from './collector-providers';
 import { OfferReport } from './report';
 import { sourceIdentity } from './source-identity';
-import { admissionGates, productFamily, type ProductFamily } from './admission';
+import { admissionDecision, productFamily, type ProductFamily } from './admission';
 import { isOriginFailure, offerTransport, sourceLane, TransportError, type OfferTransport } from './transport';
 import type { InstagramResearch } from './instagram-research';
 
@@ -283,7 +283,8 @@ export class OfferRunner {
       ...(!instagram.ends_at ? ['missing_deadline'] : Date.parse(instagram.ends_at) < store.now() ? ['ended'] : []),
       ...(expiredCapture ? ['source_unavailable'] : []),
     ] : [];
-    const rejected = admissionGates(region, catalog, store.now(), purchase?.evidence, purchaseFailure);
+    const hostname = region.locator === 'caption' ? null : new URL(region.source).hostname;
+    const admission = admissionDecision(region, catalog, store.now(), purchase?.evidence, purchaseFailure);
     if (missingInstagramFacts.length && (!region.badge || !old || expiredCapture)) {
       gates = missingInstagramFacts;
     } else if (region.badge?.value === 'closed' && old && !old.closure && old.facts.source_url === region.source) {
@@ -298,10 +299,13 @@ export class OfferRunner {
         }, old.offer_id);
       } else gates.push('source_unavailable');
     } else if (old?.closure && previous?.content_digest === region.digest) return;
-    else if (rejected.length) {
-      gates = rejected;
+    else if (!admission.allowExtraction) {
+      gates = admission.reasons;
+      if (hostname && gates.includes('no_campaign')) this.report?.noCampaign(hostname, family, 'at_admission');
     } else {
       prefiltered = false;
+      if (hostname) this.report?.admitted(hostname, admission.deferred);
+      const missingEvidence: string[] = [];
       const productRegion = purchase ? { ...region, sellers: [purchase.seller] } : region;
       const input = productPrompt(productRegion, catalog, signal);
       let officialModel: string | undefined;
@@ -309,6 +313,13 @@ export class OfferRunner {
       const verifier = createPriceVerifier({
         offerUrls: true,
         collectorReaders: true,
+        shouldVerifyOffer: admission.deferred.length ? (first, source) => {
+          if (first.amount === null || !labeledAmount(source, first, false)) missingEvidence.push('missing_offer_price');
+          const regular = metadata[0]?.regular;
+          if (!regular || !supportedMetadataAmount(source, regular, true)) missingEvidence.push('missing_list_price');
+          if (!hasFirstReadingDeadline(source, first)) missingEvidence.push('missing_deadline');
+          return !missingEvidence.length;
+        } : undefined,
         complete: (i, input) => this.readCapture(i, { ...input, signal }, scope),
         offerComplete: async i => {
           const response = await this.readCapture(i, input, scope, region.digest);
@@ -367,6 +378,12 @@ export class OfferRunner {
       const decision = evaluateProduct({ region: productRegion, extraction, verification, catalog, discovery: this.discovery,
         checkedAt: live.at, live: live.live, now: store.now(), priceEvidence });
       gates = decision.failures;
+      if (missingEvidence.length) {
+        // The absent second reading is intentional. Report only the first
+        // reading's actual gaps instead of inferring failures from nulls.
+        gates = gates.filter(gate => !['qwen_unavailable', 'missing_offer_price', 'missing_deadline'].includes(gate));
+        gates.push(...missingEvidence);
+      }
       if (officialModel) {
         const bound = priceEvidence.official_approval;
         if (bound && !this.readyScopes.some(item => item.id === bound.id && item.revision === bound.revision &&
@@ -432,7 +449,8 @@ export class OfferRunner {
         .run(offerId, purchase.evidence.listing.url, 'purchase_link');
       const row = store.db.prepare(`INSERT OR IGNORE INTO offer_product_revisions(id,product_id,url,locator,content_digest,catalog_revision,observed_at,evidence,failures,extraction,verification,offer_id)
         VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`).run(revisionId, productId, region.source, region.locator, region.digest, catalogRevision, store.now(),
-          JSON.stringify({ text: region.text, priceEvidence, ...(instagram && { instagram }) }), JSON.stringify(gates), JSON.stringify(extraction), JSON.stringify(verification), offerId);
+          JSON.stringify({ text: region.text, priceEvidence, family, admission: { deferred: prefiltered ? [] : admission.deferred },
+            ...(instagram && { instagram }) }), JSON.stringify(gates), JSON.stringify(extraction), JSON.stringify(verification), offerId);
       if (row.changes) {
         offerEvent(store, `product:${revisionId}`, 'product', { product: productId });
         if (gates.length) offerEvent(store, `reject:${revisionId}`, 'rejected', { product: productId, gates });
@@ -593,15 +611,18 @@ export class OfferRunner {
         finishSource(store, job, { delay: pangpangSearch && !candidates.length ? EMPTY_SEARCH_MS : REFRESH_MS });
         return;
       }
-      const regions = prepareProductRegions(response.body, source, fetched.pageUrl)
-        .filter(region => {
-          if (region.badge?.value === 'closed' || purchaseParents.length || offerCampaign(region) || purchaseListingUrl(source)) return true;
-          this.report?.prefilter(productFamily(region, this.catalog), ['no_campaign']);
-          return false;
-        });
+      const prepared = prepareProductRegions(response.body, source, fetched.pageUrl)
+        .map(region => ({ region, family: productFamily(region, this.catalog) }));
+      this.report?.preparedPage(target.hostname, prepared.length, prepared.filter(item => item.family !== 'other').length);
+      const regions = prepared.filter(({ region, family }) => {
+        if (region.badge?.value === 'closed' || purchaseParents.length || offerCampaign(region) || purchaseListingUrl(source)) return true;
+        this.report?.prefilter(family, ['no_campaign']);
+        this.report?.noCampaign(target.hostname, family, 'before_product');
+        return false;
+      });
       store.transaction(() => {
-        for (const region of regions) {
-          if (region.badge?.value === 'closed' || !offerCampaign(region) || productFamily(region, this.catalog) === 'other') continue;
+        for (const { region, family } of regions) {
+          if (region.badge?.value === 'closed' || !offerCampaign(region) || family === 'other') continue;
           for (const destination of region.purchaseLinks ?? []) {
             enqueuePublicSource(store, config, { destination, parent: source, relation: 'purchase',
               locator: region.locator, source: new URL(destination).hostname, depth: job.depth + 1, category: job.category });
@@ -609,16 +630,16 @@ export class OfferRunner {
         }
       });
       this.report?.count('regions_seen', regions.length);
-      const locators = new Set(regions.map(region => region.locator));
+      const locators = new Set(regions.map(({ region }) => region.locator));
       await this.failedFetch(source, signal, locators);
-      const digest = hash(regions.map(region => region.digest));
+      const digest = hash(regions.map(({ region }) => region.digest));
       const cursor = job.content_digest === digest ? job.cursor : 0;
       const count = PRODUCT_BATCH;
       let capped = false;
       let offset = cursor;
       for (; offset < Math.min(cursor + count, regions.length) && !signal.aborted; offset++) {
         if (!reserveDetail(store, this.cycle, job.source, caps.max_details_per_cycle)) { capped = true; break; }
-        const region = regions[offset];
+        const { region } = regions[offset];
         const purchase = purchaseParents.length ? await this.purchaseProof(region, job.url, purchaseParents, signal) : {};
         await this.product(region, observedAt, async () => {
           const at = () => new Date(store.now()).toISOString();

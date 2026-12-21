@@ -5,7 +5,7 @@ import { parseHtml, selectAll, decodeEntities, type El } from '../../lib/externa
 import { ParseBudget } from '../../lib/external/parse-budget';
 import { pangpangPost } from '../../lib/external/pangpang';
 
-export const PREPARATION_VERSION = 4;
+export const PREPARATION_VERSION = 5;
 export const PAGE_TEXT_LIMIT = 12000;
 const BUNDLE_PREAMBLE_LIMIT = 2000;
 const BUNDLE_BODY_LIMIT = 1200;
@@ -14,10 +14,18 @@ const BUNDLE_MIN_ITEMS = 2;
 export const BUNDLE_HINT = /(?:모음전|묶음전|패키지(?:\s*구성)?|여러\s*상품|(?:전체\s*)?\d+\s*종\s*(?:모음|구성|특가)|\d+\s*종\s*특가)/u;
 // Changing these selectors/tokens requires a preparation/filter version bump.
 const excludedTags = new Set(['nav', 'header', 'footer', 'aside', 'form', 'title']);
-const excludedTokens = /(?:^|[\s_-])(?:related|recommendations?|recommended|upsell|crosssell|navigation|menu|private|sr-only|hidden)(?:$|[\s_-])|추천|관련상품/iu;
+const excludedTokens = /(?:^|[\s_-])(?:related|recommendations?|recommended|upsell|crosssell|menu|private|sr-only)(?:$|[\s_-])|추천|관련상품/iu;
 const supportTokens = /(?:^|[\s_-])(?:customer(?:service|center)?|company(?:info)?|support|footer|inquir(?:y|ies)|qna|cscenter|business(?:info)?|relation|displaynone)(?:$|[\s_-])|고객센터|사업자정보|상품문의/iu;
-export const outsideProduct = (e: El) => supportTokens.test(`${e.attrs.id ?? ''} ${e.attrs.class ?? ''} ${e.attrs.role ?? ''}`) ||
-  excludedTokens.test(`${e.attrs.id ?? ''} ${e.attrs.class ?? ''} ${e.attrs.role ?? ''}`);
+const hiddenTokens = new Set(['hidden', 'is-hidden', 'js-hidden', 'u-hidden', 'visually-hidden']);
+function excludedAttribute(value: string) {
+  if (supportTokens.test(value) || excludedTokens.test(value)) return true;
+  return value.toLowerCase().split(/[\t\n\f\r ]+/).some(token => hiddenTokens.has(token) ||
+    token === 'navigation' || token.endsWith('-navigation') || token.endsWith('_navigation'));
+}
+export function outsideProduct(e: El) {
+  return excludedAttribute(e.attrs.class ?? '') || excludedAttribute(e.attrs.id ?? '') ||
+    (e.attrs.role ?? '').trim().toLowerCase() === 'navigation';
+}
 const excluded = (e: El) => outsideProduct(e) || excludedTags.has(e.tag) || /display\s*:\s*none|visibility\s*:\s*hidden/i.test(e.attrs.style ?? '');
 // The source's own status badge (text-status-*) is volatile run-state wording:
 // it never enters prepared text or the content hash, only deal_status. It stays

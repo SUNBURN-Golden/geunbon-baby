@@ -2,7 +2,7 @@ import { closeSync, constants, openSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { CODEX_MODEL, PRICE_MODELS } from '../../../shared/deal-price-evidence';
 import { safePath } from '../deepseek-web/atomic-state';
-import type { ProductFamily } from './admission';
+import type { DeferredClue, ProductFamily } from './admission';
 import type { ModelOutcome } from './collector-providers';
 
 // Report the provider that produced the verification reading, not its raw
@@ -25,7 +25,20 @@ function emptyFamily() {
 }
 type FamilyCounts = ReturnType<typeof emptyFamily>;
 
+function emptySource() {
+  return {
+    pages_prepared: 0, zero_region_pages: 0, regions_prepared: 0, target_regions: 0,
+    no_campaign_by_family: {} as Partial<Record<ProductFamily, number>>,
+    no_campaign_before_product: 0, no_campaign_at_admission: 0, extraction_admitted: 0,
+    deferred_clues: { missing_offer_price: 0, missing_deadline: 0 },
+  };
+}
+type SourceAdmissionStats = ReturnType<typeof emptySource>;
+const allEmpty = (stats?: SourceAdmissionStats) => stats && stats.pages_prepared >= 5 &&
+  stats.zero_region_pages === stats.pages_prepared;
+
 export class OfferReport {
+  private sources = new Map<string, SourceAdmissionStats>();
   private counts: Counts = this.emptyCounts();
   private families: Partial<Record<ProductFamily, FamilyCounts>> = {};
   private models: Record<string, Usage> = {};
@@ -63,6 +76,7 @@ export class OfferReport {
     this.cycle = cycle;
     this.counts = this.emptyCounts();
     this.families = {};
+    this.sources.clear();
     this.models = {};
     this.errors = {};
     this.fetchErrors = {};
@@ -92,6 +106,39 @@ export class OfferReport {
       const rejected = stats.prefilter_rejected_by_reason;
       rejected[reason] = (rejected[reason] ?? 0) + 1;
     }
+  }
+
+  private source(hostname: string) {
+    this.work = true;
+    const host = hostname.toLowerCase().replace(/\.$/, '');
+    const key = this.sources.has(host) || this.sources.size < 64 ? host : '__other__';
+    let stats = this.sources.get(key);
+    if (!stats) {
+      stats = emptySource();
+      this.sources.set(key, stats);
+    }
+    return stats;
+  }
+
+  preparedPage(hostname: string, regions: number, targets: number) {
+    const stats = this.source(hostname);
+    stats.pages_prepared++;
+    if (!regions) stats.zero_region_pages++;
+    stats.regions_prepared += regions;
+    stats.target_regions += targets;
+  }
+
+  noCampaign(hostname: string, family: ProductFamily, stage: 'before_product' | 'at_admission') {
+    const stats = this.source(hostname);
+    stats[stage === 'before_product' ? 'no_campaign_before_product' : 'no_campaign_at_admission']++;
+    const counts = stats.no_campaign_by_family;
+    counts[family] = (counts[family] ?? 0) + 1;
+  }
+
+  admitted(hostname: string, deferred: DeferredClue[]) {
+    const stats = this.source(hostname);
+    stats.extraction_admitted++;
+    for (const clue of deferred) stats.deferred_clues[clue]++;
   }
 
   model(outcome: ModelOutcome) {
@@ -140,6 +187,7 @@ export class OfferReport {
     return { cycle_id: 'offers:' + this.run + ':' + this.cycle, ...this.counts, provider: this.provider,
       fallback_reason: this.fallback, verification_provider: verificationProvider(this.verification),
       verification_reason: this.verificationReason, providers: structuredClone(this.models), provider_errors: { ...this.errors },
+      admission_by_source: structuredClone(Object.fromEntries(this.sources)),
       fetch_errors: { ...this.fetchErrors }, product_families: structuredClone(this.families),
       codex_calls_attempted: this.models[CODEX_MODEL]?.attempted ?? 0, codex_calls_succeeded: this.models[CODEX_MODEL]?.succeeded ?? 0,
       calls_attempted: totals.reduce((sum, row) => sum + row.attempted, 0),
@@ -158,6 +206,11 @@ export class OfferReport {
 
   finish() {
     if (!this.work) return;
+    for (const [hostname, stats] of this.sources) {
+      if (hostname === '__other__' || !allEmpty(stats) || !allEmpty(this.completed?.admission_by_source[hostname])) continue;
+      this.append('outcomes.jsonl', { type: 'warning', code: 'zero_region_pages', hostname,
+        pages_prepared: stats.pages_prepared, zero_region_pages: stats.zero_region_pages });
+    }
     this.completed = this.summary();
     this.append('cycle-audit.jsonl', { ...this.completed, phase: 'completed' });
     this.work = false;

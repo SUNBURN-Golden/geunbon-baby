@@ -1,5 +1,5 @@
 import { COLLECTOR_PRICE_VERIFIER, PRICE_MODELS, filterOfferCapture, PRICE_VERIFIER, assessPriceEvidence, configurationFields, digest, httpsSource, readProviderReading,
-  validReaderModel, type Capture, type OfficialApproval, type PriceEvidence, type PurchaseLinkEvidence, type ReaderPair, type SourceReadings } from '../../../shared/deal-price-evidence';
+  validReaderModel, type Capture, type OfficialApproval, type PriceEvidence, type PurchaseLinkEvidence, type Reading, type ReaderPair, type SourceReadings } from '../../../shared/deal-price-evidence';
 import { preparePage, type PreparedPage } from '../deepseek-web/page-content';
 import type { DeepSeekClient, DeepSeekUsage } from '../deepseek-web/types';
 import { officialProductText } from './official-product';
@@ -37,6 +37,7 @@ export type OfficialPage = { url: string; text: string; observedAt: string; appr
 export type VerifierDependencies = {
   complete: PriceCompletion;
   offerComplete?: PriceCompletion;
+  shouldVerifyOffer?: (first: Reading, source: Capture) => boolean;
   offerUrls?: boolean;
   collectorReaders?: boolean;
   // `beforeRequest` charges the official-page fetches (including redirects and
@@ -89,6 +90,7 @@ export function createPriceVerifier(deps: VerifierDependencies) {
       const complete = isOfficial ? deps.complete : deps.offerComplete ?? deps.complete;
       for (const i of [0, 1] as const) {
         if (i === 1 && deps.collectorReaders && !readings[0]) break;
+        if (i === 1 && !isOfficial && readings[0] && deps.shouldVerifyOffer && !deps.shouldVerifyOffer(readings[0], source)) break;
         try {
           const response = await complete(i, { system, user, ...(deps.collectorReaders ? { schema: PRICE_OUTPUT_SCHEMA } : {}) });
           if (deps.collectorReaders ? !validReaderModel(i, response.model) : response.model !== PRICE_MODELS[i]) throw new Error('provider_model_mismatch');

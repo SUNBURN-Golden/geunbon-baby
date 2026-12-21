@@ -114,7 +114,7 @@ function region(source: string, pageUrl: string, locator: string, title: string,
   const evidence = lines.join('\n');
   const text = filterOfferCapture(evidence.slice(0, 3600));
   return { locator, title, text, links, sellers, source, badge, truncated: evidence.length > 3600, image, purchaseLinks,
-    digest: hash([text, locator, badge, links, sellers, image, purchaseLinks, 'product-region@2']) };
+    digest: hash([text, locator, badge, links, sellers, image, purchaseLinks, 'product-region@3']) };
 }
 
 /** Walk explicit product containers first. A heading-delimited bundle assigns

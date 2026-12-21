@@ -64,3 +64,41 @@ export function admissionGates(region: ProductRegion, catalog: CatalogSnapshot |
   if (region.truncated) gates.add('capture_truncated');
   return [...gates];
 }
+
+export type DeferredClue = 'missing_offer_price' | 'missing_deadline';
+type AdmissionDecision = { reasons: string[]; blocking: string[]; deferred: DeferredClue[]; allowExtraction: boolean };
+const deferrable = (reason: string): reason is DeferredClue =>
+  reason === 'missing_offer_price' || reason === 'missing_deadline';
+
+function hasSubstantiveOfferBody(region: ProductRegion, now: number) {
+  const normalize = (value: string) => value.normalize('NFKC').replace(/\s+/g, ' ').trim()
+    .replace(/^\[(?:상품|항목|주문 가능)\]\s*/, '');
+  const title = normalize(productTitle(region));
+  // A forwarding listing may contain only the seller, a button and a split period.
+  const period = purchaseListingUrl(region.source) ? purchaseListingPeriod({
+    text: region.text, observed_at: new Date(now).toISOString(), url: region.source, hash: region.digest,
+  }) : null;
+  const body = period ? region.text.replace(period.quote, '') : region.text;
+  return body.split('\n').some(raw => {
+    const text = normalize(raw);
+    if (!text || text === title) return false;
+    const line = text.replace(/@[\w.]+|\[주문 가능\]|(?:공구\s*)?(?:구매|주문)하기|공구하러\s*가기/gu, '').trim();
+    return line !== title && !/^판매\s*소식[.!…]*$/.test(line) && !/^https?:\/\/\S+$/i.test(line) &&
+      /[\p{L}\p{N}]/u.test(line);
+  });
+}
+
+export function admissionDecision(region: ProductRegion, catalog: CatalogSnapshot | null, now: number,
+  proof?: PurchaseLinkEvidence, purchaseFailure?: string): AdmissionDecision {
+  const reasons = admissionGates(region, catalog, now, proof, purchaseFailure);
+  const blocked = { reasons, blocking: reasons, deferred: [], allowExtraction: false };
+  if (!reasons.every(deferrable)) return blocked;
+  if (reasons.length) {
+    if (proof || purchaseFailure || region.locator === 'caption' || isSocialOfferHost(new URL(region.source).hostname) ||
+        !offerCampaign(region) || productFamily(region, catalog) === 'other') return blocked;
+    if (reasons.includes('missing_deadline') && /수량\s*소진\s*시/.test(region.text.normalize('NFKC'))) return blocked;
+    if ((reasons.length === 2 || purchaseListingUrl(region.source) && reasons.includes('missing_offer_price')) &&
+        !hasSubstantiveOfferBody(region, now)) return blocked;
+  }
+  return { reasons, blocking: [], deferred: reasons, allowExtraction: true };
+}

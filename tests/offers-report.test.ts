@@ -97,3 +97,57 @@ test('fresh heartbeats and a restart cannot reset the scan or verification clock
     expect(offerActivity(fixture.store).activity_alerts).toMatchObject({ scan_stalled: false, verification_stalled: true });
   } finally { fixture.close(); }
 });
+
+test('source counters are bounded, split by rejection stage and isolated across cycles', () => {
+  const f = temporaryOfferStore(() => Date.parse('2026-11-22T00:00:00Z'));
+  try {
+    const report = new OfferReport(f.dir, 'run', 'one');
+    report.preparedPage('WWW.Example.com.', 3, 2);
+    report.noCampaign('www.example.com', 'carrier', 'before_product');
+    report.noCampaign('www.example.com', 'other', 'at_admission');
+    report.admitted('www.example.com', ['missing_deadline']);
+    report.count('candidates');
+    report.checkpoint();
+    report.preparedPage('constructor', 0, 0);
+    for (let i = 0; i < 65; i++) report.preparedPage(i + '.example.com', 1, 0);
+    report.preparedPage('www.example.com', 0, 0);
+    const stats = report.heartbeat().admission_by_source;
+    expect(Object.keys(stats)).toHaveLength(65);
+    expect(stats.__other__.pages_prepared).toBe(3);
+    expect(stats['constructor']).toMatchObject({ zero_region_pages: 1 });
+    expect(stats['www.example.com']).toEqual({
+      pages_prepared: 2, regions_prepared: 3, target_regions: 2, zero_region_pages: 1,
+      no_campaign_before_product: 1, no_campaign_at_admission: 1, no_campaign_by_family: { carrier: 1, other: 1 },
+      extraction_admitted: 1, deferred_clues: { missing_offer_price: 0, missing_deadline: 1 },
+    });
+    report.advance('two');
+    expect(report.heartbeat().admission_by_source).toEqual({});
+    report.preparedPage('www.example.com', 1, 1);
+    expect(report.heartbeat().last_completed_cycle?.admission_by_source).toEqual(stats);
+    const rows = readFileSync(join(f.dir, 'cycle-audit.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    expect(rows.map(row => row.phase)).toEqual(['first_candidate', 'completed']);
+    expect(rows[0].admission_by_source['www.example.com'].pages_prepared).toBe(1);
+    expect(rows[1].admission_by_source).toEqual(stats);
+  } finally { f.close(); }
+});
+
+test('cycles with only empty pages complete and warn on consecutive total failures per host', () => {
+  const f = temporaryOfferStore(() => Date.parse('2026-11-22T00:00:00Z'));
+  try {
+    const report = new OfferReport(f.dir, 'run', '1');
+    for (let cycle = 1; cycle <= 3; cycle++) {
+      for (let i = 0; i < 5; i++) {
+        report.preparedPage('shop.example.com', cycle === 3 ? 1 : 0, 0);
+        report.preparedPage('partial.example.com', i ? 0 : 1, 0);
+        if (i) report.preparedPage('small.example.com', 0, 0);
+      }
+      report.advance(String(cycle + 1));
+    }
+    const rows = readFileSync(join(f.dir, 'cycle-audit.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    expect(rows.map(row => row.phase)).toEqual(['completed', 'completed', 'completed']);
+    expect(JSON.parse(readFileSync(join(f.dir, 'outcomes.jsonl'), 'utf8'))).toMatchObject({
+      type: 'warning', code: 'zero_region_pages', cycle_id: 'offers:run:2', hostname: 'shop.example.com',
+      pages_prepared: 5, zero_region_pages: 5,
+    });
+  } finally { f.close(); }
+});

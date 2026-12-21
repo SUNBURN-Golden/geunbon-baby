@@ -373,3 +373,14 @@ The checked-in configuration maps the standalone Stokke chairs below. The live r
 상품마다 공구가, 승인된 공식 페이지의 정가, KST 마감일, 카탈로그 구성, 원문, 모델 판독 일치를 확인합니다. 두 판독은 같은 개인정보 필터링 원문을 독립적으로 읽습니다. 보류 코드는 `missing_offer_price`, `missing_deadline`, `configuration_mismatch`, `missing_official_coverage`, `source_unavailable`, `qwen_disagrees`와 가격 표시 제외 코드입니다. `model-1` 너도밤나무와 `model-2` 오크는 별도의 공식 경로와 구성으로 묶습니다. 현재 Linux registry 승인 및 사이트의 비어 있지 않은 동기화 영수증이 필요합니다. 접수된 근거가 무효화되면 사이트가 해당 가격 바인딩을 해제합니다.
 
 Linux에서 수집과 관리 토큰을 각자의 비밀 파일에서 읽고, HTTPS 사이트의 해당 API 경로로만 보냅니다. 시간별 `metrics-hourly.jsonl`은 완료된 KST 시간대의 조회와 제품·게이트·영수증·모델 사용량을 집계합니다. 사용량이나 비용을 확인할 수 없는 호출은 별도로 집계합니다. Instagram 429, checkpoint, 본인 확인, 2FA 경보는 즉시 같은 파일에 기록됩니다.
+
+### 상품 영역과 추출 중단 점검
+
+공개 웹의 상품 본문 준비 버전은 5, 영역 digest는 `product-region@3`입니다. 이전 영역과 digest가 다르면 페이지 커서가 처음부터 재개될 수 있습니다. 기존 요청·상품·호출·토큰 상한을 적용하며 큐나 캐시를 일괄 삭제할 필요가 없습니다.
+
+`cycle-audit.jsonl`에서 `collector="offers"`, `phase="completed"`인 행만 합산합니다. `first_candidate`는 중간 기록입니다. heartbeat의 `admission_by_source`는 현재 사이클, `last_completed_cycle.admission_by_source`는 직전 완료 사이클을 보여 줍니다. 최종 응답 hostname 64개까지 구분하고 추가 출처는 `__other__`로 합칩니다.
+
+1. `pages_prepared`는 정상 상품 응답의 파싱 횟수입니다. `zero_region_pages`는 캠페인 필터 전에 영역이 하나도 없던 횟수입니다. 검색·목록에서 조기 반환한 경우, 접근 실패, 부모·생존·공식가 재조회는 제외합니다. 같은 호스트에서 5회 이상 파싱하고 매번 영역이 없었던 완료 사이클이 연속 두 번이면 `outcomes.jsonl`에 `type="warning"`, `code="zero_region_pages"`와 호스트·사이클·건수를 남깁니다. 합산 버킷은 경고에서 제외합니다.
+2. `regions_prepared`는 필터 전 영역 수, `target_regions`는 그중 `other`를 제외한 수입니다. `regions_seen`은 초기 필터 통과 후 수입니다. `no_campaign_by_family`의 총합은 `no_campaign_before_product`와 `no_campaign_at_admission`의 합입니다. 완료 24개 사이클에서 출처별로 `other`를 뺀 탈락 수를 `target_regions`가 양수일 때 그 값으로 나눠 비교합니다. 커서 재개 시 페이지 전체를 다시 준비하므로 상세 처리 시점과 표본 수가 다를 수 있습니다. 09pangpang의 공구 본문과 Nuna 등 공식몰의 상시 판매를 구분해 조사합니다.
+3. `extraction_admitted`는 추출 진입 수입니다. 공구 근거가 있는 대상의 가격·마감 단서는 조건부로 유예하며 둘 다 없으면 실질적인 본문이 필요합니다. `deferred_clues`와 신규 revision의 `evidence.family`, `evidence.admission.deferred`를 확인합니다. 유예 상품은 첫 판독에서 공구가·정가·확정 마감의 원문 근거를 확보해야 독립 판독을 진행합니다. 최종 승인에는 두 판독 일치와 승인된 공식가 근거가 계속 필요합니다.
+4. 실제 호출은 `product_families`의 `extraction_attempted`·`verification_attempted`, `providers`, `outcomes.jsonl`의 `type="model_call"`, `role`, `provider`, `attempted=true`를 대조합니다. 진입 후 호출이 없으면 캐시·예산·provider 상태를 확인합니다. 판독이 재개돼도 공식가 승인과 구성이 준비되지 않으면 `missing_official_coverage`로 검증 성공이 0건일 수 있습니다.
