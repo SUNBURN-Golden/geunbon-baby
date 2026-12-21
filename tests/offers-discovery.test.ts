@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { expect, test, vi } from 'vitest';
 import raw from '../crawler/deepseek-web/offers.json';
 import { parseOfferConfig } from '../crawler/src/offers/config';
@@ -149,4 +150,14 @@ test('offer discovery accepts the common storefront doctype and bounded inline i
     '<svg><path d="' + 'M0 0 '.repeat(4500) + '"/></svg><main><a href="/products">유아용품</a></main>';
   expect(discoveryLinks(html, source)).toMatchObject([{ destination: source + 'products' }]);
   expect(() => discoveryLinks(html.replace('loose.dtd', 'unexpected.dtd'), source)).toThrow('unsupported_xml');
+});
+
+test('overflow containers keep only the visible product and its purchase link', () => {
+  const html = readFileSync('tests/fixtures/offers/hidden-and-recommendations.html', 'utf8');
+  const source = 'https://09pangpang.com/post/933639';
+  const url = 'https://shop.example.com/product/1';
+  const items = prepareProductRegions(html, source);
+  expect(items).toMatchObject([{ purchaseLinks: [url] }]);
+  expect(items[0].text).not.toMatch(/추천|비공개|고객센터|사업자정보/);
+  expect(discoveryLinks(html, source).map(link => link.destination)).toEqual([url]);
 });

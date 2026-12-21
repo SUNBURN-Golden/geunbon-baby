@@ -6,8 +6,8 @@ import type { DeepSeekUsage } from '../crawler/src/deepseek-web/types';
 import { fixture } from './helpers/collector';
 import { runDeepSeekWeb, type FetchPageResult } from '../crawler/src/deepseek-web/runner';
 import { loadDeepSeekWebConfig, modelProfile } from '../crawler/src/deepseek-web/config';
-import { preparePage } from '../crawler/src/deepseek-web/page-content';
-import { candidateDecision } from '../crawler/src/deepseek-web/candidate-filter';
+import { preparePage, PREPARATION_VERSION } from '../crawler/src/deepseek-web/page-content';
+import { candidateDecision, CANDIDATE_FILTER_VERSION } from '../crawler/src/deepseek-web/candidate-filter';
 import { loadGeunbonCatalog } from '../crawler/src/deepseek-web/catalog';
 import { buildExtractionPrompt, SYSTEM_INSTRUCTIONS, OUTPUT_SCHEMA } from '../crawler/src/deepseek-web/extract';
 import { usageFrom } from '../crawler/src/deepseek-web/client';
@@ -328,4 +328,8 @@ test('checked meaning deduplicates date wording across URLs and a legacy row can
   const legacy={...rows(s.dir)[0],id:'legacy',extraction:{...extraction(),url,checked_date:'2026-11-10'}};delete legacy.revision;
   writeFileSync(join(s.dir,'review-queue.jsonl'),JSON.stringify(legacy)+'\n');
   await s.run(['https://shop.example/product?id=3']);expect(rows(s.dir)).toHaveLength(2);
+});
+
+test('visibility change invalidates prepared content without changing candidate filtering', () => {
+  expect([PREPARATION_VERSION, CANDIDATE_FILTER_VERSION]).toEqual([5, 3]);
 });

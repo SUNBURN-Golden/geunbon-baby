@@ -1,5 +1,7 @@
+import { readFileSync } from 'node:fs';
+import { outsideProduct } from '../crawler/src/deepseek-web/page-content';
 import { expect, test, vi } from 'vitest';
-import { admissionGates, productFamily } from '../crawler/src/offers/admission';
+import { admissionDecision, admissionGates, productFamily } from '../crawler/src/offers/admission';
 import { offerConfig } from '../crawler/src/offers/config';
 import { discoveryLinks, emptyExtraction, offerCampaign, offerClueFailures, prepareProductRegions } from '../crawler/src/offers/evidence';
 import { enqueuePublicSource, retireExcludedSources } from '../crawler/src/offers/frontier';
@@ -213,3 +215,54 @@ test.each(['success', 'seller', 'different', 'missing_period', 'blocked', 'multi
     } finally { f.close(); }
   },
 );
+
+for (const attr of ['class', 'id']) {
+  test('matches visibility tokens in ' + attr, () => {
+    const outside = (value: string, role = '') => outsideProduct({ tag: 'div', attrs: { [attr]: value, role }, children: [], parent: null });
+    for (const value of ['overflow-hidden', 'overflow-x-hidden', 'overflow-y-hidden', 'navigation-uppercase-true',
+      'page-hide navigation-uppercase-true']) expect(outside(value), value).toBe(false);
+    for (const value of ['hidden', 'is-hidden', 'js-hidden', 'u-hidden', 'visually-hidden', 'navigation', 'main-navigation',
+      'site_navigation', 'sr-only', 'product-recommendations', 'customer-service', 'xans-layout-footer',
+      'overflow-hidden\t HIDDEN\n']) expect(outside(value), value).toBe(true);
+    expect(outside('', ' Navigation ')).toBe(true);
+  });
+}
+
+const fixtureHtml = (file: string) => readFileSync('tests/fixtures/' + file + '.html', 'utf8');
+test('the stored Pangpang article uses the visible heading', () => {
+  const [item] = prepareProductRegions(fixtureHtml('external/pangpang/deal1'), post);
+  expect(item.title).toBe('바밤단호박');
+  expect(item.text).not.toMatch(/바밤단호박 (공동구매|공구)/);
+});
+
+test.each([['933639', 'carrier'], ['896301', 'high_chair'], ['929093', 'bouncer']])(
+  'recovers visible product family for synthetic Pangpang post %s', (id, family) => {
+    const [item] = prepareProductRegions(fixtureHtml('offers/pangpang-' + id), 'https://09pangpang.com/post/' + id);
+    expect(productFamily(item, null)).toBe(family);
+    expect(item.text).not.toMatch(/상단 제목|접근성 제목/);
+  });
+
+test('recovers both Pangpang sections and the Nuna product under theme classes', () => {
+  const items = prepareProductRegions(fixtureHtml('offers/pangpang-911771'), 'https://09pangpang.com/post/911771');
+  expect(items.map(item => item.title)).toEqual(['상품 공구', '상세 설명']);
+  expect(new Set(items.map(item => item.locator)).size).toBe(2);
+  expect(prepareProductRegions(fixtureHtml('offers/nuna-relx-wind'), 'https://nuna-baby.jp/collections/fr-free/products/relx-wind'))
+    .toMatchObject([{ title: 'Nuna RELX Wind' }]);
+});
+
+test.each(['@seller 구매하기', '@seller주문하기', '공구하러 가기', '판매 소식…', 'https://shop.example.com/',
+  '@seller 구매하기\n마감일: 2026-11-24'])('thin forwarding listing stays blocked (%s)', body => {
+  const [region] = prepareProductRegions(html('아기띠 공구', '<p>' + body.replace('\n', '</p><p>') + '</p>'), post);
+  expect(admissionDecision(region, null, now)).toMatchObject({ allowExtraction: false, deferred: [] });
+});
+
+test('a written close date survives an additional supply disclaimer', () => {
+  expect(admissionDecision(prepare('아기띠 공구', end + '<p>수량 소진 시 조기 종료</p>'), null, now))
+    .toMatchObject({ allowExtraction: true, deferred: ['missing_offer_price'] });
+});
+
+test('a title with a handle and a merged order button cannot supply a description', () => {
+  const item = prepare('@seller 아기띠 공구', '@seller<button>주문하기</button>');
+  expect(admissionDecision(item, null, now).allowExtraction).toBe(false);
+  expect(admissionDecision({ ...item, title: '' }, null, now).allowExtraction).toBe(false);
+});

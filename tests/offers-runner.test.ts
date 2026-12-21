@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import * as evidence from '../crawler/src/offers/evidence';
 import { expect, test, vi } from 'vitest';
 import { homeDeals } from '../lib/home-deals';
 import { campaignDetail, publicActiveDeals, publicDealIds } from '../lib/deals';
@@ -64,9 +66,15 @@ test.each([
     expect(f.store.db.prepare('SELECT details FROM offer_work_counters').get()).toEqual({ details: 0 });
     expect(f.store.db.prepare('SELECT count(*) AS n FROM offer_product_revisions').get()).toEqual({ n: 0 });
     if (url === search) {
+      expect(f.runner.report!.heartbeat().admission_by_source).toEqual({});
       f.advance(60 * 60_000);
       expect(await f.runner.tick()).toBe(false);
       expect(f.transport.mock.calls.filter(([target]) => target === search)).toHaveLength(1);
+    } else {
+      expect(f.runner.report!.heartbeat().admission_by_source['www.doona.com']).toMatchObject({
+        pages_prepared: 1, zero_region_pages: 0, regions_prepared: 1, target_regions: 1,
+        no_campaign_by_family: { car_seat: 1 }, no_campaign_before_product: 1, no_campaign_at_admission: 0,
+      });
     }
   } finally { f.close(); }
 });
@@ -106,6 +114,7 @@ test.each([403, 503, new TransportError('source_blocked'), new TransportError('o
     const f = setup(detail, page, complete, site);
     try {
       await f.runner.tick();
+      expect(f.runner.report!.heartbeat().admission_by_source).toEqual({});
       f.advance(5 * 60_000);
       expect(await f.runner.tick()).toBe(false);
       expect(f.transport.mock.calls.filter(([url]) => url === detail)).toHaveLength(1);
@@ -347,7 +356,7 @@ test.each(['linked period', 'different product', 'missing sale price', 'missing 
           depth: 0, source: new URL(destination).hostname, category: '' });
       }
       f.store.db.prepare('UPDATE offer_frontier SET last_claimed=? WHERE url<>?').run(now - 1, listing);
-      const runner = new OfferRunner({ ...f, config, origin, transport, complete, site: testSite(db) });
+      const runner = new OfferRunner({ ...f, config, origin, transport, complete, site: testSite(db), journal: true });
       await runner.tick();
       expect(complete).not.toHaveBeenCalled();
       const edge = f.store.db.prepare("SELECT destination FROM offer_discovery_edges WHERE relation='purchase'").get();
@@ -355,6 +364,10 @@ test.each(['linked period', 'different product', 'missing sale price', 'missing 
       await runner.tick();
       expect(transport.mock.calls.every(([url]) => !new URL(url).hostname.includes('instagram.com'))).toBe(true);
       if (scenario === 'linked period') {
+        const sources = runner.report!.heartbeat().admission_by_source;
+        expect(Object.keys(sources).sort()).toEqual(['moade.app', 'seller.example.com']);
+        expect(sources['moade.app'].pages_prepared).toBe(1);
+        expect(sources['seller.example.com']).toMatchObject({ pages_prepared: 1, extraction_admitted: 1 });
         const row = f.store.db.prepare('SELECT evidence,failures FROM offer_product_revisions WHERE url=?').get(purchase) as { evidence: string; failures: string };
         expect(row?.failures).toBe('[]');
         expect(await db.prepare('SELECT deal_price_krw,list_price_krw,ends_at FROM deals').first()).toEqual({
@@ -420,4 +433,86 @@ test.each([
     expect(complete).toHaveBeenCalledTimes(2);
     expect(await db.prepare('SELECT count(*) n FROM deals').first()).toEqual({ n: 0 });
   } finally { f.close(); close(); }
+});
+
+test.each([
+  ['both', ['missing_offer_price', 'missing_deadline']],
+  ['price', ['missing_offer_price']],
+  ['deadline', ['missing_deadline']],
+] as const)('deferred %s clues retain the first reading without a spurious verifier outage', async (scenario, deferred) => {
+  const url = scenario === 'both' ? 'https://09pangpang.com/post/933639' : 'https://shop.example.com/product/1';
+  const page = scenario === 'both' ? readFileSync('tests/fixtures/offers/pangpang-933639.html', 'utf8') :
+    '<main><h1>아기띠 공구</h1><p>정가: 500,000원</p><p>' +
+      (scenario === 'price' ? '마감일: 2026-11-24' : '공구가: 390,000원') + '</p></main>';
+  const complete = vi.fn<ProviderClients>(async (_, input) => {
+    const { text } = JSON.parse(input.user);
+    const span = (quote: string) => ({ start: text.indexOf(quote), quote });
+    const metadata = { ...emptyExtraction, offer: { value: url, quote: url },
+      regular: scenario === 'both' ? null : { value: '500,000원', quote: '정가: 500,000원' } };
+    const reading = { amount: scenario === 'deadline' ? 390000 : null, configuration: null, identity: null,
+      price: scenario === 'deadline' ? span('공구가: 390,000원') : null,
+      deadline: scenario === 'price' ? span('마감일: 2026-11-24') : null };
+    return { model: PRICE_MODELS[0], finish_reason: 'stop', usage: { total_tokens: 3, prompt_tokens: 2, completion_tokens: 1 },
+      content: JSON.stringify({ metadata, price_reading: reading }) };
+  });
+  const f = setup(url, page, complete, async () => ({ status: 404, data: null }));
+  try {
+    await f.runner.tick();
+    expect(complete.mock.calls.map(([role]) => role)).toEqual(['extraction']);
+    const row = f.store.db.prepare('SELECT evidence, failures, verification FROM offer_product_revisions WHERE url=?').get(url);
+    expect(JSON.parse(String(row?.evidence))).toMatchObject({ family: 'carrier', admission: { deferred },
+      priceEvidence: { failed: null, offer: { readings: [expect.any(Object), null] } } });
+    expect(row?.verification).toBe('null');
+    const failures = JSON.parse(String(row?.failures));
+    expect(failures.includes('missing_offer_price')).toBe(scenario !== 'deadline');
+    expect(failures.includes('missing_deadline')).toBe(scenario !== 'price');
+    expect(failures).not.toContain('qwen_unavailable');
+    expect(failures).not.toContain('provider_retryable');
+    expect(failures.includes('missing_list_price')).toBe(scenario === 'both');
+    const summary = f.runner.report!.heartbeat();
+    expect(summary.provider_errors).toEqual({});
+    expect(summary.product_families.carrier).toMatchObject({ prefilter_rejected_by_reason: {}, extraction_attempted: 1,
+      verification_attempted: 0, verified: 0 });
+    expect(summary.admission_by_source[new URL(url).hostname]).toMatchObject({ pages_prepared: 1, regions_prepared: 1,
+      target_regions: 1, extraction_admitted: 1, deferred_clues: { missing_deadline: Number(scenario !== 'price'),
+        missing_offer_price: Number(scenario !== 'deadline') } });
+  } finally { f.close(); }
+});
+
+test.each(['supported', 'missing regular', 'unsupported regular', 'unsupported deadline'] as const)(
+  'deferred first reading requires all three source assertions (%s)', async scenario => {
+    // Simulate a missed prefilter clue while retaining the original, verifiable capture.
+    const missed = vi.spyOn(evidence, 'offerClueFailures').mockReturnValueOnce(['missing_deadline']);
+    const complete = vi.fn<ProviderClients>(async (_, input) => {
+      const { text } = JSON.parse(input.user);
+      const reading = mockReading(text, false);
+      if (scenario === 'unsupported deadline') reading.deadline!.start++;
+      const regular = scenario === 'missing regular' ? null :
+        { value: scenario === 'unsupported regular' ? '1원' : '500,000원', quote: '정가: 500,000원' };
+      return { content: JSON.stringify({ metadata: { ...emptyExtraction, regular }, price_reading: reading }),
+        model: CODEX_MODEL, finish_reason: 'stop', usage: { prompt_tokens: null, completion_tokens: null, total_tokens: null } };
+    });
+    const f = setup('https://shop.example.com/product/1', offerHtml.replace('<p>배송비: 3,000원</p>', ''), complete, async () => ({ status: 404, data: null }));
+    try {
+      await f.runner.tick();
+      expect(complete.mock.calls.map(([role]) => role)).toEqual(scenario === 'supported' ? ['extraction', 'verification'] : ['extraction']);
+      const row = f.store.db.prepare('SELECT failures FROM offer_product_revisions').get();
+      if (scenario !== 'supported') expect(JSON.parse(String(row?.failures))).toContain(
+        scenario === 'unsupported deadline' ? 'missing_deadline' : 'missing_list_price');
+    } finally { missed.mockRestore(); f.close(); }
+  });
+
+test.each(['empty', 'ordinary'] as const)('Pangpang distinguishes zero regions from admission rejection (%s)', async scenario => {
+  const page = scenario === 'empty' ? '<main>본문</main>' : '<article><h2>바운서</h2></article><article><h2>기타</h2></article>';
+  const f = setup(detail, page, vi.fn<ProviderClients>(), async () => ({ status: 404, data: null }));
+  try {
+    await f.runner.tick();
+    // Each cursor step prepares the full page but admits one region.
+    if (scenario === 'ordinary') await f.runner.tick();
+    const stats = f.runner.report!.heartbeat().admission_by_source['09pangpang.com'];
+    expect(stats).toMatchObject({ pages_prepared: scenario === 'empty' ? 1 : 2, zero_region_pages: Number(scenario === 'empty'),
+      regions_prepared: scenario === 'empty' ? 0 : 4, target_regions: scenario === 'empty' ? 0 : 2,
+      no_campaign_before_product: 0, no_campaign_at_admission: scenario === 'empty' ? 0 : 2, extraction_admitted: 0 });
+    expect(stats.no_campaign_by_family).toEqual(scenario === 'empty' ? {} : { bouncer: 1, other: 1 });
+  } finally { f.close(); }
 });

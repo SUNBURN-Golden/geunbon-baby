@@ -402,6 +402,12 @@ export function metadataStart(quote: string, observedAt?: string) {
 }
 const sameDeadline = (a: NonNullable<ReturnType<typeof writtenDeadline>>, b: NonNullable<ReturnType<typeof writtenDeadline>>) =>
   a.timestamp === b.timestamp && a.precision === b.precision;
+// For first-reading diagnostics only. Without a price we can check the
+// quoted date, but cannot bind it to a product for final verification.
+export function hasFirstReadingDeadline(capture: Capture, reading: Reading): boolean {
+  if (reading.price) return supportedDeadline(capture, reading) !== null;
+  return writtenDeadline(exactSpan(capture, reading.deadline), capture.observed_at) !== null;
+}
 function supportedDeadline(capture: Capture, reading: Reading) {
   const span = reading.deadline;
   const quote = exactSpan(capture, span);
