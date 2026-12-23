@@ -36,8 +36,8 @@ function testSite(db: D1Database) {
   });
 }
 
-function setup(url: string, page: string | number | TransportError, complete: ProviderClients, site: SiteClient) {
-  let clock = now;
+function setup(url: string, page: string | number | TransportError, complete: ProviderClients, site: SiteClient, initialTime = now) {
+  let clock = initialTime;
   const f = temporaryOfferStore(() => clock);
   const config = offerConfig();
   const transport = vi.fn(async (target: string) => {
@@ -516,3 +516,81 @@ test.each(['empty', 'ordinary'] as const)('Pangpang distinguishes zero regions f
     expect(stats.no_campaign_by_family).toEqual(scenario === 'empty' ? {} : { bouncer: 1, other: 1 });
   } finally { f.close(); }
 });
+
+const pangpangNow = Date.parse('2026-12-23T00:51:00+09:00');
+const emptyReader = () => vi.fn<ProviderClients>(async () => ({
+  model: PRICE_MODELS[0], finish_reason: 'stop', usage: { total_tokens: 3, prompt_tokens: 2, completion_tokens: 1 },
+  content: JSON.stringify({ metadata: emptyExtraction,
+    price_reading: { amount: null, price: null, deadline: null, configuration: null, identity: null } }),
+}));
+
+test.each(['931088', '941970', '941971'])('Pangpang post %s reaches extraction only', async id => {
+  const url = 'https://09pangpang.com/post/' + id;
+  const page = readFileSync('tests/fixtures/offers/pangpang-' + id + '.html', 'utf8');
+  const complete = emptyReader();
+  const f = setup(url, page, complete, async () => ({ status: 404, data: null }), pangpangNow);
+  try {
+    await f.runner.tick();
+    expect(complete.mock.calls.map(([role]) => role)).toEqual(['extraction']);
+    expect(JSON.parse(complete.mock.calls[0][1].user).text).not.toContain('공구');
+    const summary = f.runner.report!.heartbeat();
+    expect(summary.admission_by_source['09pangpang.com']).toMatchObject({
+      target_regions: 1, no_campaign_at_admission: 0, extraction_admitted: 1,
+      deferred_clues: { missing_offer_price: 1, missing_deadline: Number(id !== '941971') },
+    });
+    expect(summary.providers['deepseek-flash']).toMatchObject({ attempted: 1 });
+    expect(summary.product_families.car_seat).toMatchObject({ extraction_attempted: 1, verification_attempted: 0, verified: 0 });
+    expect(f.store.db.prepare("SELECT destination FROM offer_discovery_edges WHERE relation='purchase' AND parent=?").get(url))
+      .toEqual({ destination: 'https://seller.example.com/product/' + id });
+  } finally { f.close(); }
+});
+
+test.each([
+  ['공구 종료', 'ended'], ['<span class="text-status">종료</span>', 'ended'],
+  ['마감일: 2026-12-22', 'ended'], ['12/3</p><p>~</p><p>12/4', 'ended'],
+  ['시작일: 2026-12-28', 'future_week'], ['다음 주 오픈', 'future_week'],
+])('Pangpang skips extraction for %s', async (schedule, gate) => {
+  const page = '<article><h2>베베스완 방탄조끼 V5 아기띠</h2><p>' + schedule + '</p></article>';
+  const complete = vi.fn<ProviderClients>();
+  const f = setup('https://09pangpang.com/post/912597', page, complete, async () => ({ status: 404, data: null }), pangpangNow);
+  try {
+    await f.runner.tick();
+    expect(complete).not.toHaveBeenCalled();
+    expect(f.runner.report!.heartbeat().product_families.carrier?.prefilter_rejected_by_reason).toMatchObject({ [gate]: 1 });
+  } finally { f.close(); }
+});
+
+test.each(['match', 'closed', 'product changed', 'seller changed', 'no regular price',
+  'instagram link', 'instagram redirect', 'threads link', 'threads redirect'])(
+  'Pangpang rechecks a purchase without campaign wording (%s)', async scenario => {
+    const listing = '<article><h2>아기띠</h2><p>@fixture_seller</p><a href="DEST">구매하기</a></article>';
+    const social = scenario.startsWith('threads') ? 'https://www.threads.net/@fixture_seller' : 'https://www.instagram.com/fixture_seller';
+    const direct = scenario.endsWith(' link');
+    const page = listing.replace('DEST', direct ? social : seller);
+    const fresh = scenario === 'closed' ? page.replace('</article>', '<p>공구 종료</p></article>') :
+      scenario === 'product changed' ? page.replace('아기띠', '바운서') :
+      scenario === 'seller changed' ? page.replace('@fixture_seller', '@other') : page;
+    const purchase = '<main><h1>아기띠</h1><p>@fixture_seller</p><p>판매가 68,900원</p>' +
+      (scenario === 'no regular price' ? '' : '<p>정가 90,000원</p>') + '<p>마감일 2026-11-24</p></main>';
+    const complete = emptyReader();
+    const f = setup(detail, page, complete, async () => ({ status: 404, data: null }));
+    try {
+      await f.runner.tick();
+      expect(complete).not.toHaveBeenCalled();
+      expect(f.store.db.prepare("SELECT destination FROM offer_discovery_edges WHERE relation='purchase'").get())
+        .toEqual(direct ? undefined : { destination: seller });
+      f.transport.mockImplementation(async url => {
+        const redirect = url === seller && scenario.endsWith(' redirect');
+        const body = url === detail ? fresh : url === seller && !redirect ? purchase : '';
+        return { status: redirect ? 302 : body ? 200 : 404, finalUrl: url, body,
+          headers: redirect ? { location: social } : {}, cookies: [], bytes: Buffer.from(body) };
+      });
+      await f.runner.tick();
+      const requests = f.transport.mock.calls.map(([url]) => url);
+      expect(requests.some(url => /instagram\.com|threads\.net/.test(url))).toBe(false);
+      if (!direct) expect(requests).toContain(seller);
+      if (!direct && !scenario.endsWith(' redirect') && scenario !== 'no regular price')
+        expect(requests.filter(url => url === detail)).toHaveLength(2);
+      expect(complete.mock.calls.map(([role]) => role)).toEqual(scenario === 'match' ? ['extraction', 'verification'] : []);
+    } finally { f.close(); }
+  });
