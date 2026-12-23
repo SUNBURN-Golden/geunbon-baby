@@ -30,7 +30,7 @@ import { inspectOutput, parseProductReading, productPrompt, type CallScope, type
 import { collectorProviders } from './collector-providers';
 import { OfferReport } from './report';
 import { sourceIdentity } from './source-identity';
-import { admissionDecision, productFamily, type ProductFamily } from './admission';
+import { admissionDecision, hasCampaignContext, productFamily, type ProductFamily } from './admission';
 import { isOriginFailure, offerTransport, sourceLane, TransportError, type OfferTransport } from './transport';
 import type { InstagramResearch } from './instagram-research';
 
@@ -505,7 +505,7 @@ export class OfferRunner {
         if (listings.length !== 1) { purchaseFailure = 'purchase_link_ambiguous'; continue; }
         const listing = listings[0];
         if (locator !== listing.locator && !/^link:\d+$/.test(locator)) continue;
-        if (listing.truncated || listing.badge?.value === 'closed' || !offerCampaign(listing)) continue;
+        if (listing.truncated || listing.badge?.value === 'closed' || !hasCampaignContext(listing, productFamily(listing, this.catalog))) continue;
         const seller_handle = uniqueSellerHandle(listing.text);
         if (!seller_handle || seller_handle !== uniqueSellerHandle(region.text) ||
             [...region.sellers, ...listing.sellers].some(url => !/^https:\/\/09pangpang\.com\/account\/\d+$/.test(url) && sellerHandle(url) !== seller_handle)) {
@@ -622,7 +622,7 @@ export class OfferRunner {
       });
       store.transaction(() => {
         for (const { region, family } of regions) {
-          if (region.badge?.value === 'closed' || !offerCampaign(region) || family === 'other') continue;
+          if (region.badge?.value === 'closed' || !hasCampaignContext(region, family) || family === 'other') continue;
           for (const destination of region.purchaseLinks ?? []) {
             enqueuePublicSource(store, config, { destination, parent: source, relation: 'purchase',
               locator: region.locator, source: new URL(destination).hostname, depth: job.depth + 1, category: job.category });

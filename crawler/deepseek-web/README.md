@@ -384,3 +384,9 @@ Linux에서 수집과 관리 토큰을 각자의 비밀 파일에서 읽고, HTT
 2. `regions_prepared`는 필터 전 영역 수, `target_regions`는 그중 `other`를 제외한 수입니다. `regions_seen`은 초기 필터 통과 후 수입니다. `no_campaign_by_family`의 총합은 `no_campaign_before_product`와 `no_campaign_at_admission`의 합입니다. 완료 24개 사이클에서 출처별로 `other`를 뺀 탈락 수를 `target_regions`가 양수일 때 그 값으로 나눠 비교합니다. 커서 재개 시 페이지 전체를 다시 준비하므로 상세 처리 시점과 표본 수가 다를 수 있습니다. 09pangpang의 공구 본문과 Nuna 등 공식몰의 상시 판매를 구분해 조사합니다.
 3. `extraction_admitted`는 추출 진입 수입니다. 공구 근거가 있는 대상의 가격·마감 단서는 조건부로 유예하며 둘 다 없으면 실질적인 본문이 필요합니다. `deferred_clues`와 신규 revision의 `evidence.family`, `evidence.admission.deferred`를 확인합니다. 유예 상품은 첫 판독에서 공구가·정가·확정 마감의 원문 근거를 확보해야 독립 판독을 진행합니다. 최종 승인에는 두 판독 일치와 승인된 공식가 근거가 계속 필요합니다.
 4. 실제 호출은 `product_families`의 `extraction_attempted`·`verification_attempted`, `providers`, `outcomes.jsonl`의 `type="model_call"`, `role`, `provider`, `attempted=true`를 대조합니다. 진입 후 호출이 없으면 캐시·예산·provider 상태를 확인합니다. 판독이 재개돼도 공식가 승인과 구성이 준비되지 않으면 `missing_official_coverage`로 검증 성공이 0건일 수 있습니다.
+
+#### 09pangpang 진행 중 게시물 확인
+
+공구 데몬은 최종 응답이 `https://09pangpang.com/post/<숫자>`인 대상 상품에 한해 본문에 공구 문구가 없어도 후보로 봅니다. 제목만 있거나 공구를 명시적으로 부정하는 글은 제외합니다. 종료·다음 주 일정과 단순 전달 글은 추출하지 않습니다. 연도 없는 일정의 기간 외 판정은 차단에만 사용하며 오픈일로 마감을 만들지 않습니다. 구매 링크는 판매 페이지 처리 시 원문을 다시 읽고 상품명·판매자·링크·종료 여부를 확인합니다.
+
+배포 후 대상 글이 관찰된 첫 완료 사이클과 이후 완료 24개 사이클에서 위 기준으로 `admission_by_source["09pangpang.com"]`의 `target_regions`, `extraction_admitted` 합계가 각각 0보다 큰지 확인합니다. `deferred_clues`와 `product_families.car_seat.extraction_attempted`도 대조합니다. `providers["deepseek-flash"].attempted` 합계가 양수여도 공식가 조사나 검증 호출이 포함될 수 있습니다. 같은 `cycle_id`의 `outcomes.jsonl`에서 `collector="offers"`, `type="model_call"`, `role="extraction"`, `provider="deepseek-flash"`, `attempted=true`, `evidence="offer"`인 호출이 한 건 이상인지 확인합니다. 진입 후 호출이 없으면 캐시 적중, 누적 상한, 호출 예약과 provider backoff를 확인합니다.

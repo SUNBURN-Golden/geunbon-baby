@@ -266,3 +266,58 @@ test('a title with a handle and a merged order button cannot supply a descriptio
   expect(admissionDecision(item, null, now).allowExtraction).toBe(false);
   expect(admissionDecision({ ...item, title: '' }, null, now).allowExtraction).toBe(false);
 });
+
+const pangpangNow = Date.parse('2026-12-23T00:51:00+09:00');
+test.each([
+  ['931088', false, ['missing_offer_price', 'missing_deadline']],
+  ['941970', false, ['missing_offer_price', 'missing_deadline']],
+  ['941971', false, ['missing_offer_price']],
+  ['941971', true, ['missing_offer_price', 'missing_deadline']],
+] as const)('admits open Pangpang post %s (split period %s) without altering evidence', (id, split, deferred) => {
+  const page = fixtureHtml('offers/pangpang-' + id);
+  const [item] = prepareProductRegions(split ? page.replace('12/19 ~ 1/3', '12/19</p><p>~</p><p>1/3') : page,
+    'https://09pangpang.com/post/' + id);
+  expect(productFamily(item, null)).toBe('car_seat');
+  expect(offerCampaign(item)).toBe(false);
+  expect(admissionDecision(item, null, pangpangNow)).toEqual({ allowExtraction: true, reasons: deferred, blocking: [], deferred });
+});
+
+test.each(['https://nuna-baby.jp/products/seat', 'https://moade.app/p/test-model', 'https://buyg.kr/test-model',
+  'https://09pangpang.com/search/r/seat', 'https://09pangpang.com/post/not-a-number',
+  'https://09pangpang.com.example.org/post/941971', 'http://09pangpang.com/post/941971', 'https://09pangpang.com:8080/post/941971',
+])('requires campaign wording on %s', source => {
+  const [item] = prepareProductRegions(fixtureHtml('offers/pangpang-941970'), source);
+  expect(admissionDecision(item, null, pangpangNow).blocking).toContain('no_campaign');
+});
+
+test.each([
+  ['카시트', '공구 아님', 'no_campaign'], ['카시트', '공구 없음', 'no_campaign'],
+  ['카시트', '', 'title_only'], ['카시트', '@seller 구매하기', 'missing_offer_price'],
+  ['기저귀', '12/18 오픈', 'non_target_product'], ['분유', '12/18 오픈', 'non_target_product'],
+  ['일반 상품', '12/18 오픈', 'non_target_product'], ['카시트 전용 커버', '12/18 오픈', 'accessory_only'],
+  ['카시트', '12/3 ~ 12/4', 'ended'], ['카시트', '12/28 ~ 1/3', 'future_week'],
+  ['카시트', '1/1 ~ 1/3', 'future_week'], ['카시트', '12/28 오픈', 'future_week'],
+  ['카시트', '설명'.repeat(1900), 'capture_truncated'],
+])('keeps Pangpang exclusions for %s (%s)', (title, body, gate) => {
+  const [item] = prepareProductRegions(html(title, '<p>' + body + '</p>'), post);
+  expect(admissionDecision(item, null, pangpangNow).blocking).toContain(gate);
+});
+
+test('a Pangpang sale price still requires a public seller before deferring the deadline', () => {
+  const price = sale.replace('공구가', '판매가');
+  const link = '<a rel="seller" href="' + productUrl + '">구매하기</a>';
+  const [unlinked] = prepareProductRegions(html('카시트', price), post);
+  const [linked] = prepareProductRegions(html('카시트', price + link), post);
+  expect(admissionDecision(unlinked, null, pangpangNow).blocking).toContain('purchase_link_missing');
+  expect(admissionDecision(linked, null, pangpangNow)).toMatchObject({ allowExtraction: true, deferred: ['missing_deadline'] });
+});
+
+test('a yearless Pangpang opening follows the KST week across New Year without providing a deadline', () => {
+  const observed = Date.parse('2026-12-31T23:55:00+09:00');
+  const opening = (date: string) => prepareProductRegions(html('카시트', '<p>' + date + ' 오픈</p>'), post)[0];
+  expect(admissionDecision(opening('1/3'), null, observed)).toMatchObject({
+    allowExtraction: true, deferred: ['missing_offer_price', 'missing_deadline'],
+  });
+  expect(admissionDecision(opening('1/4'), null, observed).blocking).toContain('future_week');
+  expect(admissionDecision(opening('12/18'), null, Date.parse('2027-01-01T00:05:00+09:00')).allowExtraction).toBe(true);
+});

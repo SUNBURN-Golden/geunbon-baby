@@ -241,8 +241,11 @@ export function relevant(text: string, catalog: CatalogSnapshot | null, discover
 }
 
 const campaignSignal = /공구(?!\s*문의)|공동\s*구매(?!\s*문의)|기획전|모음전|특가전|(?:행사|이벤트|프로모션|할인|특가)\s*기간|기간\s*(?:한정|할인)|한정\s*특가|\bgroup[\s-]*buy\b/i;
+export function campaignDenied(region: ProductRegion) {
+  return /(?:공구|공동\s*구매)(?:가)?\s*(?:아님|아니|없음|없다)/.test(region.text);
+}
 export function offerCampaign(region: ProductRegion) {
-  return campaignSignal.test(region.text) && !/(?:공구|공동\s*구매)(?:가)?\s*(?:아님|아니|없음|없다)/.test(region.text);
+  return campaignSignal.test(region.text) && !campaignDenied(region);
 }
 
 export function offerClueFailures(text: string, timing = writtenOfferTiming(text)) {
