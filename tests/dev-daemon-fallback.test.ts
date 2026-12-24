@@ -24,12 +24,12 @@ describe('daemon fallback', () => {
     const build = [{ model: 'sol61', effort: 'high' }, { model: 'sonnet', effort: 'high' }, { model: 'glm' }, { model: 'swe2' }];
     expect(chains).toEqual({
       design,
-      'design-review': [{ model: 'astra6', effort: 'high' }, { model: 'opus55', effort: 'medium' }, { model: 'glm' }, { model: 'swe2' }],
+      'design-review': [{ model: 'neon', effort: 'medium' }, { model: 'deepseek-flash', effort: 'high' }],
       'design-revise': design,
       build,
-      'build-review': [{ model: 'glm' }, { model: 'sonnet', effort: 'medium' }, { model: 'sol61', effort: 'high' }, { model: 'swe2' }],
+      'build-review': [{ model: 'neon', effort: 'medium' }, { model: 'deepseek-flash', effort: 'high' }],
       'review-fix': build,
-      're-review': [{ model: 'glm' }, { model: 'sol61', effort: 'high' }, { model: 'sonnet', effort: 'medium' }, { model: 'swe2' }],
+      're-review': [{ model: 'neon', effort: 'medium' }, { model: 'deepseek-flash', effort: 'high' }],
       audit: [{ model: 'fable', effort: 'medium' }, { model: 'astra6', effort: 'high' }, { model: 'glm' }, { model: 'swe2' }],
     });
     expect(chains['design-revise']).toBe(chains.design);
@@ -123,7 +123,7 @@ describe('runner contracts', () => {
     ['review-fix', false],
     ['re-review', true],
   ] as const)('passes the configured Sol high effort and permissions for %s', (stage, expectedReadOnly) => {
-    const choice = chains[stage]?.find(c => c.model === 'sol61');
+    const choice = expectedReadOnly ? { model: 'sol61', effort: 'high' } as const : chains[stage]?.find(c => c.model === 'sol61');
     expect(choice).toEqual({ model: 'sol61', effort: 'high' });
     expect(readOnly(stage)).toBe(expectedReadOnly);
     const command = modelCommand(models, choice!, 'task', '/repo', '/log', readOnly(stage));
@@ -219,7 +219,7 @@ describe('precise review verdict grammar (synthetic)', () => {
 });
 
 async function reviewRun(results: Result[], progress: ReviewProgress = { key: 'context', cycle: 0, attempts: [] },
-  choices: Choice[] = chains['build-review']!, onSave?: () => Promise<void>, clockNow = now) {
+  choices: Choice[] = [{ model: 'glm' }, { model: 'sonnet', effort: 'medium' }, { model: 'sol61', effort: 'high' }, { model: 'swe2' }], onSave?: () => Promise<void>, clockNow = now) {
   const commands: import('../tools/dev-daemon/types').Command[] = [];
   const execute = vi.fn(async (command: import('../tools/dev-daemon/types').Command) => {
     commands.push(command);

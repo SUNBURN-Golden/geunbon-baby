@@ -1,7 +1,7 @@
-export type Provider = 'claude' | 'codex' | 'glm' | 'devin';
+export type Provider = 'claude' | 'codex' | 'glm' | 'devin' | 'agy' | 'deepseek-api';
 export type Stage = 'prepare' | 'design' | 'design-review' | 'design-revise' | 'build' |
   'build-review' | 'review-fix' | 're-review' | 'validate' | 'commit' | 'publish' | 'merge' | 'audit' | 'audit-enqueue' | 'done' | 'failed';
-export type ModelKey = 'fable' | 'astra6' | 'opus55' | 'sol61' | 'sonnet' | 'glm' | 'swe2';
+export type ModelKey = 'fable' | 'astra6' | 'opus55' | 'sol61' | 'sonnet' | 'glm' | 'swe2' | 'neon' | 'deepseek-flash';
 export interface Model { provider: Provider; id: string; note?: string }
 export interface Choice { model: ModelKey; effort?: 'medium' | 'high' }
 export interface ModelsConfig { models: Record<ModelKey, Model> }
@@ -44,6 +44,8 @@ export interface Command {
   cwd: string;
   env?: NodeJS.ProcessEnv;
   log: string;
+  answerFormat?: 'agy-stream-json';
+  deepseekReview?: { prompt: string; readOnly: boolean; phase?: 'original' | 'clarification' };
   answerFile?: string;
   /** Model print-mode stream artifacts; ordinary commands retain existing behavior. */
   captureStreams?: boolean;
@@ -55,7 +57,7 @@ export interface Result { code: number; output: string; answer: string; stdout?:
 export type Execute = (command: Command) => Promise<Result>;
 
 export type Decision = 'APPROVE' | 'CHANGES';
-export type AnswerSource = 'final-answer-file' | 'stdout' | 'combined' | 'stream-unknown';
+export type AnswerSource = 'agy-result' | 'api-message' | 'final-answer-file' | 'stdout' | 'combined' | 'stream-unknown';
 export interface ReviewInvocation {
   log: string;
   status: 'issued' | 'completed';

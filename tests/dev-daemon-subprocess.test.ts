@@ -3,7 +3,9 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { ProcessRunner } from '../tools/dev-daemon/runner';
+import config from '../tools/dev-daemon/models.json';
+import type { ModelsConfig } from '../tools/dev-daemon/types';
+import { ProcessRunner, modelCommand } from '../tools/dev-daemon/runner';
 import type { Command } from '../tools/dev-daemon/types';
 
 const temps: string[] = [];
@@ -86,4 +88,19 @@ describe('real local subprocess prompt transport (no models/network)', () => {
     expect(result.stdout).not.toContain('\ufffd'); expect(result.stderr).toBe('git diagnostic');
     expect(Buffer.byteLength(await readFile(cmd.log, 'utf8'))).toBeLessThan(1100);
   });
+});
+
+it.each(['한'.repeat(60001), 'a'.repeat(200000)])('delivers Neon event via stdin above Linux single-argument limit (#%#)', async text => {
+  const child = await command(`
+    const input = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+    const response = input.event + ' ' + require('node:crypto').createHash('sha256').update(input.message.content).digest('hex');
+    process.stdout.write(JSON.stringify({event:'result', result:{status:'SUCCESS', response}}));
+  `);
+  const cmd = modelCommand(config as ModelsConfig, { model: 'neon' }, text, child.cwd, child.log, true);
+  expect(cmd.args).toContain('plan');
+  expect(cmd.args).toContain('gemini-4-neon-medium');
+  expect(cmd.args).not.toContain('--dangerously-skip-permissions');
+  expect(cmd.args.join(' ')).not.toContain(text);
+  const result = await new ProcessRunner().execute({ ...cmd, bin: child.bin, args: child.args });
+  expect(result.answer).toBe('user ' + createHash('sha256').update(text).digest('hex'));
 });

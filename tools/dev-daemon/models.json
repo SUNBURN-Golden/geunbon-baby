@@ -1,5 +1,7 @@
 {
   "models": {
+    "neon": { "provider": "agy", "id": "gemini-4-neon" },
+    "deepseek-flash": { "provider": "deepseek-api", "id": "deepseek-flash" },
     "fable": { "provider": "claude", "id": "fable", "note": "Alias advertised by local claude --help; uses .claude-fable profile." },
     "astra6": { "provider": "codex", "id": "gpt-6-astra", "note": "Found in /home/box/.codex/models_cache.json; no inference probe used." },
     "opus55": { "provider": "claude", "id": "opus", "note": "Opus 5.5 slot: local CLI advertises opus alias. Alias version is provider-controlled; pin here if needed." },

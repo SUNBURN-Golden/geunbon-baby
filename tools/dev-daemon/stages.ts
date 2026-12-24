@@ -2,14 +2,15 @@ import type { Choice, Stage } from './types';
 
 const design: Choice[] = [{ model: 'opus55', effort: 'medium' }, { model: 'astra6', effort: 'high' }, { model: 'glm' }, { model: 'swe2' }];
 const build: Choice[] = [{ model: 'sol61', effort: 'high' }, { model: 'sonnet', effort: 'high' }, { model: 'glm' }, { model: 'swe2' }];
+const review: Choice[] = [{ model: 'neon', effort: 'medium' }, { model: 'deepseek-flash', effort: 'high' }];
 export const chains: Partial<Record<Stage, Choice[]>> = {
   design,
-  'design-review': [{ model: 'astra6', effort: 'high' }, { model: 'opus55', effort: 'medium' }, { model: 'glm' }, { model: 'swe2' }],
+  'design-review': review,
   'design-revise': design,
   build,
-  'build-review': [{ model: 'glm' }, { model: 'sonnet', effort: 'medium' }, { model: 'sol61', effort: 'high' }, { model: 'swe2' }],
+  'build-review': review,
   'review-fix': build,
-  're-review': [{ model: 'glm' }, { model: 'sol61', effort: 'high' }, { model: 'sonnet', effort: 'medium' }, { model: 'swe2' }],
+  're-review': review,
   audit: [{ model: 'fable', effort: 'medium' }, { model: 'astra6', effort: 'high' }, { model: 'glm' }, { model: 'swe2' }],
 };
 export const readOnly = (stage: Stage) => !['build', 'review-fix'].includes(stage);
@@ -46,4 +47,12 @@ export function inspectVerdict(answer: string): VerdictInspection {
 }
 export function verdict(answer: string): 'APPROVE' | 'CHANGES' | undefined {
   return inspectVerdict(answer).decision;
+}
+
+export function verdictStatus(answer: string) {
+  const inspection = inspectVerdict(answer);
+  if (inspection.decision) return 'valid';
+  if (new Set(inspection.decisions).size > 1) return 'conflicting';
+  if (inspection.malformed) return 'malformed';
+  return inspection.decisions.length ? 'not_final' : 'missing';
 }

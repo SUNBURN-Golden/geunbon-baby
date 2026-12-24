@@ -1,3 +1,6 @@
+import { runDeepSeek } from './deepseek';
+import { isDiagnosticLine } from './limits';
+import { verdictStatus } from './stages';
 import { spawn } from 'node:child_process';
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createWriteStream } from 'node:fs';
@@ -20,7 +23,20 @@ export function redactor(env: Record<string, string | undefined> = process.env):
 export function modelCommand(config: ModelsConfig, choice: Choice, prompt: string, cwd: string,
   log: string, readOnly: boolean, protectedRoots: string[] = []): Command {
   const model = config.models[choice.model];
+  if (model.provider === 'deepseek-api') {
+    return { bin: 'deepseek-api', args: [], cwd, log, deepseekReview: { prompt, readOnly } };
+  }
   const env = { ...process.env };
+  if (model.provider === 'agy') {
+    if (!readOnly) throw new Error('Neon is review-only');
+    const effort = choice.effort ?? 'medium';
+    return {
+      bin: '/home/box/.local/bin/agy', cwd, env, log, answerFormat: 'agy-stream-json',
+      input: { transport: 'stdin', text: JSON.stringify({ event: 'user', message: { content: prompt } }) + '\n' },
+      args: ['--model', `${model.id}-${effort}`, '--effort', effort, '--mode', 'plan', '--print-timeout', '40m',
+        '--input-format', 'stream-json', '--output-format', 'stream-json'],
+    };
+  }
   if (model.provider === 'codex') return {
     bin: 'codex', cwd, log, env, input: { text: prompt, transport: 'stdin' }, answerFile: `${log}.answer`,
     args: ['exec', '-m', model.id, '-c', `model_reasoning_effort=${choice.effort ?? 'high'}`,
@@ -51,11 +67,13 @@ export function modelCommand(config: ModelsConfig, choice: Choice, prompt: strin
 
 export class ProcessRunner {
   private child?: ReturnType<typeof spawn>;
+  private readonly shutdown = new AbortController();
   private stopped = false;
   constructor(private readonly timeoutMs = 45 * 60000, private readonly scrub = redactor()) {}
 
   stop(): void {
     this.stopped = true;
+    this.shutdown.abort();
     const pid = this.child?.pid;
     this.kill('SIGTERM', pid);
     const timer = setTimeout(() => this.kill('SIGKILL', pid), 5000);
@@ -71,6 +89,11 @@ export class ProcessRunner {
     await mkdir(dirname(command.log), { recursive: true, mode: 0o700 });
     if (command.answerFile) await rm(command.answerFile, { force: true });
     if (this.stopped) throw new Error('Daemon stopping');
+    if (command.deepseekReview) {
+      const result = await runDeepSeek(command.deepseekReview, command.log, this.scrub, this.shutdown.signal);
+      if (this.stopped) throw new Error('Daemon stopping');
+      return result;
+    }
     let inputDir: string | undefined;
     try {
       const args = [...command.args];
@@ -98,7 +121,44 @@ export class ProcessRunner {
     let output = '', stdout = '', stderr = '', bytes = 0, exceeded = false;
     let stdoutBytes = 0, stdoutTruncated = false;
     const pending = ['', ''];
+    const neon = command.answerFormat === 'agy-stream-json';
+    let finalResponse = '', denied = '', invalidStream = false;
+    const diagnostic = (line: string) => {
+      if (/auto[- ]denied|permission denied/i.test(line)) {
+        denied = /read_file/i.test(line) ? 'read_file' : /command/i.test(line) ? 'command' : 'tool';
+      } else if (isDiagnosticLine(line)) stderr += this.scrub(line) + '\n';
+    };
+    // JSON envelopes hide the line prefixes used by providerDiagnostics.
+    const eventDiagnostic = (message: unknown) => {
+      if (typeof message === 'string') message.split(/\r?\n/).forEach(diagnostic);
+    };
     const record = (text: string, stream?: number) => {
+      if (neon) {
+        // Consume complete JSONL records before scrubbing. Never persist tool
+        // events, prompt echoes or stderr as review text.
+        bytes += Buffer.byteLength(text);
+        if (bytes > 16 * 1024 * 1024) { exceeded = true; this.kill('SIGTERM'); return; }
+        for (const line of text.split('\n')) {
+          if (!line.trim()) continue;
+          if (stream !== 0) { diagnostic(line); continue; }
+          try {
+            const event = JSON.parse(line);
+            if (event?.event === 'result') {
+              const result = event.result;
+              finalResponse = result?.status === 'SUCCESS' && typeof result.response === 'string' ? result.response : '';
+              if (!finalResponse) {
+                eventDiagnostic(result?.response);
+                eventDiagnostic(result?.error?.message ?? result?.error ?? result?.message);
+              } else if (/^\s*jetski:\s*no output produced\b/i.test(finalResponse) && verdictStatus(finalResponse) !== 'valid') {
+                diagnostic(finalResponse);
+              }
+            } else if (event?.event === 'error') {
+              eventDiagnostic(event.error?.message ?? event.error ?? event.message);
+            }
+          } catch { diagnostic(line); invalidStream = true; }
+        }
+        return;
+      }
       const safe = this.scrub(text);
       log.write(safe);
       if (bytes < 16 * 1024 * 1024) {
@@ -159,6 +219,18 @@ export class ProcessRunner {
     if (exceeded) record('\nRunner output exceeded 16 MiB.\n');
     if (inputFailed || !inputFinished) { inputFailed = true; record('\nRunner prompt delivery failed.\n'); }
     let answer = output;
+    if (neon) {
+      const prompt = command.input && JSON.parse(command.input.text).message.content;
+      if (prompt && finalResponse.includes(prompt)) invalidStream = true;
+      if (denied || invalidStream || !finalResponse.trim() || code || timedOut || exceeded || inputFailed) {
+        code ||= 1;
+        answer = '';
+      } else answer = this.scrub(finalResponse);
+      const status = denied ? `permission_denied_${denied}` : invalidStream ? 'invalid_stream' :
+        timedOut ? 'timeout' : exceeded ? 'output_limit' : inputFailed ? 'stdin_failed' : !finalResponse.trim() ? 'empty_answer' : code ? 'failed' : verdictStatus(answer);
+      output = `Neon review: ${status}\n`;
+      log.write(output);
+    }
     if (command.answerFile) {
       try { answer = this.scrub(await readFile(command.answerFile, 'utf8')); }
       catch { answer = ''; }
