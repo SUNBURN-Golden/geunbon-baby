@@ -4,8 +4,8 @@ import { createHash } from 'node:crypto';
 import { fallback } from './fallback';
 import { Queue, atomicWrite, exists } from './queue';
 import { chains, isReview, readOnly } from './stages';
-import { promptFor } from './prompts';
-import { buildReviewContext } from './review-context';
+import { promptFor, reviewPrompt } from './prompts';
+import { buildReviewEvidence, REVIEW_CONTEXT_BYTES, safeParents } from './review-context';
 import { cleanupWorktree } from './worktrees';
 import { prepareWorktree } from './prepare-worktree';
 import type { Execute, ModelsConfig, Result, Stage, State, Task } from './types';
@@ -159,7 +159,7 @@ export class Daemon {
     const paths = new Set([...eligible, ...baselinePaths]);
     for (const file of [...paths].sort()) {
       const path = resolve(task.worktree, file);
-      if (!path.startsWith(task.worktree + '/')) throw new Error('Unexpected review path');
+      if (!await safeParents(task.worktree, file)) throw new Error('Unexpected review path');
       try {
         const info = await lstat(path);
         if (!info.isFile() && !info.isSymbolicLink()) throw new Error('Review cannot fingerprint this file type');
@@ -179,16 +179,21 @@ export class Daemon {
     catch { throw new Error('Blueprint TASK.md cannot be read'); }
     await this.checkBranch(task);
     const before = readOnly(stage) ? await this.fingerprint(task) : undefined;
-    let reviewContext = '';
+    let changes;
     if (stage === 'build-review' || stage === 're-review') {
-      reviewContext = await buildReviewContext({ cwd: task.worktree, execute: this.options.execute, log: label => this.log(label) });
+      const fixed = reviewPrompt(task, blueprint, { text: '', bytes: 0, complete: true, omissions: [] });
+      const maxBytes = REVIEW_CONTEXT_BYTES - fixed.bytes - 512; // reserve omission diagnostics
+      if (maxBytes < 256) throw new Error('prompt_too_large: required review material');
+      changes = await buildReviewEvidence({ maxBytes, cwd: task.worktree, execute: this.options.execute, log: label => this.log(label) });
     }
     // Checkpoint the attempt number before invoking a potentially interrupted process.
     const invocation = ++task.attempts;
     await this.save();
-    const prompt = promptFor(task, blueprint) + reviewContext;
+    const prompt = promptFor(task, blueprint) + (changes?.text ?? '');
+    const evidence = isReview(stage) ? reviewPrompt(task, blueprint, changes) : undefined;
+    if (evidence && evidence.bytes > REVIEW_CONTEXT_BYTES) throw new Error('prompt_too_large: required review material');
     if (isReview(stage)) {
-      const key = createHash('sha256').update(JSON.stringify([task.id, stage, task.round, before, prompt,
+      const key = createHash('sha256').update(JSON.stringify([task.id, stage, task.round, before, prompt, evidence,
         chains[stage], this.options.config])).digest('hex');
       if (task.reviewProgress?.key !== key) {
         if (task.reviewProgress) (task.reviewHistory ??= []).push(task.reviewProgress);
@@ -199,7 +204,7 @@ export class Daemon {
     const result = await fallback({ config: this.options.config, choices: chains[stage]!, prompt,
       cwd: task.worktree, readOnly: readOnly(stage), execute: this.options.execute, now: this.now,
       unknownResetMs: this.options.unknownResetMs, protectedRoots: [this.options.repo, this.commonDir, this.options.queue.root],
-      review: isReview(stage) ? { progress: task.reviewProgress!, save: () => this.save() } : undefined,
+      review: isReview(stage) ? { evidence, progress: task.reviewProgress!, save: () => this.save() } : undefined,
       logPath: (choice, index, phase, cycle) => join(this.options.queue.root, 'logs', task.id, `${String(invocation).padStart(5, '0')}-${stage}-${task.round}-${index}-${choice.model}${phase === 'clarification' ? '-clarification' : ''}-cycle${cycle ?? 0}.log`),
     });
     if (before && before !== await this.fingerprint(task)) throw new Error('Read-only stage modified the worktree; inspect logs and changes');

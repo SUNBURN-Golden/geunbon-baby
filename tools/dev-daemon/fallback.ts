@@ -1,17 +1,16 @@
-import { isLimited, parseReset } from './limits';
+import { isLimited, isDiagnosticLine, parseReset } from './limits';
 import { modelCommand } from './runner';
 import { inspectVerdict, normalizeAnswer, verdict } from './stages';
 import { clarificationPrompt } from './prompts';
 import type { AnswerSource, Choice, Decision, Execute, ModelsConfig, Result, ReviewInvocation, ReviewProgress } from './types';
 
-const diagnosticLine = /^\s*(?:error\b|api error\b|http\b|429\b|you['’]ve hit your\b|(?:usage|rate)[- _]?limit|quota\b|(?:limit\s+)?resets?\b)/i;
 export function providerDiagnostics(result: Result, prompt: string): string {
   const input = normalizeAnswer(prompt);
   const promptLines = new Set(input.split('\n').map(line => line.trim()).filter(Boolean));
   const withoutPrompt = (text: string) => (input ? normalizeAnswer(text).split(input).join('') : normalizeAnswer(text))
     .split('\n').filter(line => !promptLines.has(line.trim()));
-  const errors = withoutPrompt(result.stdout ?? result.output).filter(line => diagnosticLine.test(line) && isLimited(line));
-  return [...withoutPrompt(result.stderr ?? '').filter(line => diagnosticLine.test(line) ||
+  const errors = withoutPrompt(result.stdout ?? result.output).filter(line => isDiagnosticLine(line) && isLimited(line));
+  return [...withoutPrompt(result.stderr ?? '').filter(line => isDiagnosticLine(line) ||
     /^\s*(?:account limited\b|your account (?:is |has been )?limited\b|(?:warning|warn):)/i.test(line)), ...errors].join('\n');
 }
 
@@ -24,7 +23,7 @@ export function reviewAnswer(result: Result, prompt: string, isolated: boolean):
       answer = answer.split(normalizeAnswer(prompt)).join('');
       answer = answer.replace(/^\s*(?:user|prompt:)\s*\n/i, '');
     }
-    return answer.split('\n').filter(line => !(diagnosticLine.test(line) && isLimited(line)) &&
+    return answer.split('\n').filter(line => !(isDiagnosticLine(line) && isLimited(line)) &&
       !/^\s*(?:warning: rejected a tool call|\[claude-code:[^\]]+\])/.test(line)).join('\n');
   };
   if (result.stdout === undefined && result.stderr === undefined) {
@@ -47,7 +46,7 @@ export async function fallback(options: {
   config: ModelsConfig; choices: Choice[]; prompt: string; cwd: string; readOnly: boolean;
   logPath: (choice: Choice, index: number, phase?: 'original' | 'clarification', cycle?: number) => string; execute: Execute;
   protectedRoots?: string[]; now?: () => number; unknownResetMs?: number;
-  review?: { progress: ReviewProgress; save: () => Promise<void> };
+  review?: { evidence?: { prompt: string; complete: boolean }; progress: ReviewProgress; save: () => Promise<void> };
 }): Promise<FallbackResult> {
   const now = options.now ?? Date.now;
   const resets: number[] = [], failures: string[] = [];
@@ -60,7 +59,11 @@ export async function fallback(options: {
     await options.review!.save();
   }
   for (const [index, choice] of options.choices.entries()) {
-    const isolated = options.config.models[choice.model].provider === 'codex';
+    const provider = options.config.models[choice.model].provider;
+    const source = provider === 'agy' ? 'agy-result' : provider === 'deepseek-api' ? 'api-message' : undefined;
+    const isolated = provider === 'codex' || !!source;
+    const evidence = source ? options.review?.evidence : undefined;
+    const context = evidence?.prompt ?? options.prompt;
     let attempt = progress?.attempts.find(a => a.cycle === progress.cycle && a.modelIndex === index);
     if (progress && !attempt) {
       attempt = { cycle: progress.cycle, modelIndex: index, original: {
@@ -76,28 +79,36 @@ export async function fallback(options: {
     }
     const invoke = async (record: ReviewInvocation | undefined, prompt: string, phase: 'original' | 'clarification') => {
       if (record?.status === 'completed') return record.result!;
-      const result = await options.execute(modelCommand(options.config, choice, prompt, options.cwd,
-        record?.log ?? options.logPath(choice, index, phase, progress?.cycle), options.readOnly, options.protectedRoots));
+      const command = modelCommand(options.config, choice, prompt, options.cwd,
+        record?.log ?? options.logPath(choice, index, phase, progress?.cycle), options.readOnly, options.protectedRoots);
+      if (command.deepseekReview) command.deepseekReview.phase = phase;
+      let result: Result;
+      try { result = await options.execute(command); }
+      catch (error) {
+        if (!source || (error instanceof Error && error.message === 'Daemon stopping')) throw error;
+        result = { code: 1, answer: '', output: '' };
+      }
       if (record) {
         record.status = 'completed';
-        // Codex tool transcripts stay in process logs, not the durable review
-        // checkpoint. Print-mode streams remain separate for conflict checks.
+        // Codex, Neon and DeepSeek have a dedicated answer even when stderr
+        // contains diagnostics. Only print-mode reviews reconstruct it from streams.
         const diagnostics = providerDiagnostics(result, prompt);
         record.result = isolated ? { code: result.code, answer: result.answer, output: '', stdout: '', stderr: diagnostics } :
           { code: result.code, answer: result.stdout === undefined && result.stderr === undefined ? result.answer : '',
             output: diagnostics, stdout: result.stdout, stderr: result.stderr };
         const selected = reviewAnswer(result, prompt, isolated);
-        record.answerSource = selected.source;
-        record.outcome = isLimited(providerDiagnostics(result, prompt)) ? 'restriction' :
-          result.code !== 0 ? `exit ${result.code}` : selected.decision ?? 'missing/ambiguous VERDICT';
+        record.answerSource = source ?? selected.source;
+        record.outcome = isLimited(diagnostics) ? 'restriction' :
+          result.code !== 0 ? `exit ${result.code}` : evidence?.complete === false && selected.decision === 'APPROVE' ?
+          'context_incomplete' : selected.decision ?? 'missing/ambiguous VERDICT';
         await options.review!.save();
       }
       return result;
     };
-    const result = await invoke(attempt?.original, options.prompt, 'original');
+    const result = await invoke(attempt?.original, context, 'original');
     // Preserve ordinary generation behavior; reviews check restrictions first.
-    if (!options.review && result.code === 0 && result.answer.trim()) return { kind: 'success', answer: result.answer };
-    const diagnostics = providerDiagnostics(result, options.prompt);
+    if (!source && !options.review && result.code === 0 && result.answer.trim()) return { kind: 'success', answer: result.answer };
+    const diagnostics = providerDiagnostics(result, context);
     const limited = isLimited(diagnostics);
     allLimited &&= limited; // Only ORIGINAL invocations determine all-quota pause.
     if (limited) {
@@ -107,10 +118,21 @@ export async function fallback(options: {
       continue;
     }
     if (result.code !== 0) { failures.push(`${choice.model}: exit ${result.code}`); continue; }
+    if (source && !result.answer.trim()) { failures.push(`${choice.model}: empty answer`); continue; }
+    if (!options.review && source) {
+      const decision = verdict(result.answer);
+      if (decision) return { kind: 'success', answer: result.answer, decision, answerSource: source };
+      failures.push(`${choice.model}: missing/ambiguous VERDICT`);
+      continue;
+    }
     if (!options.review) { failures.push(`${choice.model}: empty answer`); continue; }
-    const original = reviewAnswer(result, options.prompt, isolated);
-    if (original.decision) return { kind: 'success', answer: original.answer, decision: original.decision, answerSource: original.source };
-    const prompt = clarificationPrompt(options.prompt, original.answer);
+    const original = reviewAnswer(result, context, isolated);
+    if (evidence?.complete === false && original.decision !== 'CHANGES') {
+      failures.push(`${choice.model}: context_incomplete`);
+      continue;
+    }
+    if (original.decision) return { kind: 'success', answer: original.answer, decision: original.decision, answerSource: source ?? original.source };
+    const prompt = clarificationPrompt(context, original.answer);
     if (!attempt!.clarification) {
       attempt!.clarification = { status: 'issued', log: options.logPath(choice, index, 'clarification', progress!.cycle) };
       await options.review.save();
@@ -125,9 +147,9 @@ export async function fallback(options: {
     if (clarified.code !== 0) { failures.push(`${choice.model}: malformed original VERDICT; clarification exit ${clarified.code}`); continue; }
     const selected = reviewAnswer(clarified, prompt, isolated);
     if (selected.decision === 'CHANGES') return { kind: 'failed', summary:
-      `${choice.model}: incomplete review; clarification-only VERDICT: CHANGES. Inspect original response and clarification logs.` };
+      `${choice.model}: incomplete review; clarification-only VERDICT: CHANGES. Inspect review checkpoints and diagnostics.` };
     if (selected.decision === 'APPROVE') return { kind: 'success', answer: original.answer,
-      decision: selected.decision, answerSource: selected.source };
+      decision: selected.decision, answerSource: source ?? selected.source };
     failures.push(`${choice.model}: missing/ambiguous VERDICT after one clarification`);
   }
   const summary = failures.join('; ');

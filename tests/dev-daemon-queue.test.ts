@@ -33,7 +33,7 @@ async function fixture(options: { answers?: Partial<Record<Stage, (string | Resu
   const calls: Command[] = [];
   const worktrees = new Map<string, string>();
   let extraFiles = '';
-  let branch = '', prCreated = false, merged = false, dirty = false, head = 'abc123', diff = '';
+  let branch = '', prCreated = false, merged = false, dirty = false, head = 'abc123', diff = 'diff --git a/file.ts b/file.ts\n+reviewed content';
   const answers = options.answers ?? {};
   const stages = ['design-review', 'design-revise', 'build-review', 'review-fix', 're-review', 'design', 'build', 'audit'] as Stage[];
   const execute: Execute = vi.fn(async command => {
@@ -222,7 +222,7 @@ describe('daemon state machine with offline runners', () => {
     await until(daemon, () => daemon.state.active?.stage === 'failed');
     expect(daemon.state.active?.summary).toContain('VERDICT');
     expect(calls.some(c => c.bin === 'gh' || (c.bin === 'npm' && c.args[0] !== 'ci') || c.args.includes('commit'))).toBe(false);
-    expect(calls.filter(c => basename(c.log).includes('clarification'))).toHaveLength(4);
+    expect(calls.filter(c => basename(c.log).includes('clarification'))).toHaveLength(2);
     await daemon.tick();
     expect(daemon.state.active).toBeUndefined();
   });
@@ -506,10 +506,11 @@ describe('durable review stage integration', () => {
     await enqueue(f.queue);
     await until(f.daemon, () => f.daemon.state.active?.stage === (stage === 'design-review' ? stage : 'build-review'));
     f.daemon.state.active!.stage = stage;
+    if (stage === 're-review') Object.assign(f.daemon.state.active!.outputs, { 'build-review': 'Bug', 'review-fix': 'Fixed and tested' });
     await f.daemon.tick();
     expect(f.daemon.state.active?.stage).toBe('failed');
     expect(f.daemon.state.active?.round).toBe(0);
-    expect(f.calls.filter(c => c.log.includes(`-${stage}-`) && c.log.includes('clarification'))).toHaveLength(4);
+    expect(f.calls.filter(c => c.log.includes(`-${stage}-`) && c.log.includes('clarification'))).toHaveLength(2);
     expect(f.calls.some(c => c.bin === 'gh' || c.args.includes('commit') || (c.bin === 'npm' && c.log.includes('check-')))).toBe(false);
   });
   it('clarification-only CHANGES fails without consuming a fix/revision round', async () => {
@@ -560,8 +561,8 @@ describe('durable review stage integration', () => {
     expect(restarted.state.active?.stage).toBe('validate');
     const invocations = f.calls.filter(c => /-build-review-\d+-\d+-/.test(c.log));
     expect(invocations).toHaveLength(2);
-    expect(invocations[0].args).not.toContain('--model'); // Original GLM.
-    expect(invocations[1].args).toContain('sonnet');
+    expect(invocations[0].args).toContain('gemini-4-neon-medium');
+    expect(invocations[1].bin).toBe('deepseek-api');
     expect(restarted.state.active?.reviewProgress?.attempts[0].clarification?.outcome).toContain('consumed');
     expect(new Set(invocations.map(c => c.log)).size).toBe(2);
   });
@@ -613,4 +614,15 @@ describe('empty task archival', () => {
     expect(await readFile(f.source, 'utf8')).toBe('');
     expect(f.daemon.state.active?.stage).toBe('failed');
   });
+});
+
+it.each(['large patch', 'missing summary'])('blocks even explicit approval on incomplete evidence (%s)', async reason => {
+  const f = await fixture();
+  await enqueue(f.queue);
+  await until(f.daemon, () => f.daemon.state.active?.stage === 'build-review');
+  if (reason === 'large patch') f.setDiff('한😀'.repeat(50000));
+  else delete f.daemon.state.active!.outputs.build;
+  await f.daemon.tick();
+  expect(f.daemon.state.active).toMatchObject({ stage: 'failed', summary: expect.stringContaining('context_incomplete') });
+  expect(f.calls.some(c => c.log.includes('check-lint'))).toBe(false);
 });

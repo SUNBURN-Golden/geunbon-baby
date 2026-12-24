@@ -5,6 +5,11 @@ export function isLimited(output: string): boolean {
   return /you['’]ve hit your\b|(?:^|[^a-z0-9])(?:usage[- _]?limit|rate[- _]?limit|quota|429|limits?|limited|resets?)(?=$|[^a-z0-9])/i.test(clean(output));
 }
 
+// Match provider diagnostics only. A review can legitimately discuss limits.
+export function isDiagnosticLine(line: string): boolean {
+  return /^\s*(?:error\b|api error\b|http\b|429\b|you['’]ve hit your\b|(?:usage|rate)[- _]?limit|quota\b|(?:limit\s+)?resets?\b)/i.test(clean(line));
+}
+
 // A timestamp without a zone belongs to the CLI provider, never the box's TZ.
 export function parseReset(output: string, provider: Provider, now = Date.now()): number | undefined {
   const s = clean(output);

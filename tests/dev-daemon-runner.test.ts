@@ -5,8 +5,14 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { spawn } from 'node:child_process';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { reviewAnswer, providerDiagnostics } from '../tools/dev-daemon/fallback';
-import { ProcessRunner, redactor } from '../tools/dev-daemon/runner';
+import { fallback, reviewAnswer, providerDiagnostics } from '../tools/dev-daemon/fallback';
+import config from '../tools/dev-daemon/models.json';
+import denials from './fixtures/dev-daemon/reviews/neon-synthetic.json';
+import { promptFor, reviewPrompt } from '../tools/dev-daemon/prompts';
+import { isLimited, parseReset } from '../tools/dev-daemon/limits';
+import { verdict } from '../tools/dev-daemon/stages';
+import type { ModelsConfig, ReviewProgress, Task } from '../tools/dev-daemon/types';
+import { modelCommand, ProcessRunner, redactor } from '../tools/dev-daemon/runner';
 
 vi.mock('node:child_process', () => ({ spawn: vi.fn() }));
 const temps: string[] = [];
@@ -169,5 +175,103 @@ describe('uncertain answer framing fails closed', () => {
   });
   it('requires clarification for a partially echoed prompt frame', () => {
     expect(reviewAnswer({ code: 0, output: '', answer: '', stdout: 'prompt: request follows\nVERDICT: APPROVE', stderr: '' }, 'task', false).decision).toBeUndefined();
+  });
+});
+
+describe('Neon headless contract (synthetic events)', () => {
+  const event = (response: string, status = 'SUCCESS') => JSON.stringify({ event: 'result', result: { status, response } });
+  const runNeon = async (stdout: string, stderr = '') => {
+    mockProcess(async child => {
+      child.stdin.resume();
+      await once(child.stdin, 'end');
+      child.stdout.write(stdout);
+      child.stderr.write(stderr);
+    });
+    return new ProcessRunner().execute(modelCommand(config as ModelsConfig,
+      { model: 'neon' }, 'task', '/repo', await logPath(), true));
+  };
+
+  it.each(['stderr', 'error', 'failed result'])('retains scrubbed Neon quota diagnostics from %s', async source => {
+    const message = 'HTTP 429 quota exceeded, retry-after: 60 Bearer dummy';
+    const result = await (source === 'stderr' ? runNeon('', message) :
+      source === 'error' ? runNeon(JSON.stringify({ event: 'error', error: { message } })) :
+        runNeon(event(message, 'FAILED')));
+    const diagnostics = providerDiagnostics(result, 'task');
+    expect(isLimited(diagnostics)).toBe(true);
+    expect(parseReset(diagnostics, 'agy', 0)).toBe(60000);
+    expect(diagnostics).toContain('[REDACTED AUTH]');
+    expect(result.answer).toBe('');
+    expect(result.output).not.toContain('dummy');
+  });
+
+  it.each(['APPROVE', 'CHANGES'])('preserves Neon SUCCESS %s across restart with non-limiting stderr', async decision => {
+    const answer = 'Review complete\nVERDICT: ' + decision;
+    const warning = 'Error: optional telemetry unavailable';
+    const execute = vi.fn(() => runNeon(event(answer), warning));
+    let checkpoint = '';
+    const review = (progress: ReviewProgress) => fallback({
+      config: config as ModelsConfig, choices: [{ model: 'neon' }], prompt: 'task',
+      cwd: '/repo', readOnly: true, logPath: () => 'review.log', execute,
+      review: { progress, save: async () => { checkpoint = JSON.stringify(progress); } },
+    });
+    const expected = { kind: 'success', answer, decision, answerSource: 'agy-result' };
+    expect(await review({ key: 'test', cycle: 0, attempts: [] })).toEqual(expected);
+    const restored: ReviewProgress = JSON.parse(checkpoint);
+    expect(restored.attempts[0].original).toMatchObject({
+      status: 'completed', outcome: decision, answerSource: 'agy-result',
+      result: { code: 0, answer, stderr: warning },
+    });
+    expect(await review(restored)).toEqual(expected);
+    expect(execute).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(denials)('rejects a SUCCESS wrapping a jetski $tool denial', async ({ tool, diagnostic }) => {
+    expect(await runNeon(event(diagnostic))).toMatchObject({ code: 1, answer: '', output: expect.stringContaining('permission_denied_' + tool) });
+  });
+
+  it.each(['The review quotes "no output produced" and "auto-denied".', denials[0].diagnostic])(
+    'keeps a valid review discussing headless denial (%s)', async finding => {
+      const answer = finding + '\nHTTP 429 handling needs tests.\nVERDICT: CHANGES';
+      const result = await runNeon(event(answer));
+      expect(result).toMatchObject({ code: 0, answer });
+      expect(providerDiagnostics(result, 'task')).toBe('');
+    });
+
+  it.each(denials)('reproduces $tool denial and reviews supplied evidence without permissions', async ({ tool, diagnostic, decision }) => {
+    const task = { stage: 'build-review', title: 'Fix', body: 'Requirements', outputs: {
+      design: 'Design details', build: 'Tests passed',
+    } } as Task;
+    const log = await logPath();
+    const run = (prompt: string) => new ProcessRunner().execute(modelCommand(config as ModelsConfig,
+      { model: 'neon', effort: 'medium' }, prompt, '/repo', log, true));
+    mockProcess(async child => {
+      const input = JSON.parse(child.stdin.read().toString());
+      await once(child.stdin, 'end');
+      const text = input.message.content;
+      child.stdout.write(JSON.stringify(input) + '\n');
+      child.stderr.write('VERDICT: APPROVE\n');
+      if (/Read the repository instructions|Inspect actual changes/.test(text)) {
+        child.stderr.write(diagnostic);
+      } else if (text.includes('Do not invoke tools') && text.includes('Design details') &&
+          text.includes('+fixed') && text.includes('Tests passed')) {
+        const final = event('검토 완료\nVERDICT: ' + decision);
+        child.stdout.write(event('VERDICT: CHANGES') + '\n' + final.slice(0, 15));
+        child.stdout.write(final.slice(15));
+      }
+    });
+    expect(await run(promptFor(task, 'Blueprint'))).toMatchObject({ code: 1, answer: '',
+      output: expect.stringContaining('permission_denied_' + tool) });
+    const evidence = reviewPrompt(task, 'Blueprint', { text: '+fixed', bytes: 6, complete: true, omissions: [] });
+    expect(verdict((await run(evidence.prompt)).answer)).toBe(decision);
+    expect(await readFile(log, 'utf8')).not.toContain('Design details');
+  });
+  it('rejects tool results, stderr and stale successes when the last result failed', async () => {
+    mockProcess(async child => {
+      child.stdout.write(event('VERDICT: APPROVE') + '\n' + JSON.stringify({ event: 'tool', response: 'VERDICT: APPROVE' }) + '\n');
+      child.stderr.write('VERDICT: APPROVE');
+      child.stdout.write(event('VERDICT: APPROVE', 'FAILED'));
+    });
+    expect(await new ProcessRunner().execute(modelCommand(config as ModelsConfig, { model: 'neon' },
+      'task', '/repo', await logPath(), true))).toMatchObject({ code: 1, answer: '' });
   });
 });

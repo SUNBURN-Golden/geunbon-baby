@@ -53,6 +53,7 @@ describe('bounded review context using local Git only', () => {
     expect(result).not.toContain('MMMMMMMM');
     expect(result).toContain('+export const staged'); expect(result).toContain('+export const unstaged');
     expect(result).toContain(JSON.stringify('untracked [한글]\n.ts'));
+    expect(result).toContain('read this too');
     expect(result).toContain(`"public/img/modified.svg" status=M bytes=${Buffer.byteLength(svg)} sha256=${createHash('sha256').update(svg).digest('hex')} lines=3`);
     expect(result).toContain(`"public/img/nested/new image.PNG" status=untracked bytes=${png.length} sha256=${createHash('sha256').update(png).digest('hex')} lines=n/a`);
     const { stdout: blob } = await f.git('rev-parse', 'origin/main:public/img/한글 [old]\n.svg');
@@ -94,4 +95,17 @@ describe('bounded review context using local Git only', () => {
   it('does not hide Git failures as ordinary truncation', async () => {
     await expect(buildReviewContext({ cwd: '/tmp', log: () => '/unused', execute: async () => ({ code: 7, output: '', answer: '', stdoutTruncated: true }) })).rejects.toThrow('failed (exit 7)');
   });
+});
+
+it('omits sensitive paths and symlink targets while including ordinary source', async () => {
+  const f = await fixture();
+  await f.put('.env.production', 'private-content');
+  await f.put('new.ts', 'export const title = "한글😀";');
+  const outside = join(f.root, 'outside');
+  await writeFile(outside, 'outside-content');
+  await symlink(outside, join(f.cwd, 'link.ts'));
+  const text = await f.context();
+  expect(text).toContain('한글😀');
+  expect(text).toContain('OMITTED');
+  expect(text).not.toMatch(/outside-content|private-content/);
 });
