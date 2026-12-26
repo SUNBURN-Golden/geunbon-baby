@@ -20,8 +20,8 @@ function run(results: Result[], prompt = 'task', stage: 'design' | 'build' | 'au
 
 describe('daemon fallback', () => {
   it('uses the exact requested chains and effort levels', () => {
-    const design = [{ model: 'astra63', effort: 'medium' }, { model: 'opus55', effort: 'medium' }, { model: 'astra6', effort: 'high' }, { model: 'glm' }, { model: 'swe2' }];
-    const build = [{ model: 'astra63', effort: 'medium' }, { model: 'sol61', effort: 'high' }, { model: 'sonnet', effort: 'high' }, { model: 'glm' }, { model: 'swe2' }];
+    const design = [{ model: 'astra63', effort: 'medium' }, { model: 'astra6', effort: 'high' }, { model: 'glm' }, { model: 'swe2' }];
+    const build = [{ model: 'astra63', effort: 'medium' }, { model: 'sol61', effort: 'high' }, { model: 'glm' }, { model: 'swe2' }];
     expect(chains).toEqual({
       design,
       'design-review': [{ model: 'neon', effort: 'medium' }, { model: 'deepseek-flash', effort: 'high' }],
@@ -30,16 +30,16 @@ describe('daemon fallback', () => {
       'build-review': [{ model: 'neon', effort: 'medium' }, { model: 'deepseek-flash', effort: 'high' }],
       'review-fix': build,
       're-review': [{ model: 'neon', effort: 'medium' }, { model: 'deepseek-flash', effort: 'high' }],
-      audit: [{ model: 'astra63', effort: 'medium' }, { model: 'fable', effort: 'medium' }, { model: 'astra6', effort: 'high' }, { model: 'glm' }, { model: 'swe2' }],
+      audit: [{ model: 'astra63', effort: 'medium' }, { model: 'astra6', effort: 'high' }, { model: 'glm' }, { model: 'swe2' }],
     });
     expect(chains['design-revise']).toBe(chains.design);
     expect(chains['review-fix']).toBe(chains.build);
     expect(chains.audit).not.toBe(chains.design);
   });
   it.each([
-    ['design', 'opus55', 'medium'],
+    ['design', 'astra6', 'high'],
     ['build', 'sol61', 'high'],
-    ['audit', 'fable', 'medium'],
+    ['audit', 'astra6', 'high'],
   ] as const)('tries Astra 6.3 first and retains the first %s fallback', async (stage, model, effort) => {
     const first = run([result('done')], 'task', stage);
     expect(await first.promise).toEqual({ kind: 'success', answer: 'done' });
@@ -72,8 +72,8 @@ describe('daemon fallback', () => {
     expect((await promise).kind).toBe('success');
   });
   it('pauses only when every fallback was restricted, at the earliest reset', async () => {
-    const { promise } = run([diagnostic('quota resets in 5 hours'), diagnostic('Usage limit; resets 12pm (Asia/Seoul)'), diagnostic('429 retry after 7200'),
-      diagnostic('Quota exceeded; resets at 2026-10-21 09:00'), diagnostic('limit resets in 4 hours')]);
+    const { promise } = run([diagnostic('quota resets in 5 hours'), diagnostic('Usage limit; resets 12pm (Asia/Seoul)'), diagnostic('429 retry after 3600'),
+      diagnostic('Quota exceeded; resets at 2026-10-21 09:00')]);
     expect(await promise).toMatchObject({ kind: 'pause', wakeAt: '2026-10-21T01:00:00.000Z' });
   });
   it('uses a bounded retry delay when no reset was printed', async () => {
@@ -82,10 +82,10 @@ describe('daemon fallback', () => {
   });
   it('fails exhausted ordinary or mixed failures instead of pretending all were restricted', async () => {
     const { promise, execute } = run([
-      diagnostic('quota'), result('bad config', 1), diagnostic('429'), diagnostic('quota'), diagnostic('quota'),
+      diagnostic('quota'), result('bad config', 1), diagnostic('429'), diagnostic('quota'),
     ]);
     expect(await promise).toMatchObject({ kind: 'failed' });
-    expect(execute).toHaveBeenCalledTimes(5);
+    expect(execute).toHaveBeenCalledTimes(4);
   });
   it('accepts a successful final answer despite limit words in the prompt, transcript, answer and stderr', async () => {
     const prompt = 'Fix quota handling, HTTP 429, usage limit and resets detection.';
@@ -208,7 +208,7 @@ describe('runner contracts', () => {
   });
   it('provides the complete large prompt again to every fallback after input failures', async () => {
     const prompt = '한글\n"quoted" '.repeat(40000);
-    const { promise, execute } = run([result('Runner prompt delivery failed', 1), result('quota', 1), result('failed', 1), result('failed', 1), result('complete')], prompt);
+    const { promise, execute } = run([result('Runner prompt delivery failed', 1), result('quota', 1), result('failed', 1), result('complete')], prompt);
     expect(await promise).toEqual({ kind: 'success', answer: 'complete' });
     expect(execute).toHaveBeenCalledTimes(chains.design!.length);
     for (const [command] of execute.mock.calls as unknown as [import('../tools/dev-daemon/types').Command][]) {
