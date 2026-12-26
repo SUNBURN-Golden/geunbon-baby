@@ -1,6 +1,7 @@
 import { hasLabeledPrice, identityToken, isSocialOfferHost, offerSourceClosed, purchaseListingPeriod, purchaseListingUrl,
   writtenOfferTiming, type PurchaseLinkEvidence } from '../../../shared/deal-price-evidence';
 import type { OfferCategory } from '../../../shared/verified-offer';
+import { brandAliasEntries } from '../../lib/extract';
 import { pangpangPost } from '../../lib/external/pangpang';
 import { kstDate, kstWeek } from '../../lib/kst';
 import { campaignDenied, offerCampaign, offerClueFailures, type CatalogSnapshot, type ProductRegion } from './evidence';
@@ -20,16 +21,117 @@ const accessory = /커버|거치대|컵홀더|라이너|쿠션|발판|트레이|
 const bundle = /번들|패키지|세트|묶음|본품\s*포함|\bbundle\b|\s\+\s/i;
 const productTitle = (region: ProductRegion) => (region.title || region.text.split('\n')[0]).normalize('NFKC');
 
+// Keep admission-only spellings out of caption extraction and price verification.
+const extraAliases = {
+  Daiichi: ['다이치'], Habebrix: ['하베브릭스'], Lovevery: ['러브에버리'], Britax: ['브라이택스'],
+};
+const word = String.raw`[\p{L}\p{M}\p{N}_]`;
+const particle = '(?:에서|으로|은|는|이|가|을|를|과|와|도|만|의|에|로)?';
+const bounded = (pattern: string) => new RegExp(`(?<!${word})(?:${pattern})(?!${word})`, 'u');
+const literal = (text: string) => text.normalize('NFKC').toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+type BrandGroup = { aliases: string[]; pattern: RegExp };
+
+export function admissionAliasIndex(
+  entries: ReturnType<typeof brandAliasEntries> = [...brandAliasEntries(), ...Object.entries(extraAliases)],
+) {
+  const groups = new Map<string, { key: string; pattern: string }[]>();
+  const owners = new Map<string, string | null>();
+  for (const [brand, forms] of entries) {
+    const aliases = groups.get(brand) ?? [];
+    groups.set(brand, aliases);
+    for (const form of [brand, ...forms]) {
+      const parts = typeof form === 'string' ? [form] : form;
+      const key = identityToken(parts.join(''));
+      if (!key) continue;
+      if (!owners.has(key)) owners.set(key, brand);
+      else if (owners.get(key) !== brand) owners.set(key, null);
+      const pattern = parts.map(literal).join('[ \\t]*') + (/[가-힣]/u.test(key) ? particle : '');
+      aliases.push({ key, pattern });
+    }
+  }
+  const index = new Map<string, BrandGroup>();
+  for (const [brand, forms] of groups) {
+    const unique = forms.filter(form => owners.get(form.key) === brand);
+    const aliases = [...new Set(unique.map(form => form.key))];
+    const pattern = bounded([...new Set(unique.map(form => form.pattern))].join('|'));
+    const group = { aliases, pattern };
+    for (const key of aliases) index.set(key, group);
+  }
+  return index;
+}
+
+const aliasIndex = admissionAliasIndex();
+const brandGroups = [...new Set(aliasIndex.values())];
+
+const productField = /^(?:(브랜드|brand)|(모델명?|model)|(상품명|product))\s*[:：]/i;
+
+function* productParts(text: string) {
+  for (const component of text.split(bundle)) {
+    let lines: string[] = [];
+    const seen = new Set<string>();
+    for (const line of component.split('\n')) {
+      const label = productField.exec(line);
+      if (label) {
+        const field = label[1] ? 'brand' : label[2] ? 'model' : 'product';
+        if (seen.has(field)) {
+          yield lines.join('\n');
+          lines = [];
+          seen.clear();
+        }
+        seen.add(field);
+      }
+      lines.push(line);
+    }
+    yield lines.join('\n');
+  }
+}
+
+function catalogFamily(product: string, catalog: CatalogSnapshot | null): ProductFamily | undefined {
+  if (!catalog) return;
+  const text = product.normalize('NFKC').toLowerCase();
+  const token = identityToken(text);
+  const candidates = catalog.models.filter(row => token.includes(identityToken(row.name)));
+  if (!candidates.length) return;
+  const categories = new Set<OfferCategory>();
+  // Brand and model fields may describe one product, never bridge bundle components.
+  for (const part of productParts(text)) {
+    const brands = brandGroups.filter(group => group.pattern.test(part));
+    if (brands.length > 1) continue;
+    const matchedBrands = new Set<BrandGroup | string>();
+    const matches = new Set<OfferCategory>();
+    for (const row of candidates) {
+      const brand = identityToken(row.brand);
+      const name = identityToken(row.name);
+      if (!brand || !name) continue;
+      const group = aliasIndex.get(brand);
+      if (brands.length && brands[0] !== group) continue;
+      const model = [...name].join(String.raw`[^\p{L}\p{N}\n]*`);
+      const standalone = group ? brands.length === 1 : bounded(literal(row.brand)).test(part);
+      // A registered name can itself contain a numbered brand (에그3 디럭스).
+      const registered = row.name.normalize('NFKC').toLowerCase();
+      const embedded = group?.aliases.some(alias => new RegExp(`(?<!${word})${alias}(?=\\d)`, 'u').test(registered));
+      const joined = group?.aliases.some(alias => /^[가-힣]+$/u.test(alias) && bounded(alias + model).test(part));
+      if (!joined && !((standalone || embedded) && bounded(model).test(part))) continue;
+      matchedBrands.add(group ?? brand);
+      matches.add(row.category);
+    }
+    if (matchedBrands.size === 1) {
+      for (const category of matches) categories.add(category);
+    }
+  }
+  if (categories.size === 1) return [...categories][0];
+  if (categories.size && bundle.test(product.split('\n')[0])) return 'bundle';
+}
+
 // A parent's frontier category or a brand in a seller footer cannot establish
 // product identity. Use the visible title, then exact catalog/model fields.
 export function productFamily(region: ProductRegion, catalog: CatalogSnapshot | null): ProductFamily {
   const title = productTitle(region);
-  const fields = region.text.split('\n').filter(line => /^(?:브랜드|모델명?|상품명|brand|model|product)\s*[:：]/i.test(line));
+  const fields = region.text.split('\n').filter(line => productField.test(line));
   const product = [title, ...fields].join('\n');
   const named = families.find(([, pattern]) => pattern.test(product))?.[0];
-  const token = identityToken(product);
-  const match = catalog?.models.find(row => token.includes(identityToken(row.brand)) && token.includes(identityToken(row.name)));
-  const family = named ?? match?.category;
+  const family = named ?? catalogFamily(product, catalog);
   if (!family) return 'other';
   return bundle.test(title) ? 'bundle' : family;
 }

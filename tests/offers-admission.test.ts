@@ -1,9 +1,10 @@
 import { readFileSync } from 'node:fs';
 import { outsideProduct } from '../crawler/src/deepseek-web/page-content';
 import { expect, test, vi } from 'vitest';
-import { admissionDecision, admissionGates, productFamily } from '../crawler/src/offers/admission';
+import { models as seedModels } from '../seed/models.json';
+import { admissionAliasIndex, admissionDecision, admissionGates, productFamily } from '../crawler/src/offers/admission';
 import { offerConfig } from '../crawler/src/offers/config';
-import { discoveryLinks, emptyExtraction, offerCampaign, offerClueFailures, prepareProductRegions } from '../crawler/src/offers/evidence';
+import { catalogSnapshot, discoveryLinks, emptyExtraction, offerCampaign, offerClueFailures, prepareProductRegions } from '../crawler/src/offers/evidence';
 import { enqueuePublicSource, retireExcludedSources } from '../crawler/src/offers/frontier';
 import type { ProviderClients } from '../crawler/src/offers/providers';
 import { OfferRunner } from '../crawler/src/offers/runner';
@@ -320,4 +321,101 @@ test('a yearless Pangpang opening follows the KST week across New Year without p
   });
   expect(admissionDecision(opening('1/4'), null, observed).blocking).toContain('future_week');
   expect(admissionDecision(opening('12/18'), null, Date.parse('2027-01-01T00:05:00+09:00')).allowExtraction).toBe(true);
+});
+
+const catalog = catalogSnapshot([
+  ...seedModels.map(({ brand, model, category }, i) => ({ id: 'model-' + (i + 1), brand, name: model, category })),
+  { id: 'model-44', brand: '다이치', name: '원픽스 360 플러스', category: 'car_seat' },
+  { id: 'model-53', brand: '다이치', name: '브이가드 토들러 플러스 아이사이즈', category: 'car_seat' },
+  { id: 'model-54', brand: '다이치', name: '브이가드 주니어 플러스 아이사이즈', category: 'car_seat' },
+])!;
+
+test('admission aliases resolve in both directions for all catalog brands, excluding collisions', () => {
+  const aliases = admissionAliasIndex();
+  for (const [english, korean] of [
+    ['stokke', '스토케'], ['bugaboo', '부가부'], ['cybex', '싸이벡스'], ['nuna', '뉴나'],
+    ['joie', '조이'], ['babybjörn', '베이비뵨'], ['egg', '에그'], ['dthrone', '디트로네'],
+    ['britax', '브라이택스'], ['maxicosi', '맥시코시'], ['silvercross', '실버크로스'],
+    ['ergobaby', '에르고'], ['doona', '두나'], ['habebrix', '하베브릭스'],
+    ['lovevery', '러브에버리'], ['daiichi', '다이치'],
+  ]) {
+    expect(aliases.get(english)?.aliases).toContain(korean);
+    expect(aliases.get(korean)?.aliases).toContain(english);
+  }
+  const collision = admissionAliasIndex([['Joie', ['조이']], ['Bugaboo', ['조이']]]);
+  expect(collision.has('조이')).toBe(false);
+  expect(collision.get('joie')?.aliases).not.toContain('조이');
+});
+
+test.each([
+  ...['조이 아이스핀360', '조이 아이스핀 360', '조이 아이스핀 ３６０', '조이아이스핀360',
+    '조이아이스핀 360', '조이의 아이스핀360', '조이는 아이스핀 360', 'Joie 아이스핀360',
+    '조이 Joie 아이스핀360', '조이 아이스핀360 메쉬', '아이와 차 조이 아이스핀360 카시트',
+    '맥시코시 미카 360 프로', 'Maxi-Cosi 미카360프로', 'Maxi Cosi 미카360프로', '사이벡스 제로나 T',
+    'Daiichi 원픽스 360 플러스', '다이치 원픽스 360 플러스', '브라이택스 듀얼픽스 프로 LUX',
+  ].map(title => [title, 'car_seat']),
+  ['부가부 폭스5 리뉴', 'stroller'], ['부가부폭스5 리뉴', 'stroller'], ['에그3 디럭스', 'stroller'],
+  ['실버크로스 리프2', 'stroller'], ['Silver Cross 리프2', 'stroller'], ['에르고베이비 옴니 브리즈', 'carrier'],
+  ['BabyBjörn 베이비 캐리어 하모니', 'carrier'],
+  ['조이 아이스핀360 + 부가부 폭스5 리뉴', 'bundle'], ['조이 아이스핀360 + 맥시코시 미카 360 프로', 'bundle'],
+])('matches the catalog family of %s', (title, family) => {
+  expect(productFamily(prepare(title), catalog)).toBe(family);
+});
+
+test.each(['스테인포스', '바밤단호박', '에그타르트', '에그 타르트', '에그3', '에그3 디럭스맛 과자',
+  '엔조이 아이스핀360', '엔조이아이스핀360', '조이풀 아이스핀360', '조이', '아이스핀360',
+  '맥시코시 아이스핀360', '조이 아이스핀', '조이아이스핀', '조이 아이스핀3600', '조이아이스핀3600',
+  '맥시코시 펄 슬라이드', '다이치 브이가드 플러스', '조이 + 부가부 아이스핀360', '조이 부가부 아이스핀360',
+])('rejects unrelated or incomplete catalog identity in %s', title => {
+  const item = prepare(title, '<p>키즈 > 유모차/카시트</p><p>판매자 소개 조이</p>');
+  expect(productFamily(item, catalog)).toBe('other');
+  expect(admissionGates(item, catalog, now)).toContain('non_target_product');
+});
+
+test('uses only supplied rows and explicit product fields, preserving bundle price gates', () => {
+  const fields = prepare('상품', '<p>브랜드: 조이</p><p>모델명: 아이스핀 360</p>');
+  expect(productFamily(fields, catalog)).toBe('car_seat');
+  expect(productFamily(prepare('상품', '<p>상품명: 조이</p><p>상품명: 아이스핀360</p>'), catalog)).toBe('other');
+  expect(productFamily(prepare('조이 아이스핀360'), null)).toBe('other');
+  const bundle = prepare('조이 아이스핀360 + 부가부 폭스5 리뉴', '<p>구성품 가격</p>');
+  expect(admissionGates(bundle, catalog, now)).toContain('bundle_total_missing');
+});
+
+test.each([
+  ['942170', '조이 아이스핀360', '12/18 오픈'],
+  ['938997', '조이 아이스핀 360', '12/17 오픈'],
+])('admits Korean Joie catalog title on Pangpang %s', (id, title, schedule) => {
+  const [item] = prepareProductRegions(html(title, '<p>' + schedule + '</p>'), 'https://09pangpang.com/post/' + id);
+  expect(productFamily(item, catalog)).toBe('car_seat');
+  expect(offerCampaign(item)).toBe(false);
+  const deferred = ['missing_offer_price', 'missing_deadline'];
+  expect(admissionDecision(item, catalog, pangpangNow)).toEqual({ allowExtraction: true, reasons: deferred, blocking: [], deferred });
+});
+
+test.each([
+  ['조이 아이스핀360', '', 'title_only'], ['조이 아이스핀360', '공구 아님', 'no_campaign'],
+  ['조이 아이스핀360', '12/3 ~ 12/4', 'ended'], ['조이 아이스핀360', '12/28 오픈', 'future_week'],
+  ['조이 아이스핀360 전용 커버', '12/18 오픈', 'accessory_only'], ['스테인포스', '12/18 오픈', 'non_target_product'],
+])('keeps catalog admission gate for %s (%s)', (title, body, gate) => {
+  const [item] = prepareProductRegions(html(title, '<p>' + body + '</p>'), post);
+  expect(admissionDecision(item, catalog, pangpangNow).blocking).toContain(gate);
+});
+
+test('requires an unambiguous family and keeps unknown brands literal', () => {
+  const item = prepare('조이 아이스핀360');
+  const joie = catalog.models.find(row => row.id === 'model-23')!;
+  const conflict = { ...catalog, models: [joie, { ...joie, id: 'conflict', category: 'stroller' as const }] };
+  expect(productFamily(item, conflict)).toBe('other');
+  const unknown = { ...catalog, models: [{ ...joie, brand: 'Unknown' }] };
+  expect(productFamily(item, unknown)).toBe('other');
+  expect(productFamily(prepare('Other 아이스핀360'), unknown)).toBe('other');
+  expect(productFamily(prepare('Unknown 아이스핀360'), unknown)).toBe('car_seat');
+  for (const row of [{ ...joie, brand: '' }, { ...joie, name: '' }]) {
+    expect(productFamily(item, { ...catalog, models: [row] })).toBe('other');
+  }
+});
+
+test('catalog recognition alone does not establish a campaign outside Pangpang posts', () => {
+  const [item] = prepareProductRegions(html('조이 아이스핀360', '<p>12/18 오픈</p>'), 'https://09pangpang.com/post/invalid');
+  expect(admissionDecision(item, catalog, pangpangNow).blocking).toContain('no_campaign');
 });

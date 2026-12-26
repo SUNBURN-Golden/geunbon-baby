@@ -73,6 +73,13 @@ const BRAND_ALIASES: Record<string, (string | string[])[]> = {
   'Silver Cross': ['실버크로스', ['silver', 'cross']],
   Ergobaby: ['에르고베이비', '에르고', 'ergobaby'], Doona: ['두나', 'doona'],
 };
+type BrandAlias = string | readonly string[];
+
+export function brandAliasEntries(): readonly (readonly [string, readonly BrandAlias[]])[] {
+  return Object.entries(BRAND_ALIASES).map(([brand, forms]) =>
+    [brand, forms.map(form => typeof form === 'string' ? form : [...form])] as const);
+}
+
 type Rule = { families: string[]; refiners: string[]; bundle: string[] };
 const rules: Record<string, Rule> = {};
 function rule(ids: number[], families: string[], refiners: string[] = [], bundle: string[] = []) {
