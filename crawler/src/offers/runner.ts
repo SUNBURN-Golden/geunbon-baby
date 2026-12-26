@@ -24,13 +24,14 @@ import {
   catalogMatch, catalogSnapshot, discoveryLinks, evaluateProduct, hash, offerCampaign, prepareProductRegions, relevant, socialRegion,
   type CatalogSnapshot, type Extraction, type ProductRegion,
 } from './evidence';
-import { activateDeferred, claimSource, enqueuePublicSource, finishSource, offerCycle, publicReader, registryAllows, reserveDetail, retireExcludedSources, type FrontierJob } from './frontier';
+import { activateDeferred, claimSource, enqueuePublicSource, finishSource, offerCycle, publicReader, registryAllows, reserveDetail, retireExcludedSources, sellerScheduleKey, type FrontierJob } from './frontier';
 import { offerActivity, exportOfferMetrics, nextOfferCycle, offerEvent } from './metrics';
 import { inspectOutput, parseProductReading, productPrompt, type CallScope, type CompletionInput, type ProviderClients } from './providers';
 import { collectorProviders } from './collector-providers';
 import { OfferReport } from './report';
 import { sourceIdentity } from './source-identity';
-import { admissionDecision, hasCampaignContext, productFamily, type ProductFamily } from './admission';
+import { saveSellerSchedule, SELLER_BATCH, storedSellerSchedule, type SellerRegion } from './seller-schedule';
+import { admissionDecision, blockEndedAdmission, hasCampaignContext, productFamily, type ProductFamily } from './admission';
 import { isOriginFailure, offerTransport, sourceLane, TransportError, type OfferTransport } from './transport';
 import type { InstagramResearch } from './instagram-research';
 
@@ -284,7 +285,12 @@ export class OfferRunner {
       ...(expiredCapture ? ['source_unavailable'] : []),
     ] : [];
     const hostname = region.locator === 'caption' ? null : new URL(region.source).hostname;
-    const admission = admissionDecision(region, catalog, store.now(), purchase?.evidence, purchaseFailure);
+    const nowMs = store.now();
+    let admission = admissionDecision(region, catalog, nowMs, purchase?.evidence, purchaseFailure);
+    if (admission.allowExtraction && admission.deferred.length &&
+        storedSellerSchedule(store, this.deps.config, region, nowMs) === 'ended') {
+      admission = blockEndedAdmission(admission);
+    }
     if (missingInstagramFacts.length && (!region.badge || !old || expiredCapture)) {
       gates = missingInstagramFacts;
     } else if (region.badge?.value === 'closed' && old && !old.closure && old.facts.source_url === region.source) {
@@ -441,7 +447,7 @@ export class OfferRunner {
     const offerId = intent && intent !== 'collision' ? intent.offer_id : previous?.offer_id ?? null;
     const stage = intent && intent !== 'collision' ? await stageOffer(store, intent) : null;
     const revisionId = hash([productId, region.digest, catalogRevision, intent && intent !== 'collision' ? intent.digest : null, gates, observedAt]);
-    store.transaction(() => {
+    return store.transaction(() => {
       if (research && !research.isCurrent()) return;
       stage?.();
       if (offerId) store.db.prepare('INSERT OR IGNORE INTO offer_provenance(offer_id,url,locator) VALUES (?,?,?)').run(offerId, region.source, region.locator);
@@ -458,6 +464,7 @@ export class OfferRunner {
           offerEvent(store, `verify:${revisionId}`, 'verified', { product: productId, family });
           if (this.report) this.report.family(family).verified++;
         }
+        return { revisionId, locator: region.locator, contentDigest: region.digest, truncated: region.truncated };
       }
     });
   }
@@ -634,14 +641,18 @@ export class OfferRunner {
       await this.failedFetch(source, signal, locators);
       const digest = hash(regions.map(({ region }) => region.digest));
       const cursor = job.content_digest === digest ? job.cursor : 0;
-      const count = PRODUCT_BATCH;
+      const seller = sellerScheduleKey(job.url) && sellerScheduleKey(source) && !cursor &&
+        regions.length === prepared.length && regions.length <= SELLER_BATCH && !regions.some(({ region }) => region.truncated);
+      const saved: SellerRegion[] = [];
+      // A snapshot must fit in one response. Keep per-detail reservations below.
+      const count = seller ? regions.length : PRODUCT_BATCH;
       let capped = false;
       let offset = cursor;
       for (; offset < Math.min(cursor + count, regions.length) && !signal.aborted; offset++) {
         if (!reserveDetail(store, this.cycle, job.source, caps.max_details_per_cycle)) { capped = true; break; }
         const { region } = regions[offset];
         const purchase = purchaseParents.length ? await this.purchaseProof(region, job.url, purchaseParents, signal) : {};
-        await this.product(region, observedAt, async () => {
+        const revision = await this.product(region, observedAt, async () => {
           const at = () => new Date(store.now()).toISOString();
           try {
             const live = await this.read({ url: job.url, lane: job.lane }, signal);
@@ -650,6 +661,7 @@ export class OfferRunner {
             return { live: rechecked?.digest === region.digest && rechecked.source === region.source ? 'live' : 'changed', at: at(), region: rechecked };
           } catch { return { live: 'unavailable', at: at() }; }
         }, signal, purchase);
+        if (revision) saved.push(revision);
         if (!signal.aborted) {
           store.db.prepare('UPDATE offer_frontier SET cursor=?,content_digest=?,lease_until=? WHERE url=? AND lease=?')
             .run(offset + 1, digest, store.now() + 180_000, job.url, job.lease);
@@ -657,7 +669,14 @@ export class OfferRunner {
         }
       }
       const remaining = offset < regions.length;
-      finishSource(store, job, { delay: capped ? nextOfferCycle(store.now()) - store.now() : remaining ? 0 : REFRESH_MS, cursor: remaining ? offset : 0, digest });
+      const finish = () => finishSource(store, job, { delay: capped ? nextOfferCycle(store.now()) - store.now() : remaining ? 0 : REFRESH_MS,
+        cursor: remaining ? offset : 0, digest });
+      if (seller && !signal.aborted && saved.length && saved.length === prepared.length) {
+        store.transaction(() => {
+          if (finish()) saveSellerSchedule(store, config, { version: 1, requestedUrl: job.url, finalUrl: source,
+            observedAtMs: Date.parse(observedAt), pageDigest: digest, regions: saved });
+        });
+      } else finish();
     } catch (error) {
       this.report?.fetchError(error instanceof TransportError ? error.code : 'source_failed');
       if (!signal.aborted && error instanceof TransportError && ['access_restricted','login_required'].includes(error.code)) {

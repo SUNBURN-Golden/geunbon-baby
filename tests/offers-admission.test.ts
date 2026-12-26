@@ -8,6 +8,7 @@ import { catalogSnapshot, discoveryLinks, emptyExtraction, offerCampaign, offerC
 import { enqueuePublicSource, retireExcludedSources } from '../crawler/src/offers/frontier';
 import type { ProviderClients } from '../crawler/src/offers/providers';
 import { OfferRunner } from '../crawler/src/offers/runner';
+import { storedSellerSchedule } from '../crawler/src/offers/seller-schedule';
 import { sourceIdentity } from '../crawler/src/offers/source-identity';
 import type { OfferTransport } from '../crawler/src/offers/transport';
 import { assessPriceEvidence, digest, hasLabeledPrice, PRICE_MODELS } from '../shared/deal-price-evidence';
@@ -93,12 +94,13 @@ test('product numbers, options and campaign identity survive template normalizat
   expect(sourceIdentity(detail + '?product_no=42')?.url).toBe(detail + '?product_no=42');
 });
 
-function fixture(pages: Record<string, string | number>) {
-  const f = temporaryOfferStore(() => now);
+function fixture(pages: Record<string, string | number>, clock = () => now, redirects: Record<string, string> = {}) {
+  const f = temporaryOfferStore(clock);
   const config = offerConfig();
   const enqueue = (destination: string) => enqueuePublicSource(f.store, config, { destination, parent: 'https://shop.example.com/',
     source: new URL(destination).hostname, relation: 'link', locator: 'link:1', depth: 1, category: 'play_gym' });
-  const transport = vi.fn<OfferTransport>(async url => {
+  const transport = vi.fn<OfferTransport>(async (url): ReturnType<OfferTransport> => {
+    if (redirects[url]) return { status: 302, finalUrl: url, body: '', headers: { location: redirects[url] }, cookies: [], bytes: Buffer.alloc(0) };
     const page = pages[url] ?? 404;
     const body = typeof page === 'string' ? page : '';
     return { status: typeof page === 'number' ? page : 200, finalUrl: url, body, headers: {}, cookies: [], bytes: Buffer.from(body) };
@@ -110,7 +112,7 @@ function fixture(pages: Record<string, string | number>) {
   }));
   const runner = new OfferRunner({ ...f, config, origin: 'https://site.example.com', transport, complete, journal: true,
     site: async () => ({ status: 404, data: null }) });
-  return { ...f, enqueue, runner, transport, complete };
+  return { ...f, enqueue, runner, transport, complete, config };
 }
 
 test('one extraction across stored and rediscovered display placeholders, with original provenance retained', async () => {
@@ -419,3 +421,111 @@ test('catalog recognition alone does not establish a campaign outside Pangpang p
   const [item] = prepareProductRegions(html('조이 아이스핀360', '<p>12/18 오픈</p>'), 'https://09pangpang.com/post/invalid');
   expect(admissionDecision(item, catalog, pangpangNow).blocking).toContain('no_campaign');
 });
+
+const sellerUrl = 'https://link.inpock.co.kr/ddari__ddari';
+const sellerPage = fixtureHtml('offers/inpock-ddari');
+const carrierPage = fixtureHtml('offers/pangpang-hugpapa');
+const sellerTime = Date.parse('2026-12-23T22:51:00+09:00');
+
+test.each([
+  ['946211', sellerPage, 0, true],
+  ['946361', sellerPage, 8, true],
+  ['941561', sellerPage, 38, true],
+  ['active', sellerPage.replace('12.23 14', '12.24 14'), 8, false],
+  ['duplicate', sellerPage.replace('푸른들 …', '허그파파 아기띠'), 8, false],
+  ['different', sellerPage.replace('허그 파파', '다른'), 8, false],
+  ['unclear', sellerPage.replace('OPEN', '소개'), 8, false],
+  ['missing', '', 8, false],
+  ['stale', sellerPage, 61, false],
+  ['broken', sellerPage, 8, false],
+  ['failed refresh', sellerPage, 8, false],
+])('first 09pangpang visit uses only an unambiguous stored seller schedule (%s)', async (scenario, page, age, ended) => {
+  let time = sellerTime;
+  const url = 'https://09pangpang.com/post/' + (ended ? scenario : '946211');
+  const pages: Record<string, string | number> = { [url]: carrierPage, [sellerUrl]: page,
+    [post]: carrierPage.replace('허그파파 다이얼핏 PRO', '선행') };
+  const f = fixture(pages, () => time);
+  const db = f.store.db;
+  try {
+    if (page) {
+      f.enqueue(post);
+      await f.runner.tick();
+      await f.runner.tick();
+      const seller = db.prepare('SELECT evidence FROM offer_product_revisions WHERE url=?').get(sellerUrl);
+      expect(JSON.parse(String(seller?.evidence))).toMatchObject({ family: 'other', text: expect.stringContaining(scenario === 'different' ? '다른' : '허그 파파') });
+      if (scenario === 'broken') db.exec("UPDATE offer_runtime SET value='{}' WHERE key LIKE 'seller-schedule:%'");
+      if (scenario === 'failed refresh') {
+        pages[sellerUrl] = 500;
+        db.prepare('UPDATE offer_frontier SET due_at=0 WHERE url=?').run(sellerUrl);
+        await f.runner.tick();
+      }
+      // Isolate the next first visit from unrelated due work.
+      db.prepare('UPDATE offer_frontier SET due_at=?').run(time + 7200000);
+    }
+    time += age * 60000;
+    const [region] = prepareProductRegions(carrierPage, url);
+    const deferred = ['missing_offer_price', 'missing_deadline'];
+    expect(admissionDecision(region, null, time)).toMatchObject({ allowExtraction: true, deferred });
+    const edge = () => db.prepare("SELECT locator FROM offer_discovery_edges WHERE parent=? AND destination=? AND relation='purchase'").all(url, sellerUrl);
+    expect(edge()).toEqual([]);
+    f.transport.mockClear();
+    f.complete.mockClear();
+    f.enqueue(url);
+    await f.runner.tick();
+    expect(edge()).toEqual([{ locator: region.locator }]);
+    expect(f.transport.mock.calls.filter(([path]) => path.startsWith('https://link.inpock.co.kr/'))).toEqual([]);
+    expect(f.complete.mock.calls.map(([role]) => role)).toEqual(ended ? [] : ['extraction']);
+    expect(JSON.stringify(f.complete.mock.calls)).not.toContain('14:59');
+    const row = db.prepare('SELECT * FROM offer_product_revisions WHERE url=?').get(url)!;
+    expect(JSON.parse(String(row.evidence))).toMatchObject({ family: 'carrier', admission: { deferred: ended ? [] : deferred } });
+    expect(String(row.evidence)).not.toContain('14:59');
+    expect(JSON.parse(String(row.failures)).includes('ended')).toBe(ended);
+    expect(row.verification).toBe('null');
+    if (ended) {
+      expect(JSON.parse(String(row.evidence)).priceEvidence).toBeNull();
+      expect(row.extraction).toBe('null');
+    }
+    expect(db.prepare("SELECT 1 FROM offer_outbox WHERE offer_id=? AND (body LIKE '%closure%' OR body LIKE '%14:59%')").all(row.offer_id)).toEqual([]);
+  } finally { f.close(); }
+});
+
+test.each([false, true])('redirected seller regions require a complete single response (capped=%s)', async capped => {
+  const short = 'https://inpk.link/ddari';
+  const parent = carrierPage.replace(sellerUrl, short);
+  const multi = sellerPage.replace('<p>SOON', '<h1>다음 일정</h1><p>SOON');
+  const f = fixture({ [post]: parent, [sellerUrl]: multi }, () => sellerTime, { [short]: sellerUrl });
+  try {
+    const db = f.store.db;
+    f.enqueue(post);
+    await f.runner.tick();
+    const [region] = prepareProductRegions(parent, post);
+    const result = () => storedSellerSchedule(f.store, f.config, region, sellerTime);
+    if (capped) f.config.source_limits['09pangpang.com'] = { max_details_per_cycle: 2 };
+    await f.runner.tick();
+    if (capped) {
+      expect(result()).toBe('unavailable');
+      f.config.source_limits['09pangpang.com'] = {};
+      db.prepare('UPDATE offer_frontier SET due_at=0 WHERE url=?').run(short);
+      await f.runner.tick();
+    }
+    const rows = db.prepare('SELECT id FROM offer_product_revisions WHERE url=?').all(sellerUrl);
+    expect(rows).toHaveLength(2);
+    expect(result()).toBe(capped ? 'unavailable' : 'ended');
+    db.prepare('DELETE FROM offer_product_revisions WHERE id=?').run(rows[1].id);
+    expect(result()).toBe('unavailable');
+    db.exec("DELETE FROM offer_runtime WHERE key LIKE 'seller-schedule:%'");
+    expect(result()).toBe('unavailable');
+  } finally { f.close(); }
+});
+
+test.each(['https://www.instagram.com/ddari__ddari', 'https://www.threads.net/@ddari__ddari'])(
+  'social purchase buttons never trigger seller requests (%s)', async destination => {
+    const f = fixture({ [post]: carrierPage.replace(sellerUrl, destination) }, () => sellerTime);
+    try {
+      f.enqueue(post);
+      await f.runner.tick();
+      await f.runner.tick();
+      expect(f.transport.mock.calls.some(([url]) => /instagram|threads/.test(url))).toBe(false);
+      expect(f.store.db.prepare("SELECT 1 FROM offer_discovery_edges WHERE parent=? AND relation='purchase'").get(post)).toBeUndefined();
+    } finally { f.close(); }
+  });

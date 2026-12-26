@@ -201,7 +201,7 @@ export function admissionGates(region: ProductRegion, catalog: CatalogSnapshot |
 }
 
 export type DeferredClue = 'missing_offer_price' | 'missing_deadline';
-type AdmissionDecision = { reasons: string[]; blocking: string[]; deferred: DeferredClue[]; allowExtraction: boolean };
+export type AdmissionDecision = { reasons: string[]; blocking: string[]; deferred: DeferredClue[]; allowExtraction: boolean };
 const deferrable = (reason: string): reason is DeferredClue =>
   reason === 'missing_offer_price' || reason === 'missing_deadline';
 
@@ -237,4 +237,13 @@ export function admissionDecision(region: ProductRegion, catalog: CatalogSnapsho
         !hasSubstantiveOfferBody(region, now)) return blocked;
   }
   return { reasons, blocking: [], deferred: reasons, allowExtraction: true };
+}
+
+export function blockEndedAdmission(admission: AdmissionDecision): AdmissionDecision {
+  return {
+    reasons: [...new Set([...admission.reasons, 'ended'])],
+    blocking: [...new Set([...admission.blocking, 'ended'])],
+    deferred: [],
+    allowExtraction: false,
+  };
 }
