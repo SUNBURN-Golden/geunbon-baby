@@ -54,27 +54,33 @@ Preparation runs under the queue lock. External Git operations and GitHub PR cre
 
 ## Stages and model IDs
 
-IDs live in [models.json](models.json). `gpt-6-astra` and `gpt-6.1-sol` were found in the local Codex model cache; Sol was also user verified. `claude --help` advertises `fable`, `opus` and `sonnet`. The clearly named `opus55` slot uses `opus`, whose exact version is provider-controlled; pin a full ID there if necessary. GLM's `default` entry omits `--model` to use the Z.ai profile; an explicit ID is also supported. Discovery and offline tests make no inference calls.
+IDs live in [models.json](models.json). Startup requires all ten entries, including `astra63` with provider `codex` and ID `gpt-6.3-astra`. Check any `DEV_DAEMON_MODELS` override before switching. It selects definitions only. [stages.ts](stages.ts) controls order and effort.
+
+ `gpt-6-astra` and `gpt-6.1-sol` were found in the local Codex model cache; Sol was also user verified. `claude --help` advertises `fable`, `opus` and `sonnet`. The clearly named `opus55` slot uses `opus`, whose exact version is provider-controlled; pin a full ID there if necessary. GLM's `default` entry omits `--model` to use the Z.ai profile; an explicit ID is also supported. Discovery and offline tests make no inference calls.
 
 | Stage | Fallback chain |
 | --- | --- |
-| Design / Design revise | Opus 5.5 slot medium → Astra 6 high → GLM → swe-2 |
+| Design / Design revise | Astra 6.3 medium → Opus 5.5 slot medium → Astra 6 high → GLM → swe-2 |
 | Design review | Neon medium → DeepSeek Flash high |
-| Build | Sol 6.1 high → Sonnet high → GLM → swe-2 |
+| Build | Astra 6.3 medium → Sol 6.1 high → Sonnet high → GLM → swe-2 |
 | Build review | Neon medium → DeepSeek Flash high |
-| Review fix | Sol 6.1 high → Sonnet high → GLM → swe-2 |
+| Review fix | Astra 6.3 medium → Sol 6.1 high → Sonnet high → GLM → swe-2 |
 | Re-review | Neon medium → DeepSeek Flash high |
-| Blueprint audit | Fable medium → Astra 6 high → GLM → swe-2 |
+| Blueprint audit | Astra 6.3 medium → Fable medium → Astra 6 high → GLM → swe-2 |
 
 ### Headless review and incident notes
 
-The implementation baseline is `origin/main` at `a6f73f80`. The separate `daemon-wt` on `fix/dev-daemon-verdict-recovery` at `cdf15294` had uncommitted changes, including an untracked API adapter. Only the Neon transport, DeepSeek review adapter and review model choices were ported. Main retains its strict parser, clarification checkpoints, generation chains and publication gates.
+PR #154 (`1c3f18f57c64d817425b74b53cb87602dfef5142`, based on `a6f73f80`) ported the Neon transport, DeepSeek adapter and review choices from the dirty `daemon-wt` checkout. It retained main's generation chains, strict parser, clarification checkpoints and publication gates. This update prepends the local Astra 6.3 preference to each generation chain while retaining all four #154 fallbacks. Keep #154's reviewers, queue and worktree protections. Leave the single-model chains, permissive verdict tests (including PASS, quotes, fences and JSON) and historical Qwen/Sol copies in the backup.
 
 The December 22–23 failures included headless denials of both `command` and `read_file`. The old prompt required workspace inspection. These two reviewers now evaluate only supplied evidence. The daemon supplies requirements, blueprint and design, then adds the implementation and verification summary and changes for build review. Re-review adds prior findings and fix results. Reviewers must request changes for missing evidence. The daemon also rejects approval when required sections are empty or collection is incomplete. Verification details within free-form summaries still require reviewer judgment. The daemon runs its own validation after approval.
 
 Neon requires authenticated `/home/box/.local/bin/agy`. It runs `gemini-4-neon-medium` in plan mode without a permission bypass. Only the last successful-status result is eligible, and a failed final result invalidates earlier successes. Permission denial, delivery failure and nonzero exit advance to the next provider. Stream events and stderr cannot supply verdicts. The synthetic denial fixtures test the prompt contract offline. Live model behavior remains unverified.
 
 In the incident adapter, `alias_only` implied HTTP 200, an allowed alias without a version field, a nonempty assistant message, no tool calls and a `stop` finish. The parser found no usable verdict and the operational chain had no clarification step. Explicit `length` termination was excluded. The historical status log cannot distinguish omitted declarations from formatting errors. The old generic prompt block also cannot identify which input check failed. Large single arguments risk Linux `E2BIG`. The inspected operational runner already used stdin, so the exact historical invocation is uncertain.
+
+On December 25 at 22:32 KST, task `20261225-03-dev-daemon-stale-pre154-local-mods-6f5bc0d3` failed during design review. The old `prompts.ts` asked for repository inspection. In the two `00018-design-review` logs Neon attempted to read `daemon-wt/package.json` and headless mode auto-denied `read_file`. DeepSeek then reported `invalid answer`. Both exited 1 with empty usable answers. That adapter rejected a non-stop finish, wrong role, tool calls or invalid/empty content under the same label. The logs cannot identify which check failed. This differs from a valid response without a verdict. The old fallback skipped clarification entirely. #154 supplies evidence through `daemon.ts` and `review-context.ts`, isolates Neon results in `runner.ts` and checkpoints one same-model clarification for eligible ambiguous answers in `fallback.ts`. Invalid API responses and denied tool calls cannot approve a review. Keep plan mode and existing permission boundaries.
+
+The December 26 22:16 KST inspection still found PID 4039411 in `daemon-wt` at `cdf1529` despite `origin/main` reaching #154. Recheck the actual process at handoff. Updating the site runtime does not update this daemon.
 
 DeepSeek requires `DEEPSEEK_API_KEY` in the daemon environment. Only read-only prompts of at most **180,000 UTF-8 bytes** pass preflight, including the complete JSON-escaped previous answer on clarification. Sensitive input is refused before reservation. Each request reserves USD 0.33 against a USD 20 KST monthly budget in `DEV_DAEMON_DEEPSEEK_BUDGET` (default `deepseek_budget.json` under the queue root). Unknown usage consumes the reservation. Pending reservations and HTTP 402 blocks survive month changes. Only HTTP 429 contributes to a quota pause. The adapter accepts the configured alias or `DeepSeek-V4.1-Flash-1214` and rejects conflicting versions, oversized responses, tool calls and unfinished answers.
 
@@ -158,6 +164,8 @@ npm test
 npm run build
 ```
 
+Run these checks under Node 22 in both the task checkout and the proposed runtime. The generation tests check Astra 6.3's ID, medium effort, stdin and read-only sandbox, short-circuit success, fallback to Opus/Sol/Fable, all-five quota pause, mixed exhaustion and same-task restart with the next inbox item untouched. Keep the synthetic four-choice review tests separate.
+
 The separate configuration above is **required** when validating preparation changes: root `npm test` collects only `tests/**/*.test.ts` and does not include `tools/dev-daemon/prepare-worktree.test.ts`. The new suite uses temporary local origin/clone repositories and real Git commands, with `gh`, npm and model calls mocked, and shares `tests/setup.ts` network blocking. It covers absent branches (no preparation `gh`), unique stale commit preservation, occupied/locked/missing/main worktrees, PRs to any base, lookup/parsing/Git/fetch failures, stale-name collisions/exhaustion, state changes before rename/add, failed creation, interruption/restart, existing worktree ownership, audits, redacted logs/summaries and failed checkpoint/archival behavior. It never touches the live repository or queue and adds no dependencies.
 
 `tests/dev-daemon-*.test.ts` use temporary queues and mocked model/Git/GitHub runners. They cover fallback chains, reset parsing, CLI arguments, stdin/file input, stream redaction, final-answer extraction, queue transitions, pause/restart, bounded review loops, check failures, publication gates, merge-count recovery and audit fix enqueueing. `tests/dev-daemon-worktrees.test.ts` also creates temporary local Git repositories to check dirty/ignored file removal, preserved branches/artifacts/siblings, terminal task/audit archival, path and ownership protection, nested registrations (present/locked/missing), prune scope, cleanup failures and restart after removal or partial archival. These fixtures create only local test commits/worktrees and never use the live queue. The lock test invokes local `flock`. No tests call models/network, push, publish, merge or start PM2.
@@ -168,4 +176,80 @@ The separate configuration above is **required** when validating preparation cha
 
 Offline tests never access the live queue or invoke live models/publication commands. Saved sanitized real reviewer fixtures live in `tests/fixtures/dev-daemon/reviews/`, with source filenames, answer boundaries and known/unknown stream provenance. Synthetic Markdown and stream-placement cases are labeled separately in tests.
 
-After the owner rolls out and intentionally restarts PM2, record only the app PID, uptime and restart count (avoid dumping environment or full PM2 JSON). Observe at least 30 minutes and multiple task transitions. Require an unchanged restart count, exactly-once failed-task archival with reason notes and subsequent inbox progress. Inspect review decisions and selected answer sources as well: complete Neon and DeepSeek reviews with valid approvals must be accepted and advance through unchanged validation/publication gates. A flat restart count achieved by failing every review does not meet acceptance. This runtime observation is separate from offline verification; do not run the production daemon from a task worktree.
+### Preserve the old checkout first
+
+Use a separate owner session. Never restart the daemon processing this task. Leave `/workspace/agamajung/daemon-wt` intact, including its branch, index, untracked files and historical backups. Require HEAD `cdf152947395a9b94b4a1337e4fb3577d26fa704`, branch `fix/dev-daemon-verdict-recovery`, an empty staged diff and no concurrent edits. Stop on drift, unexpected types or any failed check.
+
+With `umask 077`, create a fresh 0700 directory under `/workspace/agamajung/backups/dev-daemon-pre154-<YYYYMMDD-HHMMSS>-KST-cdf1529`. Save HEAD, branch, porcelain status and `git diff --binary HEAD` as `tracked.patch`. Save `git ls-files -mz` and `git ls-files -oz --exclude-standard` as separate NUL lists. Require 16 modified and 15 untracked regular files, including 12 historical copies. Combine in byte order into `paths.nul`, reject duplicates and copy all 31 under `files/` with paths and modes preserved. Generate `SHA256SUMS` from the original paths before copying and `SHA256SUMS.sha256` from that manifest. Record the absolute backup path, KST time, counts, hashes and results in private `verification.txt`.
+
+Repeat these checks after copying, before and after switching, and before rollback. Set `backup` to the recorded absolute directory. Compare modes and status too. Investigate any discrepancy and preserve any changed baseline separately before proceeding.
+
+```bash
+set -euo pipefail
+export LC_ALL=C GIT_OPTIONAL_LOCKS=0
+cd /workspace/agamajung/daemon-wt
+git diff --cached --quiet
+git status --porcelain -uall | cmp - "$backup/git-status.txt"
+git ls-files -mo --exclude-standard -z | sort -z | cmp - "$backup/paths.nul"
+(cd "$backup"; sha256sum -c SHA256SUMS.sha256)
+echo "b065504fb6a4f12220478d34afdc162fb673eefa23c85f2e64cf1301ce70c637  $backup/SHA256SUMS" | sha256sum -c -
+for root in "$PWD" "$backup/files"; do
+  (cd "$root"; xargs -0 sha256sum < "$backup/paths.nul" | cmp - "$backup/SHA256SUMS")
+done
+(cd "$backup/files"; find . -type f -printf '%P\0' | sort -z | cmp - "$backup/paths.nul")
+while IFS= read -r -d '' path; do
+  test -f "$path" && test ! -L "$path" || exit 1
+  test "$(stat -c %a "$path")" = "$(stat -c %a "$backup/files/$path")"
+done < "$backup/paths.nul"
+```
+
+### Prepare an independent runtime
+
+1. Use `/workspace/agamajung/repo` for Git operations. Verify its top level and run `git rev-parse --path-format=absolute --git-common-dir` there and in the old checkout. Both must resolve to `/workspace/agamajung/repo/.git`. Check existing registrations with `git worktree list --porcelain`. Privately verify all origin fetch and push targets against `SUNBURN-Golden/geunbon-baby`. Record only the match result. Verify `refs/remotes/origin/main^{commit}` and the full #154 commit locally.
+2. Check #154 ancestry and inspect the review fixes in the selected revision containing these seven changes. Extract its `git archive` into a fresh `/workspace/agamajung/dev-daemon-runtime/<full-sha>-<config-id>/`. Keep the site’s `runtime/current` separate. Do not copy Git metadata, dependencies, logs, environment files or queue data. If the old daemon cannot publish this fix, the owner can apply a reviewed seven-file patch to a #154 archive (models.json, types.ts, index.ts, stages.ts, daemon README and fallback/queue tests). Identify that runtime by base SHA plus patch digest and file list.
+3. Record per-file and aggregate SHA-256 of the extracted sources after any patch, plus the effective models hash. Run `npm ci --include=dev` under Node 22, verify the interpreter and run all offline checks above. Recheck source hashes. The archive has no Git HEAD. Never use production `--once` as a probe.
+4. In `/workspace/agamajung/dev-daemon-runtime/operations/<switch-id>/ecosystem.config.cjs`, use the verified absolute runtime path in place of the placeholder below. The stock config omits `DEV_DAEMON_REPO`. Without it, initialization would look for Git metadata in the archive. Supply credentials only through the existing protected environment.
+
+```js
+const cwd = '/workspace/agamajung/dev-daemon-runtime/<full-sha>-<config-id>';
+const [app] = require(cwd + '/tools/dev-daemon/ecosystem.config.cjs').apps;
+module.exports = { apps: [{
+  ...app,
+  cwd,
+  script: cwd + '/tools/dev-daemon/index.ts',
+  interpreter: cwd + '/node_modules/node/bin/node',
+  env: {
+    ...app.env,
+    DEV_DAEMON_REPO: '/workspace/agamajung/repo',
+    DEV_DAEMON_QUEUE: '/workspace/agamajung/dev-queue',
+    DEV_DAEMON_BLUEPRINT: '/workspace/agamajung/TASK.md',
+    DEV_DAEMON_MODELS: cwd + '/tools/dev-daemon/models.json',
+  },
+}] };
+```
+
+### Switch and recover
+
+1. Verify one production fork of `agamajung-dev-daemon` with `--import tsx`. Secure the previous launch configuration and protected environment for rollback. Check the old PID, cwd, script, interpreter and effective repo. Wait for idle. Pending review or clarification checkpoints require compatibility checks because configuration changes can affect identity.
+2. Gracefully stop only this app. Confirm parent and children have exited, the kernel queue lock is free and the active task and checkpoint state are still safe. Leave `daemon.lock` and queue files in place. Replace only the stopped registration and start the external ecosystem file with `--only agamajung-dev-daemon`. A name-only restart can retain stale paths.
+3. Confirm a single new PID, actual cwd, script, interpreter, four paths, Git common directory and runtime/model hashes. Repeat the 31-file comparison. After successful observation verify that reboot recovery uses the new paths.
+4. Stop the new app for startup failure, restart loops, duplicate processes, incorrect paths or hashes, incompatible state or any approval without complete evidence and a valid verdict. Recheck child exit and lock release. Verify the old HEAD, branch, originals and backup, prior effective repo (including its default), common directory, origin and registrations. Check old code compatibility with active work, clarification, validation and archival checkpoints. On uncertainty or mismatch keep the daemon stopped. Otherwise restore only the prior registration, start one instance and verify PID, cwd, repo and exclusivity. Record the reason. No file restoration over the old checkout is needed. Never edit queue state or requeue failed tasks, including this retry.
+
+### Private handoff record
+
+Keep measured values under the switch's operations directory. Omit credentials, PM2 environment dumps, remote URLs and model bodies.
+
+```text
+Switch ID / KST start and end / non-secret config ID
+Old PID / cwd / HEAD / script / interpreter / Git common directory
+Backup absolute path / modified and untracked counts / 31 individual checks
+Original digest before / backup digest / original digest after
+Runtime path / base SHA / patch paths and digest / source and models digests
+DEV_DAEMON_REPO / shared Git directory / origin match / offline results
+New PID / cwd / script / interpreter / observation window / uptime / restart delta
+Next task ID / design-review models and exits / evidence completeness
+Answer source / clarification count / explicit verdict / next stage
+Duplicate processing and archival checks / rollback and reason / final status
+```
+
+Observe at least 30 minutes and multiple transitions with stable restart count, exactly-once archival with reason notes for failures and subsequent inbox progress. Require a naturally arriving design review with complete evidence and an explicit decision. APPROVE advances to build and original CHANGES advances to design revision. Check subsequent validation and publication gates. Empty answers or missing verdicts that exhaust the chain fail acceptance. Without a follow-up task, record live verification as pending.

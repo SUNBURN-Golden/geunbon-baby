@@ -12,16 +12,16 @@ const models = config as ModelsConfig;
 const now = Date.parse('2026-10-21T00:00:00Z');
 const result = (output: string, code = 0): Result => ({ code, output, answer: output });
 const diagnostic = (output: string, code = 1): Result => ({ code, output, answer: '', stdout: output, stderr: '' });
-function run(results: Result[], prompt = 'task') {
+function run(results: Result[], prompt = 'task', stage: 'design' | 'build' | 'audit' = 'design') {
   const execute = vi.fn(async () => results.shift()!);
-  return { execute, promise: fallback({ config: models, choices: chains.design!, prompt, cwd: '/repo',
-    readOnly: true, logPath: (_, index) => `/logs/${index}.log`, execute, now: () => now }) };
+  return { execute, promise: fallback({ config: models, choices: chains[stage]!, prompt, cwd: '/repo',
+    readOnly: readOnly(stage), logPath: (_, index) => `/logs/${index}.log`, execute, now: () => now }) };
 }
 
 describe('daemon fallback', () => {
   it('uses the exact requested chains and effort levels', () => {
-    const design = [{ model: 'opus55', effort: 'medium' }, { model: 'astra6', effort: 'high' }, { model: 'glm' }, { model: 'swe2' }];
-    const build = [{ model: 'sol61', effort: 'high' }, { model: 'sonnet', effort: 'high' }, { model: 'glm' }, { model: 'swe2' }];
+    const design = [{ model: 'astra63', effort: 'medium' }, { model: 'opus55', effort: 'medium' }, { model: 'astra6', effort: 'high' }, { model: 'glm' }, { model: 'swe2' }];
+    const build = [{ model: 'astra63', effort: 'medium' }, { model: 'sol61', effort: 'high' }, { model: 'sonnet', effort: 'high' }, { model: 'glm' }, { model: 'swe2' }];
     expect(chains).toEqual({
       design,
       'design-review': [{ model: 'neon', effort: 'medium' }, { model: 'deepseek-flash', effort: 'high' }],
@@ -30,11 +30,37 @@ describe('daemon fallback', () => {
       'build-review': [{ model: 'neon', effort: 'medium' }, { model: 'deepseek-flash', effort: 'high' }],
       'review-fix': build,
       're-review': [{ model: 'neon', effort: 'medium' }, { model: 'deepseek-flash', effort: 'high' }],
-      audit: [{ model: 'fable', effort: 'medium' }, { model: 'astra6', effort: 'high' }, { model: 'glm' }, { model: 'swe2' }],
+      audit: [{ model: 'astra63', effort: 'medium' }, { model: 'fable', effort: 'medium' }, { model: 'astra6', effort: 'high' }, { model: 'glm' }, { model: 'swe2' }],
     });
     expect(chains['design-revise']).toBe(chains.design);
     expect(chains['review-fix']).toBe(chains.build);
     expect(chains.audit).not.toBe(chains.design);
+  });
+  it.each([
+    ['design', 'opus55', 'medium'],
+    ['build', 'sol61', 'high'],
+    ['audit', 'fable', 'medium'],
+  ] as const)('tries Astra 6.3 first and retains the first %s fallback', async (stage, model, effort) => {
+    const first = run([result('done')], 'task', stage);
+    expect(await first.promise).toEqual({ kind: 'success', answer: 'done' });
+    expect(first.execute).toHaveBeenCalledTimes(1);
+    const command = modelCommand(models, chains[stage]![0], 'task', '/repo', '/logs/0.log', readOnly(stage));
+    expect(first.execute).toHaveBeenCalledWith(command);
+    expect(command.bin).toBe('codex');
+    expect(command.args.slice(0, 5)).toEqual(['exec', '-m', 'gpt-6.3-astra', '-c', 'model_reasoning_effort=medium']);
+    expect(command.input).toEqual({ transport: 'stdin', text: 'task' });
+    expect(command.args.at(-1)).toBe('-');
+    expect(command.args).not.toContain('task');
+    if (stage !== 'build') {
+      expect(command.args.slice(5, 9)).toEqual(['-s', 'read-only', '-c', 'approval_policy="never"']);
+      expect(command.args).not.toContain('--dangerously-bypass-approvals-and-sandbox');
+    }
+
+    const retry = run([result('failed', 1), result('done')], 'task', stage);
+    expect(await retry.promise).toEqual({ kind: 'success', answer: 'done' });
+    expect(retry.execute).toHaveBeenCalledTimes(2);
+    expect(retry.execute).toHaveBeenNthCalledWith(2,
+      modelCommand(models, { model, effort }, 'task', '/repo', '/logs/1.log', readOnly(stage)));
   });
   it('falls back on nonzero exit and zero-exit quota output, stopping at success', async () => {
     const { promise, execute } = run([result('CLI failed', 1), diagnostic('quota exceeded', 0), result('completed')]);
@@ -46,17 +72,20 @@ describe('daemon fallback', () => {
     expect((await promise).kind).toBe('success');
   });
   it('pauses only when every fallback was restricted, at the earliest reset', async () => {
-    const { promise } = run([diagnostic('Usage limit; resets 12pm (Asia/Seoul)'), diagnostic('429 retry after 7200'),
+    const { promise } = run([diagnostic('quota resets in 5 hours'), diagnostic('Usage limit; resets 12pm (Asia/Seoul)'), diagnostic('429 retry after 7200'),
       diagnostic('Quota exceeded; resets at 2026-10-21 09:00'), diagnostic('limit resets in 4 hours')]);
     expect(await promise).toMatchObject({ kind: 'pause', wakeAt: '2026-10-21T01:00:00.000Z' });
   });
   it('uses a bounded retry delay when no reset was printed', async () => {
-    expect(await run(Array.from({ length: 4 }, () => diagnostic('quota'))).promise)
+    expect(await run(Array.from({ length: chains.design!.length }, () => diagnostic('quota'))).promise)
       .toMatchObject({ kind: 'pause', wakeAt: '2026-10-21T00:15:00.000Z' });
   });
   it('fails exhausted ordinary or mixed failures instead of pretending all were restricted', async () => {
-    expect(await run([diagnostic('quota'), result('bad config', 1), diagnostic('429'), diagnostic('quota')]).promise)
-      .toMatchObject({ kind: 'failed' });
+    const { promise, execute } = run([
+      diagnostic('quota'), result('bad config', 1), diagnostic('429'), diagnostic('quota'), diagnostic('quota'),
+    ]);
+    expect(await promise).toMatchObject({ kind: 'failed' });
+    expect(execute).toHaveBeenCalledTimes(5);
   });
   it('accepts a successful final answer despite limit words in the prompt, transcript, answer and stderr', async () => {
     const prompt = 'Fix quota handling, HTTP 429, usage limit and resets detection.';
@@ -69,27 +98,27 @@ describe('daemon fallback', () => {
   it.each([0, 1])('excludes echoed diagnostic-like prompt lines with exit %s and no final answer', async code => {
     const prompt = "Quota exceeded\nYou've hit your usage limit\n429 retry after 60\nresets in 1 hour";
     const echoed = `user\n${prompt}\n`;
-    expect(await run(Array.from({ length: 4 }, () => ({ code, output: echoed, answer: '',
+    expect(await run(Array.from({ length: chains.design!.length }, () => ({ code, output: echoed, answer: '',
       stdout: echoed, stderr: `prompt: ${prompt}\n` })), prompt).promise).toMatchObject({ kind: 'failed' });
   });
   it.each(["You've hit your cap", 'HTTP 429 Too Many Requests', 'API Error: usage_limit_reached',
     'Quota exceeded', 'resets in 1 hour'])('recognizes stdout diagnostics without a final answer: %s', async output => {
-    expect(await run(Array.from({ length: 4 }, () => diagnostic(output, 0))).promise).toMatchObject({ kind: 'pause' });
+    expect(await run(Array.from({ length: chains.design!.length }, () => diagnostic(output, 0))).promise).toMatchObject({ kind: 'pause' });
   });
   it('uses stderr diagnostics on a failed run even when a partial answer exists', async () => {
-    expect(await run(Array.from({ length: 4 }, () => ({ code: 1, output: 'partial answer\naccount limited',
+    expect(await run(Array.from({ length: chains.design!.length }, () => ({ code: 1, output: 'partial answer\naccount limited',
       answer: 'partial answer', stdout: 'partial answer', stderr: 'account limited' }))).promise)
       .toMatchObject({ kind: 'pause' });
   });
   it('does not scan ordinary transcript text or a failed final answer for limits', async () => {
-    expect(await run(Array.from({ length: 4 }, () => ({ code: 1,
+    expect(await run(Array.from({ length: chains.design!.length }, () => ({ code: 1,
       output: 'Implement a usage limit\n--- final answer ---\nQuota exceeded',
       stdout: 'Implement a usage limit\nThe test resets a counter\nlimit', stderr: '', answer: 'Quota exceeded' }))).promise)
       .toMatchObject({ kind: 'failed' });
   });
   it('parses reset times only from diagnostics, excluding echoed task dates', async () => {
     const prompt = 'resets at 2026-10-21T00:01:00Z';
-    expect(await run(Array.from({ length: 4 }, () => ({ code: 1, output: `${prompt}\nquota resets in 2 hours`,
+    expect(await run(Array.from({ length: chains.design!.length }, () => ({ code: 1, output: `${prompt}\nquota resets in 2 hours`,
       answer: '', stdout: `user\n${prompt}\nTask resets at 2026-10-21T00:02:00Z`, stderr: 'quota resets in 2 hours' })), prompt).promise)
       .toMatchObject({ kind: 'pause', wakeAt: '2026-10-21T02:00:00.000Z' });
   });
@@ -179,9 +208,9 @@ describe('runner contracts', () => {
   });
   it('provides the complete large prompt again to every fallback after input failures', async () => {
     const prompt = '한글\n"quoted" '.repeat(40000);
-    const { promise, execute } = run([result('Runner prompt delivery failed', 1), result('quota', 1), result('failed', 1), result('complete')], prompt);
+    const { promise, execute } = run([result('Runner prompt delivery failed', 1), result('quota', 1), result('failed', 1), result('failed', 1), result('complete')], prompt);
     expect(await promise).toEqual({ kind: 'success', answer: 'complete' });
-    expect(execute).toHaveBeenCalledTimes(4);
+    expect(execute).toHaveBeenCalledTimes(chains.design!.length);
     for (const [command] of execute.mock.calls as unknown as [import('../tools/dev-daemon/types').Command][]) {
       expect(command.input?.text).toBe(prompt);
       expect(command.args).not.toContain(prompt);
