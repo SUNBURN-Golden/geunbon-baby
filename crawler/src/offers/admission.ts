@@ -144,21 +144,38 @@ export function hasCampaignContext(region: ProductRegion, family: ProductFamily)
     !campaignDenied(region) && region.badge?.value !== 'closed' && !offerSourceClosed(region.text) && !titleOnly(region);
 }
 
+const pangpangSchedule = /^(?:기간\s*:?\s*)?(\d{1,2}\/\d{1,2})(?:\s*\([월화수목금토일](?:요일)?\))?\s*(?:[~–—-]\s*(\d{1,2}\/\d{1,2})(?:\s*\([월화수목금토일](?:요일)?\))?|오픈)$/gm;
+const moadeDate = String.raw`(\d{1,2}\/\d{1,2})(?:\s*\([월화수목금토일](?:요일)?\))?`;
+const moadeSchedule = new RegExp(
+  String.raw`공구\s*기간\s*:?\s*${moadeDate}\s*[~–—-]\s*${moadeDate}(?![\d/])` +
+  String.raw`|^(?:\d+일\s*후\s*오픈\s*·\s*)?${moadeDate}\s*오픈$`, 'gm',
+);
+
 // An omitted year can leave the shared parser without a deadline outside
 // the observed period. Compare calendar days only for rejection, never proof.
-function pangpangScheduleGate(text: string, now: number) {
-  const today = kstDate(now).slice(5);
+function listingScheduleGate(text: string, now: number, source: 'pangpang' | 'moade'): 'ended' | 'future_week' | undefined {
+  const schedule = source === 'pangpang' ? pangpangSchedule : moadeSchedule;
+  const current = kstDate(now);
+  const today = current.slice(5);
   // Keep adjacent December and January in calendar order across New Year.
   const order = (date: string) => {
     const [month, day] = date.split(/[-/]/).map(Number);
     const offset = today.startsWith('12-') && month === 1 ? 12 : today.startsWith('01-') && month === 12 ? -12 : 0;
+    if (source === 'moade') {
+      const year = Number(current.slice(0, 4)) + offset / 12;
+      if (month < 1 || month > 12 || day < 1 || day > new Date(Date.UTC(year, month, 0)).getUTCDate()) return NaN;
+    }
     return (month + offset) * 100 + day;
   };
   const sunday = order(kstDate(kstWeek(now).end - 1).slice(5));
-  const schedule = /^(?:기간\s*:?\s*)?(\d{1,2}\/\d{1,2})(?:\s*\([월화수목금토일](?:요일)?\))?\s*(?:[~–—-]\s*(\d{1,2}\/\d{1,2})(?:\s*\([월화수목금토일](?:요일)?\))?|오픈)$/gm;
-  for (const [, from, to] of text.normalize('NFKC').matchAll(schedule)) {
-    const start = order(from);
-    if (to && order(to) < order(today) && start <= order(to)) return 'ended';
+  for (const [, from, to, opening] of text.normalize('NFKC').matchAll(schedule)) {
+    const start = order(from ?? opening);
+    if (Number.isNaN(start)) continue;
+    if (to) {
+      const end = order(to);
+      if (Number.isNaN(end)) continue;
+      if (end < order(today) && start <= end) return 'ended';
+    }
     if (start > sunday) return 'future_week';
   }
 }
@@ -192,8 +209,10 @@ export function admissionGates(region: ProductRegion, catalog: CatalogSnapshot |
     deadline && Date.parse(deadline) < now || timing.ends.some(at => Date.parse(at) < now)) gates.add('ended');
   if (starts.some(at => Date.parse(at) >= kstWeek(now).end) || /다음\s*주\s*(?:시작|오픈)/.test(region.text + '\n' + listing)) gates.add('future_week');
   const listingUrl = proof?.listing.url ?? region.source;
-  if (pangpangPost(listingUrl)) {
-    const gate = pangpangScheduleGate(proof?.listing.text ?? region.text, now);
+  const source = pangpangPost(listingUrl) ? 'pangpang' :
+    new URL(listingUrl).hostname === 'moade.app' && purchaseListingUrl(listingUrl) ? 'moade' : undefined;
+  if (source) {
+    const gate = listingScheduleGate(proof?.listing.text ?? region.text, now, source);
     if (gate) gates.add(gate);
   }
   if (region.truncated) gates.add('capture_truncated');
