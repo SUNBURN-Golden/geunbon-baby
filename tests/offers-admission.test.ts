@@ -35,6 +35,24 @@ test.each([
   expect(admissionGates(item, null, now)).toEqual([]);
 });
 
+const playmobil = '플레이모빌 XXL 피규어 산타 6629';
+const playmobilOffer = playmobil + ' · 디유 공구';
+const babyMobile = '하베브릭스 신생아 아기 모빌';
+
+test.each([playmobil, playmobilOffer])('blocks Playmobil figures before extraction (%s)', title => {
+  const item = prepare(title);
+  expect(productFamily(item, null)).toBe('other');
+  expect(admissionDecision(item, null, now)).toMatchObject({
+    blocking: ['non_target_product'], allowExtraction: false, deferred: [],
+  });
+});
+
+test.each([
+  babyMobile, '아기 모빌', '신생아 모빌', '아기모빌', '신생아모빌', '모빌', 'Baby Mobile', 'Crib Mobile', '플레이모빌 아기 모빌',
+])('recognizes a baby mobile in %s', title => {
+  expect(productFamily(prepare(title), null)).toBe('mobile');
+});
+
 test('structured captures bind exact labels in the same product to both independent readings', async () => {
   const html = offerHtml.replace('<p>공구가: 390,000원</p>', '<table><tr><th>공구가:</th><td>390,000원</td></tr></table>')
     .replace('<p>마감일: 2026년 11월 24일</p>', '<dl><dt>마감일:</dt><dd>2026년 11월 24일</dd></dl>');
@@ -114,6 +132,27 @@ function fixture(pages: Record<string, string | number>, clock = () => now, redi
     site: async () => ({ status: 404, data: null }) });
   return { ...f, enqueue, runner, transport, complete, config };
 }
+
+test('records the Playmobil rejection without calling a model', async () => {
+  const f = fixture({ [productUrl]: html(playmobilOffer) });
+  try {
+    f.enqueue(productUrl);
+    await f.runner.tick();
+    expect(f.runner.report!.heartbeat().product_families.other?.prefilter_rejected_by_reason)
+      .toMatchObject({ non_target_product: 1 });
+    expect(f.complete).not.toHaveBeenCalled();
+  } finally { f.close(); }
+});
+
+test('calls extraction for a baby mobile offer', async () => {
+  const f = fixture({ [productUrl]: html(babyMobile + ' · 디유 공구') });
+  try {
+    f.enqueue(productUrl);
+    await f.runner.tick();
+    const extractions = f.complete.mock.calls.filter(([role]) => role === 'extraction');
+    expect(extractions.map(([, , item]) => item.family)).toEqual(['mobile']);
+  } finally { f.close(); }
+});
 
 test('one extraction across stored and rediscovered display placeholders, with original provenance retained', async () => {
   const f = fixture({ [productUrl]: html('트립트랩 공구') });
