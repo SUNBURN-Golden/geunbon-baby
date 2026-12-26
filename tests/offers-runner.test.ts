@@ -524,6 +524,28 @@ const emptyReader = () => vi.fn<ProviderClients>(async () => ({
     price_reading: { amount: null, price: null, deadline: null, configuration: null, identity: null } }),
 }));
 
+test.each([
+  ['12/28', '12/31', '4일 후 오픈 · 12/28 오픈', 'future_week'],
+  ['12/20', '12/23', '12/20 오픈', 'ended'],
+  ['12/26', '12/31', '2일 후 오픈 · 12/26 오픈', null],
+] as const)('Moade 베베스완 아기띠 opening %s checks the listing before extraction', async (start, end, opening, gate) => {
+  const url = 'https://moade.app/p/bebeseuwan-agitti-29274';
+  const page = `<main><h1>베베스완 아기띠</h1><p>공구 기간 ${start} – ${end}</p>
+    <p>${opening}</p><p>공구가는 원글에서 확인</p>
+    <p>베베스완 아기띠: 2026-${start.replace('/', '-')} 오픈하는 인스타그램 육아용품 공동구매</p></main>`;
+  const complete = emptyReader();
+  const f = setup(url, page, complete, async () => ({ status: 404, data: null }), Date.parse('2026-12-24T08:24:00+09:00'));
+  try {
+    await f.runner.tick();
+    const summary = f.runner.report!.heartbeat();
+    const carrier = summary.product_families.carrier;
+    if (gate) expect(carrier?.prefilter_rejected_by_reason).toMatchObject({ [gate]: 1 });
+    expect(summary.admission_by_source['moade.app']).toMatchObject({ target_regions: 1, extraction_admitted: gate ? 0 : 1 });
+    expect(complete.mock.calls.map(([role]) => role)).toEqual(gate ? [] : ['extraction']);
+    expect(carrier).toMatchObject({ extraction_attempted: gate ? 0 : 1, verification_attempted: 0, verified: 0, published: 0 });
+  } finally { f.close(); }
+});
+
 test.each(['931088', '941970', '941971'])('Pangpang post %s reaches extraction only', async id => {
   const url = 'https://09pangpang.com/post/' + id;
   const page = readFileSync('tests/fixtures/offers/pangpang-' + id + '.html', 'utf8');

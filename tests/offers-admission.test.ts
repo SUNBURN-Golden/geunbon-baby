@@ -309,6 +309,57 @@ test('a title with a handle and a merged order button cannot supply a descriptio
   expect(admissionDecision({ ...item, title: '' }, null, now).allowExtraction).toBe(false);
 });
 
+const moadeNow = Date.parse('2026-12-24T08:24:00+09:00');
+const moadeUrl = 'https://moade.app/p/bebeseuwan-agitti-29274';
+const moadeItem = (schedule: string, url = moadeUrl) => prepareProductRegions(
+  html('베베스완 아기띠', '<p>' + schedule + '</p><p>공구가는 원글에서 확인</p>'), url,
+)[0];
+
+test.each([
+  ['공구 기간 12/28 – 12/31', 'future_week'], ['공구기간 12/28~12/31', 'future_week'],
+  ['공구 기간: 12/28 - 12/31', 'future_week'], ['공구 기간 12/28(월) ~ 12/31(목)', 'future_week'],
+  ['공구 기간</p><p>12/28</p><p>—</p><p>12/31', 'future_week'],
+  ['4일 후 오픈 · 12/28 오픈', 'future_week'], ['12/28 오픈', 'future_week'],
+  ['공구 기간 1/1 – 1/3', 'future_week'], ['공구 기간 12/20 – 12/23', 'ended'],
+])('Moade blocks %s without creating deadline evidence', (schedule, gate) => {
+  const reasons = ['missing_offer_price', 'missing_deadline', gate];
+  expect(admissionDecision(moadeItem(schedule), null, moadeNow)).toEqual({
+    reasons, blocking: reasons, deferred: [], allowExtraction: false,
+  });
+});
+
+test.each(['공구 기간 12/26 – 12/31', '12/27 오픈', '4일 후 오픈', '배송 기간 12/28 – 12/31',
+  '작성일 12/28', '13/1 오픈', '공구 기간 12/28 – 12/32', '공구 기간 2/30 – 3/1'])(
+  'Moade preserves clue deferral for %s', schedule => {
+    expect(admissionDecision(moadeItem(schedule), null, moadeNow)).toMatchObject({
+      allowExtraction: true, deferred: ['missing_offer_price', 'missing_deadline'],
+    });
+  });
+
+test.each([
+  ['2026-12-24', '공구 기간 12/20 – 12/24', []],
+  ['2026-12-31', '1/3 오픈', []], ['2026-12-31', '1/4 오픈', ['future_week']],
+  ['2027-01-02', '공구 기간 12/31 – 1/1', ['ended']],
+] as const)('Moade compares %s against %s in KST', (date, schedule, expected) => {
+  const gates = admissionGates(moadeItem(schedule), null, Date.parse(date + 'T00:01:00+09:00'));
+  expect(gates.filter(gate => gate === 'ended' || gate === 'future_week')).toEqual(expected);
+});
+
+test.each(['https://moade.app/category/carrier', 'https://moade.app.example.org/p/item', 'https://buyg.kr/p/item', post])(
+  'Moade period syntax is scoped to product URLs, excluding %s', url => {
+    expect(admissionGates(moadeItem('공구 기간 12/28 – 12/31', url), null, moadeNow)).not.toContain('future_week');
+  });
+
+test('purchase admission checks the original Moade listing schedule', () => {
+  const item = moadeItem('공구 기간 12/28 – 12/31');
+  const title = '베베스완 아기띠';
+  const decision = admissionDecision(prepare(title, sale), null, moadeNow, {
+    listing: { url: moadeUrl, text: item.text, hash: item.digest, observed_at: new Date(moadeNow).toISOString() },
+    link_url: productUrl, listing_title: title, purchase_title: title, seller_handle: '@fixture', period_quote: null,
+  });
+  expect(decision.blocking).toContain('future_week');
+});
+
 const pangpangNow = Date.parse('2026-12-23T00:51:00+09:00');
 test.each([
   ['931088', false, ['missing_offer_price', 'missing_deadline']],
