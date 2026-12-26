@@ -6,6 +6,7 @@ import { matchedPrefix } from '../source-registry/policy';
 import { SourceRegistryStore } from '../source-registry/store';
 import { decide, parseRobots, robotsAllows, type Robots } from '../../lib/external/robots';
 import { ParseBudget } from '../../lib/external/parse-budget';
+import { hash } from './evidence';
 import { sourceLimits, type OfferConfig } from './config';
 import { recordOfferFetchFailure } from './metrics';
 import { linkDisplayAliases, sourceIdentity } from './source-identity';
@@ -93,6 +94,10 @@ export function reserveDetail(store: CollectorStore, cycle: string, source: stri
     .run(cycle, source, limit, limit, limit, limit).changes === 1;
 }
 
+export function sellerScheduleKey(url: string) {
+  return /^https:\/\/(?:link\.inpock\.co\.kr|inpk\.link)\//.test(url) ? 'seller-schedule:v1:' + hash(url) : null;
+}
+
 export function claimSource(store: CollectorStore, lane: 'web' | 'instagram', config: OfferConfig, cycle = offerCycle(store.now())) {
   let scheduled: ReturnType<typeof claimScheduledSeed>;
   const claimed = store.transaction(() => {
@@ -118,6 +123,10 @@ export function claimSource(store: CollectorStore, lane: 'web' | 'instagram', co
         config.limits.max_pages, token, now + 180_000, now) as FrontierJob | undefined;
     if (job) store.db.prepare(`INSERT INTO offer_work_counters(cycle,source,pages) VALUES (?,?,1)
       ON CONFLICT(cycle,source) DO UPDATE SET pages=pages+1`).run(cycle, job.source);
+    // Invalidate even if the worker dies before reading or finishing this claim.
+    const key = job && sellerScheduleKey(job.url);
+    if (key) store.db.prepare('INSERT OR REPLACE INTO offer_runtime(key,value) VALUES (?,?)')
+      .run(key, JSON.stringify({ version: 1, available: false, attemptedAtMs: now }));
     if (job) scheduled = claimScheduledSeed(store, job.url, job.lease);
     return job;
   });
@@ -125,8 +134,8 @@ export function claimSource(store: CollectorStore, lane: 'web' | 'instagram', co
   return claimed;
 }
 export function finishSource(store: CollectorStore, job: FrontierJob, input: { delay: number; cursor?: number; digest?: string; gone?: boolean }) {
-  store.db.prepare(`UPDATE offer_frontier SET lease=NULL,lease_until=0,due_at=?,cursor=?,content_digest=?,gone=? WHERE url=? AND lease=?`)
-    .run(store.now() + input.delay, input.cursor ?? 0, input.digest ?? job.content_digest, input.gone ? 1 : 0, job.url, job.lease);
+  return store.db.prepare(`UPDATE offer_frontier SET lease=NULL,lease_until=0,due_at=?,cursor=?,content_digest=?,gone=? WHERE url=? AND lease=?`)
+    .run(store.now() + input.delay, input.cursor ?? 0, input.digest ?? job.content_digest, input.gone ? 1 : 0, job.url, job.lease).changes === 1;
 }
 export function activateDeferred(store: CollectorStore, config: OfferConfig) {
   store.transaction(() => {
@@ -144,7 +153,7 @@ const ROBOTS_REFRESH_MS = 15 * 60_000;
 
 // Discovery evidence is not permission to visit a destination. Old frontier
 // entries can outlive the approval that queued them, so check at request time.
-function deferredSource(store: CollectorStore, url: string) {
+export function deferredSource(store: CollectorStore, url: string) {
   const row = store.db.prepare("SELECT id FROM source_candidates WHERE profile_id='agamajung' AND canonical_url=?")
     .get(url) as { id: string } | undefined;
   return !!row && !!store.db.prepare(`SELECT 1 FROM source_candidate_evidence e JOIN source_discovery_paths p ON p.evidence_id=e.id
@@ -158,6 +167,11 @@ export function registryAllows(store: CollectorStore, target: URL, approvalRequi
       [entry.permission.terms, entry.permission.robots].some(check => check.status === 'disallowed'))) return false;
   return !approvalRequired || entries.some(entry => entry.kind === 'group_buy' &&
     registry.decide(entry.source_id, target.href, []).allowed);
+}
+
+export function publicTargetAllowed(config: OfferConfig, target: URL) {
+  return !isMomcalendarHost(target.hostname) && decide(target, target.origin).allowed &&
+    sourceLimits(config, target.hostname).max_pages !== 0;
 }
 
 export function publicReader(store: CollectorStore, config: OfferConfig, transport: OfferTransport) {
@@ -197,8 +211,7 @@ export function publicReader(store: CollectorStore, config: OfferConfig, transpo
       const reader = sourceLane(safe);
       if (reader !== lane) return { dispatch: safe } as const;
       const target = new URL(safe);
-      if (isMomcalendarHost(target.hostname) || !decide(target, target.origin).allowed ||
-          sourceLimits(config, target.hostname).max_pages === 0) throw new TransportError('source_blocked');
+      if (!publicTargetAllowed(config, target)) throw new TransportError('source_blocked');
       approvalRequired ||= deferredSource(store, safe);
       if (!registryAllows(store, target, approvalRequired)) throw new TransportError('source_blocked');
       // Some storefronts redirect the canonical path to a directory URL.

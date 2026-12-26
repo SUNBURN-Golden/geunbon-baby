@@ -390,3 +390,15 @@ Linux에서 수집과 관리 토큰을 각자의 비밀 파일에서 읽고, HTT
 공구 데몬은 최종 응답이 `https://09pangpang.com/post/<숫자>`인 대상 상품에 한해 본문에 공구 문구가 없어도 후보로 봅니다. 제목만 있거나 공구를 명시적으로 부정하는 글은 제외합니다. 종료·다음 주 일정과 단순 전달 글은 추출하지 않습니다. 연도 없는 일정의 기간 외 판정은 차단에만 사용하며 오픈일로 마감을 만들지 않습니다. 구매 링크는 판매 페이지 처리 시 원문을 다시 읽고 상품명·판매자·링크·종료 여부를 확인합니다.
 
 배포 후 대상 글이 관찰된 첫 완료 사이클과 이후 완료 24개 사이클에서 위 기준으로 `admission_by_source["09pangpang.com"]`의 `target_regions`, `extraction_admitted` 합계가 각각 0보다 큰지 확인합니다. `deferred_clues`와 `product_families.car_seat.extraction_attempted`도 대조합니다. `providers["deepseek-flash"].attempted` 합계가 양수여도 공식가 조사나 검증 호출이 포함될 수 있습니다. 같은 `cycle_id`의 `outcomes.jsonl`에서 `collector="offers"`, `type="model_call"`, `role="extraction"`, `provider="deepseek-flash"`, `attempted=true`, `evidence="offer"`인 호출이 한 건 이상인지 확인합니다. 진입 후 호출이 없으면 캐시 적중, 누적 상한, 호출 예약과 provider backoff를 확인합니다.
+
+#### 09pangpang 판매자 일정으로 종료된 글 거르기
+
+가격이나 마감 단서가 유예된 상세 글은 현재 상품의 유일한 구매 링크와 같은 `parent`·`locator`의 `purchase` 관계를 확인합니다. 공개 접근과 출처 정책이 허용하는 `link.inpock.co.kr`, `inpk.link`의 Linux SQLite 수집본만 읽습니다. 일정 확인을 위한 추가 요청은 없습니다.
+
+`OPEN` 또는 `SOON` 구획 안에 시작·종료 시각과 상품명이 인접하고 상품이 한 번만 확인되면 KST 종료 시각이 지난 뒤에만 `ended`로 거릅니다. 허그파파 다이얼핏 PRO 아기띠는 판매자가 ‘허그 파파 아기띠’로 줄여 쓴 경우도 허용합니다. 연도가 없으면 양 끝이 수집일 전후 31일 안에 있어야 합니다. 상위 글과 날짜가 충돌하거나 상품·일정이 불명확하면 기존 추출 흐름을 유지합니다. 판매자 본문과 일정은 상위 글의 AI 입력, 가격·마감 근거, 게시 종료 증명에 추가하지 않습니다.
+
+- 15분은 재확인 예약 간격입니다. 종료 필터는 응답 관측 후 60분까지 유효하며 최초 수집 전에는 적용되지 않습니다.
+- `offer_runtime`의 `seller-schedule:v1:` 키는 새 작업을 점유할 때 무효화합니다. 허용된 리디렉션과 복수 영역은 한 응답의 모든 영역을 저장한 경우에만 사용합니다. 판매자 페이지는 최대 16개 영역까지 기존 상세 처리량 한도 안에서 함께 처리합니다. 실패·잘림·부분 처리 시 이전 기록을 재사용하지 않습니다.
+- 키가 없는 기존 기록은 요청 URL과 같은 최신 revision의 저장 시각과 단일 영역 digest를 확인합니다. 이 digest는 선별된 영역에 대한 값이므로 원본 HTML 전체나 리디렉션을 입증하지 않습니다.
+
+운영 확인 시 신규 글의 `offer_product_revisions.failures`에서 `ended`, `evidence.admission.deferred`에서 빈 배열을 확인하고 같은 사이클과 상품의 추출·검증 `model_call`이 없는지 대조합니다. 기존 종료 필터도 같은 사유를 쓰므로 판매자 일정의 영향은 해당 구매 관계와 당시 수집본을 함께 확인합니다.
