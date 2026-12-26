@@ -257,7 +257,7 @@ describe('daemon state machine with offline runners', () => {
     expect(await readdir(join(queue.root, 'inbox'))).toEqual(['002.md']);
   });
   it('persists a quota pause and resumes the same stage after restart, leaving the next task in inbox', async () => {
-    const { queue, daemon, daemonOptions, calls } = await fixture({ answers: { design: [...Array.from({ length: 5 }, () => ({
+    const { queue, daemon, daemonOptions, calls } = await fixture({ answers: { design: [...Array.from({ length: 4 }, () => ({
       code: 0, output: 'quota resets 2026-10-21T01:00:00Z', answer: '', stderr: 'quota resets 2026-10-21T01:00:00Z',
     })), 'Task complete'] } });
     await enqueue(queue); await enqueue(queue, '# Second\nbody', '002.md');
@@ -266,7 +266,7 @@ describe('daemon state machine with offline runners', () => {
     expect(saved.active.stage).toBe('design');
     expect(saved.active.wakeAt).toBe('2026-10-21T01:00:00.000Z');
     const designCalls = () => calls.filter(c => /-design-\d+-\d+-/.test(basename(c.log)));
-    expect(designCalls()).toHaveLength(5);
+    expect(designCalls()).toHaveLength(4);
     const restarted = new Daemon(daemonOptions); await restarted.init();
     const before = calls.length;
     expect(await restarted.tick()).toBe(30000);
@@ -276,7 +276,7 @@ describe('daemon state machine with offline runners', () => {
     expect(await readdir(join(queue.root, 'inbox'))).toEqual(['002.md']);
     const later = new Daemon({ ...daemonOptions, now: () => Date.parse('2026-10-21T01:01:00Z') });
     await later.init(); await later.tick();
-    expect(designCalls()).toHaveLength(6);
+    expect(designCalls()).toHaveLength(5);
     expect(later.state.active?.id).toBe(saved.active.id);
     expect(await readdir(join(queue.root, 'inbox'))).toEqual(['002.md']);
     expect(later.state.active?.stage).toBe('design-review');

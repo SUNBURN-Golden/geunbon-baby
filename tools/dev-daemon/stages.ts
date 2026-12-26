@@ -1,7 +1,7 @@
 import type { Choice, Stage } from './types';
 
-const design: Choice[] = [{ model: 'astra63', effort: 'medium' }, { model: 'opus55', effort: 'medium' }, { model: 'astra6', effort: 'high' }, { model: 'glm' }, { model: 'swe2' }];
-const build: Choice[] = [{ model: 'astra63', effort: 'medium' }, { model: 'sol61', effort: 'high' }, { model: 'sonnet', effort: 'high' }, { model: 'glm' }, { model: 'swe2' }];
+const design: Choice[] = [{ model: 'astra63', effort: 'medium' }, { model: 'astra6', effort: 'high' }, { model: 'glm' }, { model: 'swe2' }];
+const build: Choice[] = [{ model: 'astra63', effort: 'medium' }, { model: 'sol61', effort: 'high' }, { model: 'glm' }, { model: 'swe2' }];
 const review: Choice[] = [{ model: 'neon', effort: 'medium' }, { model: 'deepseek-flash', effort: 'high' }];
 export const chains: Partial<Record<Stage, Choice[]>> = {
   design,
@@ -11,7 +11,7 @@ export const chains: Partial<Record<Stage, Choice[]>> = {
   'build-review': review,
   'review-fix': build,
   're-review': review,
-  audit: [{ model: 'astra63', effort: 'medium' }, { model: 'fable', effort: 'medium' }, { model: 'astra6', effort: 'high' }, { model: 'glm' }, { model: 'swe2' }],
+  audit: [{ model: 'astra63', effort: 'medium' }, { model: 'astra6', effort: 'high' }, { model: 'glm' }, { model: 'swe2' }],
 };
 export const readOnly = (stage: Stage) => !['build', 'review-fix'].includes(stage);
 export const isReview = (stage: Stage) => ['design-review', 'build-review', 're-review'].includes(stage);
