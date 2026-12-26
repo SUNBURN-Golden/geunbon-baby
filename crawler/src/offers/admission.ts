@@ -258,6 +258,29 @@ export function admissionDecision(region: ProductRegion, catalog: CatalogSnapsho
   return { reasons, blocking: [], deferred: reasons, allowExtraction: true };
 }
 
+export type SellerProductEvidence = 'matched' | 'absent' | 'ambiguous';
+
+const genericKind = /유모차|유아차|카시트|아기띠|힙시트|바운서|하이체어|플레이짐|(?:아기|베이비|신생아)?체육관|모빌/g;
+
+export function isPangpangCategoryOnlyTitle(region: ProductRegion) {
+  if (!pangpangPost(region.source) || !purchaseListingUrl(region.source)) return false;
+  const title = productTitle(region).replace(/\s+/g, '').replace(/^\[상품\]/, '')
+    .replace(/^(?:영통)?베이비하우스/, '');
+  const rest = title.replace(genericKind, '');
+  return rest !== title && /^[·ᆞ・/,|&+–—-]*$/.test(rest);
+}
+
+export function applyPangpangTitleGate(admission: AdmissionDecision, region: ProductRegion,
+  evidence: SellerProductEvidence): AdmissionDecision {
+  if (!admission.allowExtraction || evidence !== 'absent' || !isPangpangCategoryOnlyTitle(region)) return admission;
+  return {
+    reasons: [...admission.reasons, 'category_only_title'],
+    blocking: ['category_only_title'],
+    deferred: [],
+    allowExtraction: false,
+  };
+}
+
 export function blockEndedAdmission(admission: AdmissionDecision): AdmissionDecision {
   return {
     reasons: [...new Set([...admission.reasons, 'ended'])],

@@ -3,7 +3,7 @@ import { blockEndedAdmission, type AdmissionDecision } from '../crawler/src/offe
 import { offerConfig } from '../crawler/src/offers/config';
 import { hash, prepareProductRegions } from '../crawler/src/offers/evidence';
 import { claimSource, enqueuePublicSource, finishSource, sellerScheduleKey } from '../crawler/src/offers/frontier';
-import { sellerSchedule, storedSellerSchedule } from '../crawler/src/offers/seller-schedule';
+import { sellerSchedule, storedSellerCapture, storedSellerProductEvidence, storedSellerSchedule } from '../crawler/src/offers/seller-schedule';
 import { temporaryOfferStore } from './helpers/offer-store';
 
 const productTitle = '허그파파 다이얼핏 PRO 아기띠';
@@ -132,5 +132,61 @@ test('a new claim immediately supersedes legacy data and stale leases cannot fin
     expect(finishSource(f.store, second, { delay: 0 })).toBe(true);
     expect(f.db.prepare('SELECT value FROM offer_runtime WHERE key=?').get(sellerScheduleKey(direct)!)).toBeDefined();
     expect(f.result()).toBe('unavailable');
+  } finally { f.close(); }
+});
+
+const seat = '다이치 올인원 360 시그니처';
+const yearEnd = '12/19 ~ 1/3';
+const [listing] = prepareProductRegions('<article><h2>유모차·카시트</h2><p>' + yearEnd + '</p></article>', source);
+
+test.each([
+  [['OPEN / 12/19 ~ 1/3 / ' + seat], 'matched'],
+  [['SOON\n2026.12.19 10시 ~ 2027.1.3 15:00\n시크 아이폴드2 유모차'], 'matched'],
+  [['다이치 카시트 공구 기간 12/19 ~ 1/3'], 'matched'],
+  [['OPEN / 12/22 ~ 1/3 / ' + seat], 'absent'],
+  [['OPEN / 10/19 ~ 10/23 / ' + seat], 'absent'],
+  [['후기 이벤트\n12/19 ~ 1/3\n' + seat + ' 629,000원'], 'absent'],
+  [['OPEN / 12/19 ~ 1/3 / 베이비뵨 아기띠'], 'absent'],
+  [['OPEN / 12/19 ~ 1/3 / 영통 베이비하우스 유모차·카시트'], 'absent'],
+  [['매장 소개\n후기 이벤트 12/19 ~ 1/3\n스마트스토어\n' + seat + ' 629,000원'], 'absent'],
+  [['OPEN / 12/19 ~ 1/3', seat], 'absent'],
+  [[seat + '\nOPEN 12/19 ~ 1/3\n다른 상품'], 'absent'],
+  [['OPEN / 12/19 ~ 1/3 / 다른 상품 / SOON / 12/22 ~ 1/3 / ' + seat], 'absent'],
+  [['공구 ' + seat], 'ambiguous'],
+  [['OPEN / 12/19 오픈 / ' + seat], 'ambiguous'],
+  [['OPEN / 12/19 ~ 1/3 / SOON / ' + seat], 'ambiguous'],
+  [['OPEN / 12/19 ~ 1/3 / ' + seat + ' / 12/22 ~ 1/3'], 'ambiguous'],
+] as const)('seller product evidence from %j is %s', (sellerTexts, expected) => {
+  expect(storedSellerProductEvidence(listing, { sellerTexts, sellerObservedAtMs: at }, at)).toBe(expected);
+});
+
+test('compares explicit seller times only when the listing supplies them', () => {
+  const item = { ...listing, text: '12/19 10:00 ~ 1/3 14:59' };
+  for (const [start, result] of [['10시', 'matched'], ['11시', 'absent'], ['', 'matched']]) {
+    const sellerTexts = ['OPEN / 12/19 ' + start + ' ~ 1/3 14:59 / ' + seat];
+    expect(storedSellerProductEvidence(item, { sellerTexts, sellerObservedAtMs: at }, at)).toBe(result);
+  }
+});
+
+test('only validated captures may supply a seller product exception', () => {
+  const f = legacy();
+  try {
+    f.insert('OPEN / 12/19 ~ 1/3 / ' + seat);
+    const item = { ...f.region, title: listing.title, text: listing.text };
+    const evidence = (now = at) => storedSellerProductEvidence(item, storedSellerCapture(f.store, f.config, item, now), now);
+    expect(evidence()).toBe('matched');
+    expect(evidence(at + 3600001)).toBe('absent');
+    for (const mutation of [
+      "UPDATE offer_frontier SET content_digest='wrong'",
+      "UPDATE offer_product_revisions SET failures='[\"capture_truncated\"]'",
+      "UPDATE offer_discovery_edges SET relation='purchase_discovery'",
+      "UPDATE offer_discovery_edges SET locator='other'",
+    ]) {
+      f.store.transaction(() => {
+        f.db.exec('SAVEPOINT test_capture; ' + mutation);
+        expect(evidence()).toBe('absent');
+        f.db.exec('ROLLBACK TO test_capture; RELEASE test_capture');
+      });
+    }
   } finally { f.close(); }
 });

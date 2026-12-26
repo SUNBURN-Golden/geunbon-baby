@@ -30,8 +30,10 @@ import { inspectOutput, parseProductReading, productPrompt, type CallScope, type
 import { collectorProviders } from './collector-providers';
 import { OfferReport } from './report';
 import { sourceIdentity } from './source-identity';
-import { saveSellerSchedule, SELLER_BATCH, storedSellerSchedule, type SellerRegion } from './seller-schedule';
-import { admissionDecision, blockEndedAdmission, hasCampaignContext, productFamily, type ProductFamily } from './admission';
+import { saveSellerSchedule, SELLER_BATCH, storedSellerCapture, storedSellerProductEvidence,
+  storedSellerSchedule, type SellerRegion } from './seller-schedule';
+import { admissionDecision, applyPangpangTitleGate, blockEndedAdmission, hasCampaignContext,
+  isPangpangCategoryOnlyTitle, productFamily, type ProductFamily } from './admission';
 import { isOriginFailure, offerTransport, sourceLane, TransportError, type OfferTransport } from './transport';
 import type { InstagramResearch } from './instagram-research';
 
@@ -287,9 +289,14 @@ export class OfferRunner {
     const hostname = region.locator === 'caption' ? null : new URL(region.source).hostname;
     const nowMs = store.now();
     let admission = admissionDecision(region, catalog, nowMs, purchase?.evidence, purchaseFailure);
-    if (admission.allowExtraction && admission.deferred.length &&
-        storedSellerSchedule(store, this.deps.config, region, nowMs) === 'ended') {
-      admission = blockEndedAdmission(admission);
+    const categoryOnly = admission.allowExtraction && isPangpangCategoryOnlyTitle(region);
+    if (admission.allowExtraction && (admission.deferred.length || categoryOnly)) {
+      const capture = storedSellerCapture(store, this.deps.config, region, nowMs);
+      if (admission.deferred.length && storedSellerSchedule(store, this.deps.config, region, nowMs, capture) === 'ended') {
+        admission = blockEndedAdmission(admission);
+      } else if (categoryOnly) {
+        admission = applyPangpangTitleGate(admission, region, storedSellerProductEvidence(region, capture, nowMs));
+      }
     }
     if (missingInstagramFacts.length && (!region.badge || !old || expiredCapture)) {
       gates = missingInstagramFacts;

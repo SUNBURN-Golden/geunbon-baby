@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { outsideProduct } from '../crawler/src/deepseek-web/page-content';
 import { expect, test, vi } from 'vitest';
 import { models as seedModels } from '../seed/models.json';
-import { admissionAliasIndex, admissionDecision, admissionGates, productFamily } from '../crawler/src/offers/admission';
+import { admissionAliasIndex, admissionDecision, admissionGates, applyPangpangTitleGate, isPangpangCategoryOnlyTitle, productFamily } from '../crawler/src/offers/admission';
 import { offerConfig } from '../crawler/src/offers/config';
 import { catalogSnapshot, discoveryLinks, emptyExtraction, offerCampaign, offerClueFailures, prepareProductRegions } from '../crawler/src/offers/evidence';
 import { enqueuePublicSource, retireExcludedSources } from '../crawler/src/offers/frontier';
@@ -372,7 +372,9 @@ test.each([
     'https://09pangpang.com/post/' + id);
   expect(productFamily(item, null)).toBe('car_seat');
   expect(offerCampaign(item)).toBe(false);
-  expect(admissionDecision(item, null, pangpangNow)).toEqual({ allowExtraction: true, reasons: deferred, blocking: [], deferred });
+  const base = admissionDecision(item, null, pangpangNow);
+  expect(base).toEqual({ allowExtraction: true, reasons: deferred, blocking: [], deferred });
+  expect(applyPangpangTitleGate(base, item, 'absent').allowExtraction).toBe(id !== '941971');
 });
 
 test.each(['https://nuna-baby.jp/products/seat', 'https://moade.app/p/test-model', 'https://buyg.kr/test-model',
@@ -381,6 +383,7 @@ test.each(['https://nuna-baby.jp/products/seat', 'https://moade.app/p/test-model
 ])('requires campaign wording on %s', source => {
   const [item] = prepareProductRegions(fixtureHtml('offers/pangpang-941970'), source);
   expect(admissionDecision(item, null, pangpangNow).blocking).toContain('no_campaign');
+  expect(isPangpangCategoryOnlyTitle({ ...item, title: '카시트' })).toBe(false);
 });
 
 test.each([
@@ -393,7 +396,10 @@ test.each([
   ['카시트', '설명'.repeat(1900), 'capture_truncated'],
 ])('keeps Pangpang exclusions for %s (%s)', (title, body, gate) => {
   const [item] = prepareProductRegions(html(title, '<p>' + body + '</p>'), post);
-  expect(admissionDecision(item, null, pangpangNow).blocking).toContain(gate);
+  const base = admissionDecision(item, null, pangpangNow);
+  expect(base.blocking).toContain(gate);
+  for (const evidence of ['matched', 'ambiguous', 'absent'] as const)
+    expect(applyPangpangTitleGate(base, item, evidence)).toBe(base);
 });
 
 test('a Pangpang sale price still requires a public seller before deferring the deadline', () => {
@@ -619,3 +625,41 @@ test.each(['https://www.instagram.com/ddari__ddari', 'https://www.threads.net/@d
       expect(f.store.db.prepare("SELECT 1 FROM offer_discovery_edges WHERE parent=? AND relation='purchase'").get(post)).toBeUndefined();
     } finally { f.close(); }
   });
+
+test.each(['[상품] 유모차·카시트', '［상품］영통베이비 하우스 유모차 / 카시트', '베이비하우스 카시트',
+  '아기 띠, 힙시트', '유아차', '하이체어', '플레이짐·아기체육관', '모빌', '바운서'])('generic title %s', title => {
+  const [item] = prepareProductRegions(fixtureHtml('offers/pangpang-946860'), post);
+  expect(isPangpangCategoryOnlyTitle({ ...item, title })).toBe(true);
+});
+
+test.each(['다이치 카시트 유모차', '시크 아이폴드2 카시트', '뉴나 프루 에어 카시트',
+  '영통 베이비하우스 다이치 카시트', '미등록브랜드 X2 유모차', '스토케 트립트랩', '트립트랩', '수원 베이비하우스 카시트',
+  '유모차·카시트'])('breadcrumb-only listing preserves the base decision for %s when identifiable', title => {
+  const page = fixtureHtml('offers/pangpang-946860').replace('유모차·카시트', title);
+  for (const split of [false, true]) {
+    const [item] = prepareProductRegions(split ? page.replace('12/19 ~ 1/3', '12/19</p><p>~</p><p>1/3') : page, post);
+    const generic = title === '유모차·카시트';
+    expect(isPangpangCategoryOnlyTitle(item)).toBe(generic);
+    const base = admissionDecision(item, null, pangpangNow);
+    const deferred = split ? ['missing_offer_price', 'missing_deadline'] : ['missing_offer_price'];
+    expect(base).toEqual({ reasons: deferred, deferred, blocking: [], allowExtraction: true });
+    for (const evidence of ['matched', 'ambiguous'] as const)
+      expect(applyPangpangTitleGate(base, item, evidence)).toBe(base);
+    const result = applyPangpangTitleGate(base, item, 'absent');
+    if (generic) expect(result).toEqual({ reasons: [...deferred, 'category_only_title'],
+      blocking: ['category_only_title'], deferred: [], allowExtraction: false });
+    else expect(result).toBe(base);
+  }
+});
+
+test('seller hints cannot bypass the forwarding-only gate and a complete price cannot bypass the title gate', () => {
+  const page = fixtureHtml('offers/pangpang-946860').replace('<p>키즈 &gt; 유모차/카시트</p>', '');
+  const [item] = prepareProductRegions(page, post);
+  const base = admissionDecision(item, null, pangpangNow);
+  expect(base.allowExtraction).toBe(false);
+  expect(applyPangpangTitleGate(base, item, 'matched')).toBe(base);
+  const [priced] = prepareProductRegions(page.replace('<a href', '<a rel="seller" href').replace('</article>', sale + '</article>'), post);
+  const allowed = admissionDecision(priced, null, pangpangNow);
+  expect(allowed).toMatchObject({ allowExtraction: true, deferred: [] });
+  expect(applyPangpangTitleGate(allowed, priced, 'absent').blocking).toEqual(['category_only_title']);
+});
