@@ -8,7 +8,7 @@ import { campaignDenied, offerCampaign, offerClueFailures, type CatalogSnapshot,
 
 export type ProductFamily = OfferCategory | 'mobile' | 'bundle' | 'other';
 const families: [ProductFamily, RegExp][] = [
-  ['mobile', /모빌|\b(?:baby|crib|nursery|musical)\s+mobile\b/i],
+  ['mobile', /(?<!플레이)모빌|\b(?:baby|crib|nursery|musical)\s+mobile\b/i],
   ['play_gym', /(?:아기|베이비|신생아)?\s*체육관|플레이\s*짐|\b(?:play|baby)\s*gym\b/i],
   ['carrier', /아기\s*띠|힙\s*시트|\b(?:baby\s*carrier|hip\s*seat)\b/i],
   ['bouncer', /바운서|\bbouncer\b/i],
