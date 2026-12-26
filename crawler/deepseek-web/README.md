@@ -391,6 +391,14 @@ Linux에서 수집과 관리 토큰을 각자의 비밀 파일에서 읽고, HTT
 
 배포 후 대상 글이 관찰된 첫 완료 사이클과 이후 완료 24개 사이클에서 위 기준으로 `admission_by_source["09pangpang.com"]`의 `target_regions`, `extraction_admitted` 합계가 각각 0보다 큰지 확인합니다. `deferred_clues`와 `product_families.car_seat.extraction_attempted`도 대조합니다. `providers["deepseek-flash"].attempted` 합계가 양수여도 공식가 조사나 검증 호출이 포함될 수 있습니다. 같은 `cycle_id`의 `outcomes.jsonl`에서 `collector="offers"`, `type="model_call"`, `role="extraction"`, `provider="deepseek-flash"`, `attempted=true`, `evidence="offer"`인 호출이 한 건 이상인지 확인합니다. 진입 후 호출이 없으면 캐시 적중, 누적 상한, 호출 예약과 provider backoff를 확인합니다.
 
+#### 09pangpang 분류명 전용 제목 거르기
+
+숫자 상세 글에서 구매 링크를 발견하고 기존 진입 조건과 판매자 종료 일정을 확인한 뒤, 추출 전에 제목을 검사합니다. 제품군과 구분자만 남는 제목은 `category_only_title`로 거릅니다. 선두의 `[상품]`, `영통 베이비하우스`, `베이비하우스`는 공백 차이를 허용해 제외합니다. 브랜드·모델이나 알 수 없는 단어가 남으면 기존 판정을 유지합니다. `키즈 > 유모차/카시트`를 본문으로 인정하는 동작도 그대로입니다.
+
+아래와 같은 검사를 통과한 저장본에서 해당 제품군의 구체적인 상품과 게시물의 KST 시작일·종료일이 일치하면 기존 유예를 유지합니다. 양쪽에 시각이 있으면 시각도 비교합니다. 관련 공구 상품이 있지만 일정과의 대응이 불분명한 경우에도 기존 판정을 따릅니다. 저장본이 없거나 매장 소개·후기 이벤트·일반 판매가·다른 기간의 상품만 있으면 분류명 전용 제목을 거릅니다. 추가 요청은 없으며 판매자 자료로 기존 차단을 해제하거나 판독 원문과 가격·마감 근거를 보충하지 않습니다.
+
+완료 사이클에서 `product_families`의 해당 제품군별 `prefilter_rejected_by_reason.category_only_title`을 확인합니다. 해당 revision의 `failures`에는 기존 누락 사유도 남고 `evidence.admission.deferred`는 빈 배열입니다. 같은 상품의 추출·검증 호출이 없는지 대조합니다.
+
 #### 09pangpang 판매자 일정으로 종료된 글 거르기
 
 가격이나 마감 단서가 유예된 상세 글은 현재 상품의 유일한 구매 링크와 같은 `parent`·`locator`의 `purchase` 관계를 확인합니다. 공개 접근과 출처 정책이 허용하는 `link.inpock.co.kr`, `inpk.link`의 Linux SQLite 수집본만 읽습니다. 일정 확인을 위한 추가 요청은 없습니다.

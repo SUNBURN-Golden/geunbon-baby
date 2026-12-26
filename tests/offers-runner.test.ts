@@ -546,7 +546,7 @@ test.each([
   } finally { f.close(); }
 });
 
-test.each(['931088', '941970', '941971'])('Pangpang post %s reaches extraction only', async id => {
+test.each(['931088', '941970'])('Pangpang post %s reaches extraction only', async id => {
   const url = 'https://09pangpang.com/post/' + id;
   const page = readFileSync('tests/fixtures/offers/pangpang-' + id + '.html', 'utf8');
   const complete = emptyReader();
@@ -558,7 +558,7 @@ test.each(['931088', '941970', '941971'])('Pangpang post %s reaches extraction o
     const summary = f.runner.report!.heartbeat();
     expect(summary.admission_by_source['09pangpang.com']).toMatchObject({
       target_regions: 1, no_campaign_at_admission: 0, extraction_admitted: 1,
-      deferred_clues: { missing_offer_price: 1, missing_deadline: Number(id !== '941971') },
+      deferred_clues: { missing_offer_price: 1, missing_deadline: 1 },
     });
     expect(summary.providers['deepseek-flash']).toMatchObject({ attempted: 1 });
     expect(summary.product_families.car_seat).toMatchObject({ extraction_attempted: 1, verification_attempted: 0, verified: 0 });
@@ -616,3 +616,72 @@ test.each(['match', 'closed', 'product changed', 'seller changed', 'no regular p
       expect(complete.mock.calls.map(([role]) => role)).toEqual(scenario === 'match' ? ['extraction', 'verification'] : []);
     } finally { f.close(); }
   });
+
+const shopLink = 'https://link.inpock.co.kr/ytbabyhaus';
+const observed = Date.parse('2026-12-24T14:41:00+09:00');
+const retail = '영통 베이비하우스 매장 소개\n후기 이벤트\n스마트스토어\n다이치 올인원 360 시그니처 629,000원';
+const listingPage = (id: string) => readFileSync('tests/fixtures/offers/pangpang-' + id + '.html', 'utf8');
+
+function categoryPost(id: string, page: string, sellerText?: string) {
+  const url = 'https://09pangpang.com/post/' + id;
+  const complete = emptyReader();
+  const f = setup(url, page, complete, async () => ({ status: 404, data: null }), observed);
+  const db = f.store.db;
+  if (sellerText) {
+    // Seed a completed single-region capture. The post must discover its own purchase edge.
+    enqueuePublicSource(f.store, offerConfig(), { destination: shopLink, parent: '', relation: 'seed', locator: 'fixture',
+      depth: 0, source: new URL(shopLink).hostname, category: '' });
+    const digest = evidence.hash(sellerText);
+    db.prepare(`INSERT INTO offer_product_revisions(id,product_id,url,locator,content_digest,catalog_revision,observed_at,evidence,failures)
+      VALUES ('shop','shop',?,'seller',?,'catalog',?,?,'[]')`).run(shopLink, digest, observed, JSON.stringify({ text: sellerText }));
+    db.prepare('UPDATE offer_frontier SET content_digest=?,last_claimed=?,due_at=? WHERE url=?')
+      .run(evidence.hash([digest]), observed, observed + 900000, shopLink);
+  }
+  return { ...f, complete, url };
+}
+
+test.each(['946860', '941971', '949797'])('category-only post %s never calls either reader', async id => {
+  for (const text of [undefined, retail]) {
+    const f = categoryPost(id, listingPage(id), text);
+    try {
+      await f.runner.tick();
+      expect(f.complete).not.toHaveBeenCalled();
+      expect(f.transport.mock.calls.map(([url]) => url)).toEqual([
+        origin + '/api/v1/models', 'https://09pangpang.com/robots.txt', f.url,
+      ]);
+      const summary = f.runner.report!.heartbeat();
+      expect(summary.admission_by_source['09pangpang.com'].extraction_admitted).toBe(0);
+      expect(summary.product_families.car_seat).toMatchObject({ extraction_attempted: 0, verification_attempted: 0,
+        prefilter_rejected_by_reason: { category_only_title: 1 } });
+      const db = f.store.db;
+      expect(db.prepare("SELECT destination FROM offer_discovery_edges WHERE relation='purchase' AND parent=?").get(f.url))
+        .toEqual({ destination: shopLink });
+      const row = db.prepare('SELECT * FROM offer_product_revisions WHERE url=?').get(f.url)!;
+      expect(JSON.parse(String(row.failures))).toEqual(['missing_offer_price', 'category_only_title']);
+      expect(JSON.parse(String(row.evidence)).admission.deferred).toEqual([]);
+      expect(row).toMatchObject({ extraction: 'null', verification: 'null' });
+    } finally { f.close(); }
+  }
+});
+
+test.each([
+  ['다이치 카시트 유모차'], ['시크 아이폴드2 카시트'], ['뉴나 프루 에어 카시트'],
+  ['영통 베이비하우스 다이치 카시트'], ['미등록브랜드 X2 유모차'],
+  ['유모차·카시트', 'OPEN / 12/19 ~ 1/3 / 다이치 올인원 360 시그니처'],
+  ['유모차·카시트', '공구 다이치 올인원 360 카시트 12/19 오픈'],
+])('breadcrumb-only post reaches extraction for %s with seller hint %s', async (title, hint?: string) => {
+  for (const split of [false, true]) {
+    const page = listingPage('946860').replace('유모차·카시트', title);
+    const f = categoryPost('946860', split ? page.replace('12/19 ~ 1/3', '12/19</p><p>~</p><p>1/3') : page, hint);
+    try {
+      await f.runner.tick();
+      expect(f.complete.mock.calls.map(([role]) => role)).toEqual(['extraction']);
+      const row = f.store.db.prepare('SELECT failures,evidence FROM offer_product_revisions WHERE url=?').get(f.url)!;
+      expect(String(row.failures)).not.toContain('category_only_title');
+      const saved = JSON.parse(String(row.evidence));
+      expect(saved.admission.deferred).toEqual(split ? ['missing_offer_price', 'missing_deadline'] : ['missing_offer_price']);
+      expect(JSON.parse(f.complete.mock.calls[0][1].user).text).toEqual(saved.text);
+      expect(String(row.evidence)).not.toContain('올인원');
+    } finally { f.close(); }
+  }
+});
