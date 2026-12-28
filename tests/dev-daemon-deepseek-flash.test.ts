@@ -136,7 +136,7 @@ function review(first: string, prompt = 'review') {
     cwd: dir, logPath: () => log, readOnly: true, execute }) };
 }
 
-it('pauses only when both original calls are rate limited', async () => {
+it('pauses only when all original calls are rate limited', async () => {
   request.mockImplementation(async () => new Response(null, { status: 429 }));
   expect((await review('quota').result).kind).toBe('pause');
   expect((await review('permission denied').result).kind).toBe('failed');
@@ -158,7 +158,7 @@ it.each(['APPROVE', 'CHANGES'])('accepts alias_only with a final %s after permis
   request.mockResolvedValueOnce(reply('Details\nVERDICT: ' + decision));
   const attempt = review('permission_denied_command');
   expect(await attempt.result).toMatchObject({ kind: 'success', decision, answerSource: 'api-message' });
-  expect(attempt.execute.mock.calls.map(([cmd]) => cmd.bin)).toEqual(['/home/box/.local/bin/agy', 'deepseek-api']);
+  expect(attempt.execute.mock.calls.map(([cmd]) => cmd.bin)).toEqual(['/home/box/.local/bin/agy', 'zai-api', 'deepseek-api']);
   expect(await readFile(log, 'utf8')).toContain('model=alias_only finish=stop verdict=valid');
 });
 

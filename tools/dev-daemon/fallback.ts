@@ -60,7 +60,8 @@ export async function fallback(options: {
   }
   for (const [index, choice] of options.choices.entries()) {
     const provider = options.config.models[choice.model].provider;
-    const source = provider === 'agy' ? 'agy-result' : provider === 'deepseek-api' ? 'api-message' : undefined;
+    const source = provider === 'agy' ? 'agy-result' :
+      provider === 'deepseek-api' || provider === 'zai-api' ? 'api-message' : undefined;
     const isolated = provider === 'codex' || !!source;
     const evidence = source ? options.review?.evidence : undefined;
     const context = evidence?.prompt ?? options.prompt;
@@ -81,6 +82,7 @@ export async function fallback(options: {
       if (record?.status === 'completed') return record.result!;
       const command = modelCommand(options.config, choice, prompt, options.cwd,
         record?.log ?? options.logPath(choice, index, phase, progress?.cycle), options.readOnly, options.protectedRoots);
+      if (command.zaiReview) command.zaiReview.phase = phase;
       if (command.deepseekReview) command.deepseekReview.phase = phase;
       let result: Result;
       try { result = await options.execute(command); }
@@ -90,7 +92,7 @@ export async function fallback(options: {
       }
       if (record) {
         record.status = 'completed';
-        // Codex, Neon and DeepSeek have a dedicated answer even when stderr
+        // Codex, Neon and API reviews have a dedicated answer even when stderr
         // contains diagnostics. Only print-mode reviews reconstruct it from streams.
         const diagnostics = providerDiagnostics(result, prompt);
         record.result = isolated ? { code: result.code, answer: result.answer, output: '', stdout: '', stderr: diagnostics } :

@@ -1,3 +1,4 @@
+import { runZaiReview } from './zai';
 import { runDeepSeek } from './deepseek';
 import { isDiagnosticLine } from './limits';
 import { verdictStatus } from './stages';
@@ -23,6 +24,9 @@ export function redactor(env: Record<string, string | undefined> = process.env):
 export function modelCommand(config: ModelsConfig, choice: Choice, prompt: string, cwd: string,
   log: string, readOnly: boolean, protectedRoots: string[] = []): Command {
   const model = config.models[choice.model];
+  if (model.provider === 'zai-api') {
+    return { bin: 'zai-api', args: [], cwd, log, zaiReview: { prompt, readOnly, model: model.id } };
+  }
   if (model.provider === 'deepseek-api') {
     return { bin: 'deepseek-api', args: [], cwd, log, deepseekReview: { prompt, readOnly } };
   }
@@ -89,6 +93,11 @@ export class ProcessRunner {
     await mkdir(dirname(command.log), { recursive: true, mode: 0o700 });
     if (command.answerFile) await rm(command.answerFile, { force: true });
     if (this.stopped) throw new Error('Daemon stopping');
+    if (command.zaiReview) {
+      const result = await runZaiReview(command.zaiReview, command.log, this.scrub, this.shutdown.signal);
+      if (this.stopped) throw new Error('Daemon stopping');
+      return result;
+    }
     if (command.deepseekReview) {
       const result = await runDeepSeek(command.deepseekReview, command.log, this.scrub, this.shutdown.signal);
       if (this.stopped) throw new Error('Daemon stopping');

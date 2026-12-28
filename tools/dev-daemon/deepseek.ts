@@ -1,3 +1,4 @@
+import { readResponse, reviewCompletion, reviewGuard } from './api-review';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
@@ -5,13 +6,10 @@ import { appendFile } from 'node:fs/promises';
 import { verdictStatus } from './stages';
 import type { Command, Result } from './types';
 
-export const DEEPSEEK_BYTES = 180_000;
+export { REVIEW_BYTES as DEEPSEEK_BYTES } from './api-review';
 const model = 'deepseek-flash';
 const expected = 'DeepSeek-V4.1-Flash-1214';
 const reserve = 0.33;
-// Anchor the email local part to avoid quadratic scans of long unbroken lines.
-const sensitive = /bearer\s+\S+|(?:api[_-]?key|password|secret|access[_-]?token)\s*[:=]|-----BEGIN [A-Z ]*PRIVATE KEY|\b(?:ghp_|github_pat_|sk-)[\w-]{12,}|\b\d{6}-?[1-4]\d{6}\b|\b01[016789][- ]?\d{3,4}[- ]?\d{4}\b|(?<![\w.+-])[\w.+-]+@[\w.-]+\.[a-z]{2,}/i;
-
 interface Budget {
   month: string;
   spent_usd: number;
@@ -68,25 +66,6 @@ function charge(usage?: Record<string, number>): number | undefined {
   return Math.max(usage.cost_usd ?? 0, Math.ceil((3 * pi + 12 * co) / 10) / 1e6);
 }
 
-async function readResponse(response: Response) {
-  const reader = response.body?.getReader();
-  if (!reader) throw new Error('Missing body');
-  const decoder = new TextDecoder('utf-8', { fatal: true });
-  let body = '';
-  let bytes = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    bytes += value.byteLength;
-    if (bytes > 2 * 1024 * 1024) {
-      void reader.cancel().catch(() => {});
-      throw new Error('Oversized body');
-    }
-    body += decoder.decode(value, { stream: true });
-  }
-  return JSON.parse(body + decoder.decode());
-}
-
 export async function runDeepSeek({ prompt, readOnly, phase = 'original' }: NonNullable<Command['deepseekReview']>,
   log: string, scrub: (text: string) => string, shutdown: AbortSignal): Promise<Result> {
   const bytes = Buffer.byteLength(prompt);
@@ -98,12 +77,9 @@ export async function runDeepSeek({ prompt, readOnly, phase = 'original' }: NonN
     // Only a rate limit contributes to an all-providers quota pause.
     return { code: answer ? 0 : 1, output, answer, stderr: status === 'HTTP 429' ? status : '' };
   }
-  if (!readOnly) return finish('not_read_only');
-  if (bytes > DEEPSEEK_BYTES) return finish('prompt_too_large');
-  if (sensitive.test(prompt)) return finish('sensitive_input');
-  const key = process.env.DEEPSEEK_API_KEY;
-  if (!key || !/^[A-Za-z0-9._~-]{1,512}$/.test(key)) return finish('invalid credentials');
-  if (prompt.includes(key)) return finish('sensitive_input');
+  const key = process.env.DEEPSEEK_API_KEY ?? '';
+  const rejection = reviewGuard(prompt, bytes, readOnly, key);
+  if (rejection) return finish(rejection);
   const path = process.env.DEV_DAEMON_DEEPSEEK_BUDGET ?? join(process.env.DEV_DAEMON_QUEUE ?? '/workspace/agamajung/dev-queue', 'deepseek_budget.json');
   const id = randomUUID();
   try {
@@ -132,19 +108,13 @@ export async function runDeepSeek({ prompt, readOnly, phase = 'original' }: NonN
     } else {
       const data = await readResponse(response);
       cost = charge(data.usage);
-      const choice = Array.isArray(data.choices) && data.choices.length === 1 && data.choices[0];
-      const message = choice?.message;
-      answerBytes = typeof message?.content === 'string' ? Buffer.byteLength(message.content) : 0;
-      termination = choice?.finish_reason === 'stop' ? 'stop' : choice?.finish_reason === 'length' ? 'length' : 'invalid_answer';
+      ({ termination, answerBytes, answer } = reviewCompletion(data.choices, key, scrub));
       version = data.model === model && !('model_version' in data) ? 'alias_only' : 'version_verified';
       if (![expected, model].includes(data.model) || ('model_version' in data && data.model_version !== expected)) {
         version = status = 'version_mismatch';
-      } else if (choice?.finish_reason !== 'stop' || message?.role !== 'assistant' ||
-          message.function_call != null || message.tool_calls != null || typeof message.content !== 'string' || !message.content.trim()) {
-        status = 'invalid_answer';
+        answer = '';
       } else {
-        answer = scrub(message.content.split(key).join('[REDACTED]'));
-        status = 'ok';
+        status = answer ? 'ok' : 'invalid_answer';
       }
     }
   } catch {

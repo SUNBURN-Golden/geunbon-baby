@@ -32,12 +32,13 @@ async function main(): Promise<void> {
   const unlock = await queue.lock(() => { process.exitCode = 1; stop(); });
   try {
     const config = JSON.parse(await readFile(process.env.DEV_DAEMON_MODELS ?? new URL('./models.json', import.meta.url), 'utf8')) as ModelsConfig;
-    for (const key of ['fable', 'astra63', 'astra6', 'opus55', 'sol61', 'sonnet', 'glm', 'swe2', 'neon', 'deepseek-flash'] as ModelKey[]) {
+    for (const key of ['fable', 'astra63', 'astra6', 'opus55', 'sol61', 'sonnet', 'glm', 'swe2', 'neon', 'glm-review', 'deepseek-flash'] as ModelKey[]) {
       const model = config.models?.[key];
       if (key === 'deepseek-flash' && (model?.provider !== 'deepseek-api' || model.id !== key)) throw new Error('Invalid DeepSeek config');
       if (key === 'astra63' && (model?.provider !== 'codex' || model.id !== 'gpt-6.3-astra')) throw new Error('Invalid Astra 6.3 config');
+      if (key === 'glm-review' && model?.provider !== 'zai-api') throw new Error('Invalid GLM review config');
       if (key === 'neon' && model?.provider !== 'agy') throw new Error('Invalid Neon config');
-      if (!model || !['claude', 'codex', 'glm', 'devin', 'agy', 'deepseek-api'].includes(model.provider) || !model.id?.trim()) throw new Error(`Invalid model config: ${key}`);
+      if (!model || !['claude', 'codex', 'glm', 'devin', 'agy', 'deepseek-api', 'zai-api'].includes(model.provider) || !model.id?.trim()) throw new Error(`Invalid model config: ${key}`);
     }
     const daemon = new Daemon({ repo: resolve(process.env.DEV_DAEMON_REPO ?? fileURLToPath(new URL('../../', import.meta.url))), queue,
       config, execute: runner.execute, blueprint: process.env.DEV_DAEMON_BLUEPRINT,

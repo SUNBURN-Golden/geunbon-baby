@@ -54,18 +54,18 @@ Preparation runs under the queue lock. External Git operations and GitHub PR cre
 
 ## Stages and model IDs
 
-IDs live in [models.json](models.json). Startup requires all ten entries, including `astra63` with provider `codex` and ID `gpt-6.3-astra`. Check any `DEV_DAEMON_MODELS` override before switching. It selects definitions only. [stages.ts](stages.ts) controls order and effort.
+IDs live in [models.json](models.json). Startup requires all eleven entries, including `glm-review` with provider `zai-api` and `astra63` with provider `codex` and ID `gpt-6.3-astra`. Check any `DEV_DAEMON_MODELS` override before switching. It selects definitions only. [stages.ts](stages.ts) controls order and effort.
 
  `gpt-6-astra` and `gpt-6.1-sol` were found in the local Codex model cache; Sol was also user verified. `claude --help` advertises `fable`, `opus` and `sonnet`. The clearly named `opus55` slot uses `opus`, whose exact version is provider-controlled; pin a full ID there if necessary. GLM's `default` entry omits `--model` to use the Z.ai profile; an explicit ID is also supported. Discovery and offline tests make no inference calls.
 
 | Stage | Fallback chain |
 | --- | --- |
 | Design / Design revise | Astra 6.3 medium → Opus 5.5 slot medium → Astra 6 high → GLM → swe-2 |
-| Design review | Neon medium → DeepSeek Flash high |
+| Design review | Neon medium → GLM 5.3 → DeepSeek Flash high |
 | Build | Astra 6.3 medium → Sol 6.1 high → Sonnet high → GLM → swe-2 |
-| Build review | Neon medium → DeepSeek Flash high |
+| Build review | Neon medium → GLM 5.3 → DeepSeek Flash high |
 | Review fix | Astra 6.3 medium → Sol 6.1 high → Sonnet high → GLM → swe-2 |
-| Re-review | Neon medium → DeepSeek Flash high |
+| Re-review | Neon medium → GLM 5.3 → DeepSeek Flash high |
 | Blueprint audit | Astra 6.3 medium → Fable medium → Astra 6 high → GLM → swe-2 |
 
 ### Headless review and incident notes
@@ -82,6 +82,8 @@ On December 25 at 22:32 KST, task `20261225-03-dev-daemon-stale-pre154-local-mod
 
 The December 26 22:16 KST inspection still found PID 4039411 in `daemon-wt` at `cdf1529` despite `origin/main` reaching #154. Recheck the actual process at handoff. Updating the site runtime does not update this daemon.
 
+GLM 5.3 review uses `ZAI_CODING_PLAN_API_KEY` for direct HTTPS requests to Z.ai. It shares DeepSeek's read-only, prompt size and sensitive input checks. Only assistant content supplies the verdict. The Coding Plan uses no local USD budget. Generation continues to use the normal GLM profile.
+
 DeepSeek requires `DEEPSEEK_API_KEY` in the daemon environment. Only read-only prompts of at most **180,000 UTF-8 bytes** pass preflight, including the complete JSON-escaped previous answer on clarification. Sensitive input is refused before reservation. Each request reserves USD 0.33 against a USD 20 KST monthly budget in `DEV_DAEMON_DEEPSEEK_BUDGET` (default `deepseek_budget.json` under the queue root). Unknown usage consumes the reservation. Pending reservations and HTTP 402 blocks survive month changes. Only HTTP 429 contributes to a quota pause. The adapter accepts the configured alias or `DeepSeek-V4.1-Flash-1214` and rejects conflicting versions, oversized responses, tool calls and unfinished answers.
 
 API logs record status, phase, byte counts, model verification, finish and verdict category (`valid`, `missing`, `malformed`, `conflicting`, `not_final` or `unchecked`). Input failures distinguish `not_read_only`, `prompt_too_large` and `sensitive_input`. Logs exclude request and response bodies, headers and reasoning. Private restart checkpoints retain the scrubbed assistant answer.
@@ -97,6 +99,7 @@ Prompts never enter argv or environment variables, even for short tasks:
 | Provider | Input |
 | --- | --- |
 | Neon | One stream-json user event on stdin, stream-json output |
+| GLM 5.3 review | Z.ai Coding Plan HTTPS chat completions request |
 | DeepSeek Flash | HTTPS chat completions request with high reasoning effort |
 | Claude / GLM | `-p` with the complete UTF-8 prompt on stdin |
 | Codex | `exec … -` with the complete UTF-8 prompt on stdin |
