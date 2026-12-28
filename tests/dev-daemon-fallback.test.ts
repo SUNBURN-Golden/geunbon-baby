@@ -24,12 +24,12 @@ describe('daemon fallback', () => {
     const build = [{ model: 'astra63', effort: 'medium' }, { model: 'sol61', effort: 'high' }, { model: 'glm' }, { model: 'swe2' }];
     expect(chains).toEqual({
       design,
-      'design-review': [{ model: 'neon', effort: 'medium' }, { model: 'deepseek-flash', effort: 'high' }],
+      'design-review': [{ model: 'neon', effort: 'medium' }, { model: 'glm-review' }, { model: 'deepseek-flash', effort: 'high' }],
       'design-revise': design,
       build,
-      'build-review': [{ model: 'neon', effort: 'medium' }, { model: 'deepseek-flash', effort: 'high' }],
+      'build-review': [{ model: 'neon', effort: 'medium' }, { model: 'glm-review' }, { model: 'deepseek-flash', effort: 'high' }],
       'review-fix': build,
-      're-review': [{ model: 'neon', effort: 'medium' }, { model: 'deepseek-flash', effort: 'high' }],
+      're-review': [{ model: 'neon', effort: 'medium' }, { model: 'glm-review' }, { model: 'deepseek-flash', effort: 'high' }],
       audit: [{ model: 'astra63', effort: 'medium' }, { model: 'astra6', effort: 'high' }, { model: 'glm' }, { model: 'swe2' }],
     });
     expect(chains['design-revise']).toBe(chains.design);

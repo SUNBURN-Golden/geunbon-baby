@@ -1,7 +1,7 @@
-export type Provider = 'claude' | 'codex' | 'glm' | 'devin' | 'agy' | 'deepseek-api';
+export type Provider = 'claude' | 'codex' | 'glm' | 'devin' | 'agy' | 'deepseek-api' | 'zai-api';
 export type Stage = 'prepare' | 'design' | 'design-review' | 'design-revise' | 'build' |
   'build-review' | 'review-fix' | 're-review' | 'validate' | 'commit' | 'publish' | 'merge' | 'audit' | 'audit-enqueue' | 'done' | 'failed';
-export type ModelKey = 'fable' | 'astra63' | 'astra6' | 'opus55' | 'sol61' | 'sonnet' | 'glm' | 'swe2' | 'neon' | 'deepseek-flash';
+export type ModelKey = 'fable' | 'astra63' | 'astra6' | 'opus55' | 'sol61' | 'sonnet' | 'glm' | 'swe2' | 'neon' | 'glm-review' | 'deepseek-flash';
 export interface Model { provider: Provider; id: string; note?: string }
 export interface Choice { model: ModelKey; effort?: 'medium' | 'high' }
 export interface ModelsConfig { models: Record<ModelKey, Model> }
@@ -45,6 +45,7 @@ export interface Command {
   env?: NodeJS.ProcessEnv;
   log: string;
   answerFormat?: 'agy-stream-json';
+  zaiReview?: { prompt: string; readOnly: boolean; phase?: 'original' | 'clarification'; model: string };
   deepseekReview?: { prompt: string; readOnly: boolean; phase?: 'original' | 'clarification' };
   answerFile?: string;
   /** Model print-mode stream artifacts; ordinary commands retain existing behavior. */

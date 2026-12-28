@@ -222,7 +222,7 @@ describe('daemon state machine with offline runners', () => {
     await until(daemon, () => daemon.state.active?.stage === 'failed');
     expect(daemon.state.active?.summary).toContain('VERDICT');
     expect(calls.some(c => c.bin === 'gh' || (c.bin === 'npm' && c.args[0] !== 'ci') || c.args.includes('commit'))).toBe(false);
-    expect(calls.filter(c => basename(c.log).includes('clarification'))).toHaveLength(2);
+    expect(calls.filter(c => basename(c.log).includes('clarification'))).toHaveLength(3);
     await daemon.tick();
     expect(daemon.state.active).toBeUndefined();
   });
@@ -517,7 +517,8 @@ describe('durable review stage integration', () => {
     await f.daemon.tick();
     expect(f.daemon.state.active?.stage).toBe('failed');
     expect(f.daemon.state.active?.round).toBe(0);
-    expect(f.calls.filter(c => c.log.includes(`-${stage}-`) && c.log.includes('clarification'))).toHaveLength(2);
+    const clarifications = f.calls.filter(c => c.log.includes(`-${stage}-`) && c.log.includes('clarification'));
+    expect(clarifications.map(c => c.bin)).toEqual(['/home/box/.local/bin/agy', 'zai-api', 'deepseek-api']);
     expect(f.calls.some(c => c.bin === 'gh' || c.args.includes('commit') || (c.bin === 'npm' && c.log.includes('check-')))).toBe(false);
   });
   it('clarification-only CHANGES fails without consuming a fix/revision round', async () => {
@@ -569,7 +570,7 @@ describe('durable review stage integration', () => {
     const invocations = f.calls.filter(c => /-build-review-\d+-\d+-/.test(c.log));
     expect(invocations).toHaveLength(2);
     expect(invocations[0].args).toContain('gemini-4-neon-medium');
-    expect(invocations[1].bin).toBe('deepseek-api');
+    expect(invocations[1].bin).toBe('zai-api');
     expect(restarted.state.active?.reviewProgress?.attempts[0].clarification?.outcome).toContain('consumed');
     expect(new Set(invocations.map(c => c.log)).size).toBe(2);
   });

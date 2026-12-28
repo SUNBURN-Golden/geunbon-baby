@@ -2,7 +2,7 @@ import type { Choice, Stage } from './types';
 
 const design: Choice[] = [{ model: 'astra63', effort: 'medium' }, { model: 'astra6', effort: 'high' }, { model: 'glm' }, { model: 'swe2' }];
 const build: Choice[] = [{ model: 'astra63', effort: 'medium' }, { model: 'sol61', effort: 'high' }, { model: 'glm' }, { model: 'swe2' }];
-const review: Choice[] = [{ model: 'neon', effort: 'medium' }, { model: 'deepseek-flash', effort: 'high' }];
+const review: Choice[] = [{ model: 'neon', effort: 'medium' }, { model: 'glm-review' }, { model: 'deepseek-flash', effort: 'high' }];
 export const chains: Partial<Record<Stage, Choice[]>> = {
   design,
   'design-review': review,
