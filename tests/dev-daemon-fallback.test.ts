@@ -20,17 +20,18 @@ function run(results: Result[], prompt = 'task', stage: 'design' | 'build' | 'au
 
 describe('daemon fallback', () => {
   it('uses the exact requested chains and effort levels', () => {
-    const design = [{ model: 'astra63', effort: 'medium' }, { model: 'astra6', effort: 'high' }, { model: 'glm' }, { model: 'swe2' }];
-    const build = [{ model: 'astra63', effort: 'medium' }, { model: 'sol61', effort: 'high' }, { model: 'glm' }, { model: 'swe2' }];
+    const design = [{ model: 'astra63', effort: 'max' }, { model: 'astra6', effort: 'high' }, { model: 'glm' }, { model: 'swe2' }];
+    const build = [{ model: 'astra63', effort: 'max' }, { model: 'sol61', effort: 'high' }, { model: 'glm' }, { model: 'swe2' }];
+    const review = [{ model: 'astra63', effort: 'max' }, { model: 'glm-review' }, { model: 'deepseek-flash', effort: 'high' }];
     expect(chains).toEqual({
       design,
-      'design-review': [{ model: 'neon', effort: 'medium' }, { model: 'glm-review' }, { model: 'deepseek-flash', effort: 'high' }],
+      'design-review': review,
       'design-revise': design,
       build,
-      'build-review': [{ model: 'neon', effort: 'medium' }, { model: 'glm-review' }, { model: 'deepseek-flash', effort: 'high' }],
+      'build-review': review,
       'review-fix': build,
-      're-review': [{ model: 'neon', effort: 'medium' }, { model: 'glm-review' }, { model: 'deepseek-flash', effort: 'high' }],
-      audit: [{ model: 'astra63', effort: 'medium' }, { model: 'astra6', effort: 'high' }, { model: 'glm' }, { model: 'swe2' }],
+      're-review': review,
+      audit: design,
     });
     expect(chains['design-revise']).toBe(chains.design);
     expect(chains['review-fix']).toBe(chains.build);
@@ -47,13 +48,15 @@ describe('daemon fallback', () => {
     const command = modelCommand(models, chains[stage]![0], 'task', '/repo', '/logs/0.log', readOnly(stage));
     expect(first.execute).toHaveBeenCalledWith(command);
     expect(command.bin).toBe('codex');
-    expect(command.args.slice(0, 5)).toEqual(['exec', '-m', 'gpt-6.3-astra', '-c', 'model_reasoning_effort=medium']);
+    expect(command.args.slice(0, 5)).toEqual(['exec', '-m', 'gpt-6.3-astra', '-c', 'model_reasoning_effort=max']);
     expect(command.input).toEqual({ transport: 'stdin', text: 'task' });
     expect(command.args.at(-1)).toBe('-');
     expect(command.args).not.toContain('task');
     if (stage !== 'build') {
       expect(command.args.slice(5, 9)).toEqual(['-s', 'read-only', '-c', 'approval_policy="never"']);
       expect(command.args).not.toContain('--dangerously-bypass-approvals-and-sandbox');
+    } else {
+      expect(command.args).toContain('--dangerously-bypass-approvals-and-sandbox');
     }
 
     const retry = run([result('failed', 1), result('done')], 'task', stage);
@@ -182,13 +185,13 @@ describe('runner contracts', () => {
     expect(command.args).not.toContain('--model');
     expect(command.args).toContain('--dangerously-skip-permissions');
   });
-  it('uses Codex sandbox for reviews, bypass for builds, and a separate final-answer file', () => {
-    const review = modelCommand(models, { model: 'astra6', effort: 'high' }, 'review', '/repo', '/log', true);
-    expect(review.args).toContain('model_reasoning_effort=high');
-    expect(review.args).toContain('read-only');
+  it.each(['design-review', 'build-review', 're-review'] as const)('runs %s with Astra 6.3 max in a read-only Codex session', stage => {
+    const review = modelCommand(models, chains[stage]![0], 'review', '/repo', '/log', readOnly(stage));
+    expect(review.bin).toBe('codex');
+    expect(review.input).toEqual({ text: 'review', transport: 'stdin' });
     expect(review.answerFile).toBe('/log.answer');
-    expect(modelCommand(models, { model: 'sol61', effort: 'high' }, 'build', '/repo', '/log', false).args)
-      .toContain('--dangerously-bypass-approvals-and-sandbox');
+    expect(review.args).toEqual(['exec', '-m', 'gpt-6.3-astra', '-c', 'model_reasoning_effort=max',
+      '-s', 'read-only', '-c', 'approval_policy="never"', '--ephemeral', '--output-last-message', '/log.answer', '-']);
   });
   it('uses Devin print mode, skips workspace trust, and enforces read-only mounts', () => {
     const command = modelCommand(models, { model: 'swe2' }, 'review', '/repo', '/log', true, ['/shared/.git', '/queue']);

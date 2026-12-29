@@ -158,7 +158,7 @@ it.each(['APPROVE', 'CHANGES'])('accepts alias_only with a final %s after permis
   request.mockResolvedValueOnce(reply('Details\nVERDICT: ' + decision));
   const attempt = review('permission_denied_command');
   expect(await attempt.result).toMatchObject({ kind: 'success', decision, answerSource: 'api-message' });
-  expect(attempt.execute.mock.calls.map(([cmd]) => cmd.bin)).toEqual(['/home/box/.local/bin/agy', 'zai-api', 'deepseek-api']);
+  expect(attempt.execute.mock.calls.map(([cmd]) => cmd.bin)).toEqual(['codex', 'zai-api', 'deepseek-api']);
   expect(await readFile(log, 'utf8')).toContain('model=alias_only finish=stop verdict=valid');
 });
 
