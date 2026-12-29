@@ -74,8 +74,7 @@ export class OfferRunner {
     this.cycle = offerCycle(deps.store.now());
     this.read = publicReader(deps.store, deps.config, deps.transport);
     if (deps.journal) this.report = new OfferReport(deps.dir, this.run, this.cycle);
-    this.complete = deps.complete ?? collectorProviders(deps.store, deps.config, deps.transport, outcome => this.report?.model(outcome),
-      { binary: process.env.CODEX_OFFER_BINARY });
+    this.complete = deps.complete ?? collectorProviders(deps.store, deps.config, deps.transport, outcome => this.report?.model(outcome));
     this.authority = priceSourceAuthority(deps.store);
   }
 

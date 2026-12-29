@@ -160,7 +160,7 @@ export type RotationState = {
 export type DeepSeekWebConfig = {
   profile_id: string;
   profile_version: number;
-  model: { provider: string; default_model: string; reasoning_note: string; profiles: ModelProfile[] };
+  model: { provider: string; default_model: string; profiles: ModelProfile[] };
   scope_categories: { id: ScopedCategory; ko: string[]; examples: string[] }[];
   prohibited_hosts?: string[];
   fetch: { min_interval_ms: number; jitter_ms: [number, number]; timeout_ms: number; max_bytes: number; user_agent_note: string };
@@ -299,7 +299,7 @@ export type RunReport = {
   pid: number;
 };
 
-export type ModelProfile = { id: string; provider_model: string; aliases: string[]; thinking: { type: 'disabled' }; max_completion_tokens: number };
+export type ModelProfile = { id: string; provider_model: string; aliases: string[]; reasoning_effort: 'xhigh'; max_completion_tokens: number };
 
 export type DeepSeekUsage = { prompt_cache_hit_tokens?: number | null; prompt_cache_miss_tokens?: number | null; prompt_tokens: number | null; completion_tokens: number | null; total_tokens: number | null; total_source?: 'reported' | 'derived' | 'unknown' };
 

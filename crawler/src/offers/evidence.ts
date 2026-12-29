@@ -323,7 +323,7 @@ export function evaluateProduct(input: {
   const prices = assessed?.facts;
   const variant = priceEvidence?.official_approval?.variant;
   const failures = new Set<string>();
-  if (!input.extraction) failures.add('deepseek_unavailable');
+  if (!input.extraction) failures.add('extraction_unavailable');
   if (input.extraction && !input.verification) failures.add('qwen_unavailable');
   if (first.failure) failures.add(first.failure);
   if (!seller) failures.add('seller_unverified');

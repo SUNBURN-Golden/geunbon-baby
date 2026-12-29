@@ -8,7 +8,7 @@ import { campaignDetail, dealSelect, type DealWithContext } from '../lib/deals';
 import { ingestVerifiedOffer, mutateVerifiedOffer, verifiedOfferReviewPage } from '../lib/verified-offers';
 import { syncOfficialPriceScopes } from '../lib/official-price-sources';
 import { CLOSE_OFFER, INVALIDATE_OFFER, offerRegionDigest, type FailedOffer } from '../shared/verified-offer';
-import { CODEX_MODEL, COLLECTOR_PRICE_VERIFIER, digest, type ReaderPair } from '../shared/deal-price-evidence';
+import { CODEX_MODEL, COLLECTOR_PRICE_VERIFIER, digest, LEGACY_PRICE_MODELS, PRICE_MODELS, PRICE_VERIFIER, type ReaderPair } from '../shared/deal-price-evidence';
 import { checkedAt } from './helpers/verified-deal-prices';
 import { api, execute, legacy, migrate } from './helpers/deal-timestamps';
 import { memoryD1 } from './helpers/sqlite';
@@ -229,22 +229,38 @@ test('home compares accepted exact configurations across ended, invalidated and 
   } finally { close(); }
 });
 
-test('checks labeled metadata on Codex offers before accepting the existing price proof', async () => {
+test.each([PRICE_VERIFIER, COLLECTOR_PRICE_VERIFIER] as const)('checks labeled metadata on Codex offers before accepting %s proof', async verifier => {
   const { db, close } = memoryD1();
   try {
     await migrate(db);
     const { offer, id, scope } = await verifiedFixture();
     expect(await syncOfficialPriceScopes(db, { scopes: [scope], observed_at: checkedAt })).toBeNull();
     const readers: ReaderPair = [CODEX_MODEL, CODEX_MODEL];
-    offer.price_evidence = { ...offer.price_evidence, verifier: COLLECTOR_PRICE_VERIFIER, models: { offer: readers, official: readers } };
+    offer.price_evidence = verifier === PRICE_VERIFIER
+      ? { ...offer.price_evidence, verifier, models: PRICE_MODELS }
+      : { ...offer.price_evidence, verifier, models: { offer: readers, official: readers } };
     const price = offer.price_evidence.offer!.readings[0]!;
     offer.metadata[0].price = { value: String(price.amount! + 1), quote: price.price!.quote };
     expect((await ingestVerifiedOffer(db, await seal(offer), now)).status).toBe(400);
     offer.metadata[0].price = { value: String(price.amount), quote: price.price!.quote };
+    offer.metadata[1].regular = { value: '500001', quote: '정가: 500,000원' };
+    expect((await ingestVerifiedOffer(db, await seal(offer), now)).status).toBe(400);
+    offer.metadata[1].regular = null;
     const valid = await seal(offer);
     expect((await ingestVerifiedOffer(db, valid, now)).status).toBe(202);
     const result = await mutateVerifiedOffer(db, id, await requestClaim(valid), false, now);
     expect(result.status, await result.text()).toBe(200);
+  } finally { close(); }
+});
+
+test('preserves historical Flash version-2 offers with an unlabeled metadata excerpt', async () => {
+  const { db, close } = memoryD1();
+  try {
+    await migrate(db);
+    const { offer } = await verifiedFixture();
+    offer.price_evidence = { ...offer.price_evidence, verifier: PRICE_VERIFIER, models: LEGACY_PRICE_MODELS };
+    offer.metadata[0].price = { value: '390000', quote: '390,000원' };
+    expect((await ingestVerifiedOffer(db, await seal(offer), now)).status).toBe(202);
   } finally { close(); }
 });
 

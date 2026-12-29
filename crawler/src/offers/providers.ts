@@ -6,6 +6,7 @@ import { metadataFields } from '../../../shared/verified-offer';
 import type { CollectorStore } from '../store';
 import { usageFrom } from '../deepseek-web/client';
 import { METADATA_OUTPUT_SCHEMA, parseExtraction, PROVIDER_SCHEMA, type CatalogSnapshot, type ProductRegion } from './evidence';
+import { codexClient, CODEX_TIMEOUT_MS } from './codex';
 import { budgetScopes, type OfferConfig, type ProviderName } from './config';
 import { kstMidnight, offerEvent } from './metrics';
 import type { DeepSeekClient } from '../deepseek-web/types';
@@ -28,29 +29,23 @@ export class ProviderFailure extends Error {
   constructor(readonly code: string, readonly attempted: boolean, readonly status?: number, readonly tokens?: number | null, readonly field?: string) { super(code); }
 }
 
-export type ProviderKind = 'deepseek' | 'qwen';
 function ledger(store: CollectorStore, config: OfferConfig, name: ProviderName, model: string,
-  input: CompletionInput, scope: CallScope, pendingMs: number, combined: boolean, api = config.providers[name]) {
-  // The role (`name`) owns the budget; `api` describes the actual provider
-  // request. A DeepSeek fallback invoked for verification is charged to the
-  // verification budget while retaining DeepSeek's endpoint and rates.
+  input: CompletionInput, scope: CallScope, pendingMs: number) {
   const profile = config.providers[name];
   const now = store.now();
   const promptBytes = Buffer.byteLength(input.system + input.user) + 32;
   // A Codex session includes CLI instructions and schema in its reported input.
   const estimatedInput = model === CODEX_MODEL ? promptBytes + 28_000 : promptBytes;
-  const heldTokens = Math.max(estimatedInput, api.estimated_input_tokens) + api.max_output_tokens;
-  const rates = model === CODEX_MODEL ? undefined : api.rates;
-  // Budgets cover every provider attempted for the role, including fallbacks.
-  const roleModels = combined
-    ? name === 'extraction' ? [PRICE_MODELS[0], CODEX_MODEL] : [PRICE_MODELS[1], PRICE_MODELS[0], CODEX_MODEL]
-    : [name === 'extraction' ? PRICE_MODELS[0] : PRICE_MODELS[1]];
-  const heldCost = rates ? ((heldTokens - api.max_output_tokens) * rates.input_per_million + api.max_output_tokens * rates.output_per_million) / 1e6 : null;
+  const heldTokens = Math.max(estimatedInput, profile.estimated_input_tokens) + profile.max_output_tokens;
+  const rates = model === CODEX_MODEL ? undefined : profile.rates;
+  const heldCost = rates ? ((heldTokens - profile.max_output_tokens) * rates.input_per_million + profile.max_output_tokens * rates.output_per_million) / 1e6 : null;
   const day = kstMidnight(now) - 86_400_000;
   const id = `model:${randomUUID()}`;
   const unknown = { model, role: name, family: scope.family, evidence: scope.evidence, run: scope.run, cycle: scope.cycle, day, pending_until: now + pendingMs, input: null, output: null, total: null, cost: null, currency: null,
     rate_basis: null, reserved_tokens: heldTokens, reserved_cost: heldCost };
   const scopes = { run: scope.run, cycle: scope.cycle, day, cumulative: 0 };
+  // A role's budget includes every attempt, even after a reader change or
+  // restart. Historical Flash and Sol usage must still count in this window.
   const blocked = store.transaction(() => {
     for (const window of budgetScopes) {
       const budget = profile.budget[window];
@@ -58,9 +53,8 @@ function ledger(store: CollectorStore, config: OfferConfig, name: ProviderName, 
       const spent = store.db.prepare(`SELECT count(*) calls, coalesce(sum(coalesce(json_extract(data,'$.total'),json_extract(data,'$.reserved_tokens'))),0) tokens,
         coalesce(sum(coalesce(json_extract(data,'$.cost'),json_extract(data,'$.reserved_cost'))),0) cost FROM offer_metric_events
         WHERE kind='model' AND json_extract(data,'$.role')=?
-        AND json_extract(data,'$.model') IN (${roleModels.map(() => '?').join(',')})
         AND (?='cumulative' OR json_extract(data,?)=?)`)
-        .get(name, ...roleModels, window, '$.' + window, scopes[window]) as { calls: number; tokens: number; cost: number };
+        .get(name, window, '$.' + window, scopes[window]) as { calls: number; tokens: number; cost: number };
       if (budget.calls !== null && spent.calls + 1 > budget.calls) return { window, limit: 'calls' };
       if (budget.tokens !== null && spent.tokens + heldTokens > budget.tokens) return { window, limit: 'tokens' };
       if (budget.cost !== null && (heldCost === null || spent.cost + heldCost > budget.cost)) return { window, limit: 'cost' };
@@ -85,36 +79,39 @@ function ledger(store: CollectorStore, config: OfferConfig, name: ProviderName, 
 
 export async function accountCodex(store: CollectorStore, config: OfferConfig, name: ProviderName, input: CompletionInput,
   scope: CallScope, timeout: number, complete: DeepSeekClient['complete']) {
-  const held = ledger(store, config, name, CODEX_MODEL, input, scope, timeout + 15_000, true);
+  const held = ledger(store, config, name, CODEX_MODEL, input, scope, timeout + 15_000);
   try {
     const result = await complete(input);
     held.settle(result.usage, null, null, null);
+    if (result.finish_reason !== 'stop') throw new ProviderFailure('response_incomplete', true, undefined, result.usage.total_tokens);
     return result;
   } catch (error) {
+    if (error instanceof ProviderFailure) throw error;
     const code = error instanceof Error && /^(?:codex_(?:schema_missing|timeout|spawn|exit|invalid_json)|offer_provider_cancelled)$/.test(error.message)
       ? error.message : 'codex_unavailable';
     throw new ProviderFailure(code, true);
   } finally { held.finish(); }
 }
 
-export function providerClient(store: CollectorStore, config: OfferConfig, transport: OfferTransport, combined = false,
-  provider?: ProviderKind): ProviderClients {
+// Seller history uses this fixed pair directly. The offer daemon can also
+// request a fresh Codex verification when its independent Qwen reader is down.
+export function providerClient(store: CollectorStore, config: OfferConfig, transport: OfferTransport,
+  options: Parameters<typeof codexClient>[0] = {}): ProviderClients {
+  const extract = codexClient({ ...options, maxOutputTokens: config.providers.extraction.max_output_tokens });
   return async (name, input, scope) => {
-    // `name` selects the budget role; `kind` selects the HTTP provider.
-    const kind = provider ?? (name === 'extraction' ? 'deepseek' : 'qwen');
-    const api = config.providers[kind === 'deepseek' ? 'extraction' : 'verification'];
     if (input.signal?.aborted) throw new ProviderFailure('offer_provider_cancelled', false);
-    const key = kind === 'deepseek' ? process.env.DEEPSEEK_API_KEY :
-      (process.env.QWEN_API_KEY ?? await readFile('/home/box/.qwen/token_plan_key', 'utf8').catch(() => '')).trim();
-    if (!key || /\s/.test(key)) throw new ProviderFailure('offer_provider_unavailable', false);
-    const model = kind === 'deepseek' ? PRICE_MODELS[0] : PRICE_MODELS[1];
-    const held = ledger(store, config, name, model, input, scope, 60_000, combined, api);
+    if (name === 'extraction') return accountCodex(store, config, name, input, scope, options.timeout ?? CODEX_TIMEOUT_MS, extract);
+    const api = config.providers.verification;
+    const key = (process.env.QWEN_API_KEY ?? await readFile('/home/box/.qwen/token_plan_key', 'utf8').catch(() => '')).trim();
+    if (!api.endpoint || !key || /\s/.test(key)) throw new ProviderFailure('offer_provider_unavailable', false);
+    const model = PRICE_MODELS[1];
+    const held = ledger(store, config, name, model, input, scope, 60_000);
     const { rates } = held;
     try {
       const response = await transport(api.endpoint, { lane: 'service', method: 'POST', signal: input.signal, timeout: 45_000,
         headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
         body: JSON.stringify({ model, max_tokens: api.max_output_tokens,
-          ...(kind === 'deepseek' ? { thinking: { type: 'disabled' } } : { enable_thinking: false }),
+          enable_thinking: false,
           response_format: { type: 'json_object' }, messages: [
             { role: 'system', content: input.system }, { role: 'user', content: input.user },
           ] }),

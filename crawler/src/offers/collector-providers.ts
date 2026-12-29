@@ -1,7 +1,7 @@
 import { CODEX_MODEL, PRICE_MODELS } from '../../../shared/deal-price-evidence';
 import type { CollectorStore } from '../store';
 import { isGlobalEmergencyStop } from '../deepseek-web/domain-policy';
-import { codexClient, CODEX_REASONING_EFFORTS, CODEX_TIMEOUT_MS, type CodexReasoningEffort } from './codex';
+import { codexClient, CODEX_REASONING_EFFORTS, CODEX_TIMEOUT_MS, DEFAULT_CODEX_EFFORT, type CodexReasoningEffort } from './codex';
 import type { OfferConfig, ProviderName } from './config';
 import { accountCodex, inspectOutput, ProviderFailure, providerClient, type CallScope, type CompletionInput, type ProviderClients } from './providers';
 import type { OfferTransport } from './transport';
@@ -11,61 +11,46 @@ export type ModelOutcome = CallScope & {
   error: string | null; tokens: number | null; field?: string; parsed?: boolean; supported_price?: boolean;
 };
 
-type VerificationProvider = 'qwen' | 'deepseek' | 'codex';
-const verificationProviders: readonly VerificationProvider[] = ['qwen', 'codex', 'deepseek'];
+type VerificationProvider = 'qwen' | 'codex';
 const retryableUnavailable = new Set(['offer_provider_unavailable', 'offer_provider_network', 'offer_provider_timeout', 'source_backoff']);
 const codexUnavailable = new Set(['codex_unavailable', 'codex_timeout', 'codex_spawn']);
-function retryReason(provider: 'deepseek' | 'qwen', error: unknown) {
-  if (!(error instanceof ProviderFailure)) return null;
-  if (error.status && (provider === 'qwen' || [401, 402, 403, 429].includes(error.status) || error.status >= 500)) {
-    return provider + '_' + error.status;
-  }
-  if (retryableUnavailable.has(error.code)) return provider + '_' + error.code.replace('offer_provider_', '');
-  return null;
-}
 function verificationRetryReason(provider: VerificationProvider, error: unknown) {
-  if (provider === 'codex') {
-    return error instanceof ProviderFailure && codexUnavailable.has(error.code) ? error.code : null;
-  }
-  return retryReason(provider, error);
+  if (!(error instanceof ProviderFailure)) return null;
+  if (provider === 'codex') return codexUnavailable.has(error.code) ? error.code : null;
+  if (error.status) return 'qwen_' + error.status;
+  return retryableUnavailable.has(error.code) ? 'qwen_' + error.code.replace('offer_provider_', '') : null;
 }
-// The verification chain is ordered from the primary reader to the last
-// resort. Each entry is an independent completion over the original evidence.
-function verificationChain() {
-  const configured = process.env.VERIFICATION_PROVIDER_CHAIN ?? verificationProviders.join(',');
+function verificationChain(): VerificationProvider[] {
+  const configured = process.env.VERIFICATION_PROVIDER_CHAIN ?? 'qwen,codex';
   const chain = configured.split(',').map(provider => provider.trim().toLowerCase());
-  if (chain.some(provider => !verificationProviders.includes(provider as VerificationProvider)) ||
+  if (chain.some(provider => !['qwen', 'codex', 'deepseek'].includes(provider)) ||
       new Set(chain).size !== chain.length) throw new Error('invalid_verification_provider_chain');
-  return chain as VerificationProvider[];
+  // Preserve order for existing settings such as qwen,deepseek,codex.
+  // Do not charge twice for the same Codex fallback.
+  return [...new Set(chain.map((provider): VerificationProvider => provider === 'qwen' ? 'qwen' : 'codex'))];
 }
-// Verification reads with a lighter Codex reasoning level than extraction;
-// the model id stays the same, so evidence model allowlists are unaffected.
-function verificationCodexEffort(): CodexReasoningEffort {
-  const effort = (process.env.VERIFICATION_CODEX_REASONING_EFFORT ?? 'medium').trim().toLowerCase();
+function validateVerificationCodexEffort() {
+  const effort = (process.env.VERIFICATION_CODEX_REASONING_EFFORT ?? DEFAULT_CODEX_EFFORT).trim().toLowerCase();
   if (!CODEX_REASONING_EFFORTS.includes(effort as CodexReasoningEffort)) throw new Error('invalid_verification_codex_reasoning_effort');
-  return effort as CodexReasoningEffort;
 }
 
 export function collectorProviders(store: CollectorStore, config: OfferConfig, transport: OfferTransport,
   observe: (outcome: ModelOutcome) => void, options: Parameters<typeof codexClient>[0] = {}) {
-  const mode = process.env.EXTRACTION_PROVIDER ?? 'auto';
+  // Both historical values (auto and deepseek) now use the same Codex reader.
+  const mode = process.env.EXTRACTION_PROVIDER ?? 'codex';
   if (!['auto', 'deepseek', 'codex'].includes(mode)) throw new Error('invalid_extraction_provider');
   const chain = verificationChain();
-  const cli = codexClient(options);
-  const verificationCli = codexClient({ ...options, reasoningEffort: verificationCodexEffort() });
-  const http = providerClient(store, config, transport, true);
-  const deepseekHttp = providerClient(store, config, transport, true, 'deepseek');
-  const readers: Record<VerificationProvider, { model: string; via: ProviderClients }> = {
-    qwen: { model: PRICE_MODELS[1], via: http },
-    deepseek: { model: PRICE_MODELS[0], via: deepseekHttp },
-    codex: { model: CODEX_MODEL, via: http },
-  };
-  let cycle: string | undefined, extractionFallback: string | null = null;
+  // Validate legacy settings, but both independent Astra sessions use xhigh.
+  validateVerificationCodexEffort();
+  const cliOptions = { ...options, reasoningEffort: DEFAULT_CODEX_EFFORT } as const;
+  const primary = providerClient(store, config, transport, cliOptions);
+  const verificationCli = codexClient({ ...cliOptions,
+    maxOutputTokens: config.providers.verification.max_output_tokens });
+  let cycle: string | undefined;
   let verificationSkipped = new Map<VerificationProvider, { reason: string; code: string }>();
   let queue: Promise<unknown> = Promise.resolve();
 
-  const call = async (name: ProviderName, input: CompletionInput, scope: CallScope, provider: string, fallback_reason: string | null,
-    via: ProviderClients = http) => {
+  const call = async (name: ProviderName, input: CompletionInput, scope: CallScope, provider: string, fallback_reason: string | null) => {
     const row = { ...scope, role: name, provider, fallback_reason };
     let charge: string | undefined;
     const charged = { ...scope, onCharge: (id: string) => { charge = id; } };
@@ -80,12 +65,12 @@ export function collectorProviders(store: CollectorStore, config: OfferConfig, t
       if (provider === CODEX_MODEL) {
         const task = queue.then(() => {
           if (input.signal?.aborted || isGlobalEmergencyStop(store)) throw new ProviderFailure('offer_provider_cancelled', false);
-          return accountCodex(store, config, name, input, charged, options.timeout ?? CODEX_TIMEOUT_MS,
-            name === 'extraction' ? cli : verificationCli);
+          if (name === 'extraction') return primary(name, input, charged);
+          return accountCodex(store, config, name, input, charged, options.timeout ?? CODEX_TIMEOUT_MS, verificationCli);
         });
         queue = task.catch(() => {});
         result = await task;
-      } else result = await via(name, input, charged);
+      } else result = await primary(name, input, charged);
       const diagnosis = inspectOutput(input, result.content);
       record({ ...row, attempted: true, parsed: true, ...diagnosis, tokens: result.usage.total_tokens });
     } catch (error) {
@@ -100,20 +85,9 @@ export function collectorProviders(store: CollectorStore, config: OfferConfig, t
   const complete: ProviderClients = async (name, input, scope) => {
     if (cycle !== scope.cycle) {
       cycle = scope.cycle;
-      extractionFallback = null;
       verificationSkipped = new Map();
     }
-    if (name === 'extraction') {
-      if (mode === 'codex') return call(name, input, scope, CODEX_MODEL, 'codex_forced');
-      if (!extractionFallback) {
-        try { return await call(name, input, scope, PRICE_MODELS[0], null); }
-        catch (error) {
-          extractionFallback = mode === 'auto' && !input.signal?.aborted ? retryReason('deepseek', error) : null;
-          if (!extractionFallback) throw error;
-        }
-      }
-      return call(name, input, scope, CODEX_MODEL, extractionFallback);
-    }
+    if (name === 'extraction') return call(name, input, scope, CODEX_MODEL, null);
 
     // Try the configured verification readers in order. A reader that is
     // unavailable is remembered for the rest of the cycle, so later products
@@ -124,9 +98,9 @@ export function collectorProviders(store: CollectorStore, config: OfferConfig, t
     for (const provider of chain) {
       const remembered = verificationSkipped.get(provider);
       if (remembered) { skipped.push(remembered.reason); continue; }
-      const { model, via } = readers[provider];
+      const model = provider === 'codex' ? CODEX_MODEL : PRICE_MODELS[1];
       try {
-        return await call(name, input, scope, model, skipped.length ? skipped.join('>') : null, via);
+        return await call(name, input, scope, model, skipped.length ? skipped.join('>') : null);
       } catch (error) {
         const reason = input.signal?.aborted ? null : verificationRetryReason(provider, error);
         if (!reason) throw error;

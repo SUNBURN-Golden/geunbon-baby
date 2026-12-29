@@ -2,7 +2,7 @@ import { carryClosedRound, recordPublishedPrice } from './deal-publication';
 import { sellerIdentity } from '../shared/seller-identity';
 import { capturedRound } from '../shared/offer-round';
 import {
-  assessPriceEvidence, COLLECTOR_PRICE_VERIFIER, digest, displayExclusion, identityToken, instant, metadataStart,
+  assessPriceEvidence, digest, displayExclusion, identityToken, instant, LEGACY_PRICE_MODELS, metadataStart, PRICE_VERIFIER,
   OFFICIAL_PRICE_MAX_AGE_MS, evidenceDeadlinePrecision, offerSourceClosed, parsePriceEvidence, supportedMetadataAmount, type PriceResult,
 } from '../shared/deal-price-evidence';
 import {
@@ -78,6 +78,8 @@ export async function verifyBody(value: Record<string, unknown>, now: number) {
     || identityToken(result.facts.configuration.brand) !== identityToken(f.brand as string)
     || identityToken(result.facts.configuration.model) !== identityToken(f.model as string)) return null;
   const { text, observed_at } = evidence.offer.source;
+  // Only historical Flash/Qwen v2 metadata allowed excerpts without price labels.
+  const legacyMetadata = evidence.verifier === PRICE_VERIFIER && evidence.models[0] === LEGACY_PRICE_MODELS[0];
   if (!Array.isArray(value.metadata) || value.metadata.length !== 2 || !value.metadata.every(reading => {
     if (!record(reading) || !exact(reading, [...metadataFields])) return false;
     for (const key of metadataFields) {
@@ -86,7 +88,7 @@ export async function verifyBody(value: Record<string, unknown>, now: number) {
       if (!record(field) || !exact(field, ['value','quote']) || !offerText(field.value, 2048) || !offerText(field.quote, 500)
         || !(text.includes(field.quote) || key === 'offer' && field.quote === f.source_url
           || key === 'seller' && field.quote === f.seller_url || key === 'availability' && record(badge) && field.quote === badge.locator)) return false;
-      if (evidence.verifier === COLLECTOR_PRICE_VERIFIER && (key === 'price' || key === 'regular') &&
+      if (!legacyMetadata && (key === 'price' || key === 'regular') &&
           !supportedMetadataAmount(evidence.offer!.source, { value: field.value, quote: field.quote }, key === 'regular')) return false;
     }
     const brand = reading.brand, model = reading.model, seller = reading.seller, offer = reading.offer, start = reading.start;

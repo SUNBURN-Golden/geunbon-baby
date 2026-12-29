@@ -3,7 +3,7 @@ import { offerConfig, parseOfferConfig } from '../crawler/src/offers/config';
 import raw from '../crawler/deepseek-web/offers.json';
 import { claimSource, enqueueSource, finishSource, offerCycle, reserveDetail } from '../crawler/src/offers/frontier';
 import { providerClient } from '../crawler/src/offers/providers';
-import type { OfferTransport } from '../crawler/src/offers/transport';
+import * as codex from '../crawler/src/offers/codex';
 import { temporaryOfferStore } from './helpers/offer-store';
 
 test('the frontier applies an exact source override before the claim and persists finite counters', () => {
@@ -35,8 +35,14 @@ test('the frontier applies an exact source override before the claim and persist
   } finally { f.close(); }
 });
 
+function fakeExtraction() {
+  const complete = vi.fn(async () => ({ model: 'gpt-6.3-astra', content: '{}', finish_reason: 'stop',
+    usage: { prompt_tokens: 20, completion_tokens: 10, total_tokens: 30 } }));
+  vi.spyOn(codex, 'codexClient').mockReturnValue(complete);
+  return complete;
+}
+
 test('unlimited page and detail defaults exceed prior limits and a provider call retains its caller cycle', async () => {
-  vi.stubEnv('DEEPSEEK_API_KEY', 'fixture-key');
   const now = Date.parse('2026-11-23T15:00:00Z');
   const f = temporaryOfferStore(() => now);
   try {
@@ -49,18 +55,16 @@ test('unlimited page and detail defaults exceed prior limits and a provider call
       expect(reserveDetail(f.store, offerCycle(now), job!.source, null)).toBe(true);
       finishSource(f.store, job!, { delay: i + 1 });
     }
-    const transport = vi.fn(async () => ({ status: 200, body: JSON.stringify({ model: 'deepseek-flash',
-      usage: { prompt_tokens: 20, completion_tokens: 10, total_tokens: 30 },
-      choices: [{ finish_reason: 'stop', message: { content: '{}' } }] }) })) as unknown as OfferTransport;
+    const complete = fakeExtraction();
     const extraction = config.providers.extraction;
     extraction.budget.cycle.calls = 1;
-    const client = providerClient(f.store, config, transport);
+    const client = providerClient(f.store, config, vi.fn());
     const scope = { run: 'run-one', cycle: 'cycle-one' };
     const input = { system: 'test', user: 'fixture' };
     await client('extraction', input, scope);
     await expect(client('extraction', input, scope)).rejects.toThrow('offer_provider_budget');
     await client('extraction', input, { ...scope, cycle: 'cycle-two' });
-    expect(transport).toHaveBeenCalledTimes(2);
+    expect(complete).toHaveBeenCalledTimes(2);
   } finally { f.close(); vi.unstubAllEnvs(); }
 });
 
@@ -95,18 +99,17 @@ test.each(['calls', 'tokens'] as const)('daily %s cap blocks requests across cyc
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const config = parseOfferConfig(raw);
     const profile = config.providers.extraction;
-    profile.budget.day[limit] = limit === 'calls' ? 1 : profile.estimated_input_tokens + profile.max_output_tokens;
-    const transport = vi.fn(async () => ({ status: 200, body: JSON.stringify({ model: profile.model,
-      usage: { prompt_tokens: 20, completion_tokens: 10, total_tokens: 30 },
-      choices: [{ finish_reason: 'stop', message: { content: '{}' } }] }) })) as unknown as OfferTransport;
-    const client = providerClient(f.store, config, transport);
+    // Cover exactly one Codex reservation, including the CLI input overhead.
+    profile.budget.day[limit] = limit === 'calls' ? 1 : 28_000 + 32 + Buffer.byteLength('testfixture') + profile.max_output_tokens;
+    const complete = fakeExtraction();
+    const client = providerClient(f.store, config, vi.fn());
     const request = (cycle: string) => client('extraction', { system: 'test', user: 'fixture' }, { run: cycle, cycle });
     await request('first');
     await expect(request('second')).rejects.toMatchObject({ code: 'offer_provider_budget', attempted: false });
     expect(warn).toHaveBeenCalledWith('offer_provider_budget', { role: 'extraction', window: 'day', limit });
-    expect(transport).toHaveBeenCalledTimes(1);
+    expect(complete).toHaveBeenCalledTimes(1);
     now += 1000;
     await request('third');
-    expect(transport).toHaveBeenCalledTimes(2);
+    expect(complete).toHaveBeenCalledTimes(2);
   } finally { f.close(); }
 });

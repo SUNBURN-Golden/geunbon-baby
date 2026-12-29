@@ -92,7 +92,7 @@ export function createPriceVerifier(deps: VerifierDependencies) {
         if (i === 1 && deps.collectorReaders && !readings[0]) break;
         if (i === 1 && !isOfficial && readings[0] && deps.shouldVerifyOffer && !deps.shouldVerifyOffer(readings[0], source)) break;
         try {
-          const response = await complete(i, { system, user, ...(deps.collectorReaders ? { schema: PRICE_OUTPUT_SCHEMA } : {}) });
+          const response = await complete(i, { system, user, schema: PRICE_OUTPUT_SCHEMA });
           if (deps.collectorReaders ? !validReaderModel(i, response.model) : response.model !== PRICE_MODELS[i]) throw new Error('provider_model_mismatch');
           if (response.finish_reason && response.finish_reason !== 'stop') throw new Error('provider_incomplete_output');
           readings[i] = readProviderReading(JSON.parse(response.content));
@@ -109,7 +109,9 @@ export function createPriceVerifier(deps: VerifierDependencies) {
       cache.set(key, result);
     };
     const offerKey = JSON.stringify([offer_url, offer.hash]);
-    const priorOffer = prior?.verifier === PRICE_VERIFIER && prior.failed !== 'provider_retryable' &&
+    // A cached reading may only be reused under its original reader pair.
+    const sameReaders = prior?.verifier === PRICE_VERIFIER && PRICE_MODELS.every((model, i) => prior.models[i] === model);
+    const priorOffer = sameReaders && prior.failed !== 'provider_retryable' &&
       prior.offer?.source.hash === offer.hash && prior.offer.source.url === offer.url ? prior.offer : null;
     const cached = deps.collectorReaders ? null : priorOffer ?? offerCache.get(offerKey);
     evidence.offer = cached ? { ...cached, source: offer } : await read(offer, false);
@@ -127,7 +129,7 @@ export function createPriceVerifier(deps: VerifierDependencies) {
     }
     const official = await capture(comparison.url, captureText(comparison.text), comparison.observedAt);
     const key = JSON.stringify([official.url, official.hash, official.observed_at, comparison.approval]);
-    const previous = deps.collectorReaders ? null : (prior && assessPriceEvidence(prior).outcome === 'verified' &&
+    const previous = deps.collectorReaders ? null : (sameReaders && assessPriceEvidence(prior).outcome === 'verified' &&
       prior.official?.source.url === official.url && prior.official.source.hash === official.hash &&
       prior.official.source.observed_at === comparison.observedAt && prior.official.source.observed_at >= comparison.approvedAt &&
       JSON.stringify(prior.official_approval) === JSON.stringify(comparison.approval) ? prior.official : null) ?? officialCache.get(key);

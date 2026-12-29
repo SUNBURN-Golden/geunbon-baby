@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { PRICE_MODELS } from '../../../shared/deal-price-evidence';
-import { createDeepSeekClient, readCompletion } from '../deepseek-web/client';
+import { codexClient } from '../offers/codex';
+import { readCompletion } from '../deepseek-web/client';
 import type { DeepSeekClient } from '../deepseek-web/types';
 import { directHttps } from './direct-https';
 import type { PriceCompletion, PriceUsage } from './verify';
@@ -29,15 +30,12 @@ export function qwenClient(fetchImpl: typeof fetch | typeof directHttps = direct
 }
 
 export function priceProviders(account: PriceUsage, fetchImpl?: typeof fetch): PriceCompletion {
-  const qwen = qwenClient(fetchImpl);
+  const readers = [codexClient({ maxOutputTokens: 8192 }), qwenClient(fetchImpl).complete];
   return async (index, input) => {
     const model = PRICE_MODELS[index];
     let response;
     try {
-      const client = index ? qwen : createDeepSeekClient({
-        apiKey: process.env.DEEPSEEK_API_KEY ?? '', model, maxCompletionTokens: 8192, fetchImpl,
-      });
-      response = await client.complete(input);
+      response = await readers[index](input);
       return response;
     } finally {
       account(model, response?.usage ?? null);

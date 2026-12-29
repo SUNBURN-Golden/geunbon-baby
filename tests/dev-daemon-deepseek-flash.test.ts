@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import config from '../tools/dev-daemon/models.json';
 import { fallback } from '../tools/dev-daemon/fallback';
 import { modelCommand, ProcessRunner } from '../tools/dev-daemon/runner';
-import { chains, verdict } from '../tools/dev-daemon/stages';
+import { verdict } from '../tools/dev-daemon/stages';
 import type { Command, ModelsConfig } from '../tools/dev-daemon/types';
 
 const models = config as ModelsConfig;
@@ -131,7 +131,7 @@ function review(first: string, prompt = 'review') {
     if (cmd.deepseekReview) return new ProcessRunner().execute(cmd);
     return { code: 1, answer: '', output: '', stderr: first };
   });
-  return { execute, result: fallback({ config: models, choices: chains['build-review']!, prompt,
+  return { execute, result: fallback({ config: models, choices: [{ model: 'astra63', effort: 'max' }, { model: 'glm-review' }, { model: 'deepseek-flash', effort: 'high' }], prompt,
     review: { progress: { key: 'test', cycle: 0, attempts: [] }, save: async () => {} },
     cwd: dir, logPath: () => log, readOnly: true, execute }) };
 }

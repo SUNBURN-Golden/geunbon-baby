@@ -8,8 +8,7 @@
   "source_limits": {},
   "providers": {
     "extraction": {
-      "endpoint": "https://api.deepseek.com/chat/completions",
-      "model": "deepseek-flash",
+      "model": "gpt-6.3-astra",
       "max_output_tokens": 2048,
       "estimated_input_tokens": 12000,
       "budget": {

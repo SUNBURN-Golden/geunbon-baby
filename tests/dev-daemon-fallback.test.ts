@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import manifest from './fixtures/dev-daemon/reviews/manifest.json';
 import { describe, expect, it, vi } from 'vitest';
 import config from '../tools/dev-daemon/models.json';
-import { fallback } from '../tools/dev-daemon/fallback';
+import { fallback, providerDiagnostics } from '../tools/dev-daemon/fallback';
 import { isLimited, parseReset } from '../tools/dev-daemon/limits';
 import { modelCommand, redactor } from '../tools/dev-daemon/runner';
 import { chains, readOnly, verdict } from '../tools/dev-daemon/stages';
@@ -20,9 +20,9 @@ function run(results: Result[], prompt = 'task', stage: 'design' | 'build' | 'au
 
 describe('daemon fallback', () => {
   it('uses the exact requested chains and effort levels', () => {
-    const design = [{ model: 'astra63', effort: 'max' }, { model: 'astra6', effort: 'high' }, { model: 'glm' }, { model: 'swe2' }];
-    const build = [{ model: 'astra63', effort: 'max' }, { model: 'sol61', effort: 'high' }, { model: 'glm' }, { model: 'swe2' }];
-    const review = [{ model: 'astra63', effort: 'max' }, { model: 'glm-review' }, { model: 'deepseek-flash', effort: 'high' }];
+    const design = [{ model: 'astra63', effort: 'max' }, { model: 'astra6', effort: 'high' }, { model: 'astra63', effort: 'xhigh' }, { model: 'swe2' }];
+    const build = [{ model: 'astra63', effort: 'max' }, { model: 'sol61', effort: 'high' }, { model: 'astra63', effort: 'xhigh' }, { model: 'swe2' }];
+    const review = [{ model: 'astra63', effort: 'max' }, { model: 'astra63', effort: 'xhigh' }];
     expect(chains).toEqual({
       design,
       'design-review': review,
@@ -323,7 +323,7 @@ describe('bounded review-aware fallback', () => {
     expect(outcome).toMatchObject({ kind: 'failed', summary: expect.stringContaining('incomplete review') });
     expect(commands).toHaveLength(2);
   });
-  it('checks zero-exit restrictions before partial or even valid verdicts, skipping clarification', async () => {
+  it('checks print-mode restrictions before partial or even valid verdicts, skipping clarification', async () => {
     for (const answer of ['Reviewing', 'VERDICT: APPROVE']) {
       const { outcome, commands } = await reviewRun([{ code: 0, answer, output: answer, stdout: answer,
         stderr: 'Usage limit; resets in 1 hour' }, result('VERDICT: CHANGES')]);
@@ -408,11 +408,74 @@ describe('durable quota wakeup', () => {
 });
 
 describe('restriction classification survives compact Codex checkpoints', () => {
-  it('retains stderr-only quota diagnostics when restoring a code-zero partial approval', async () => {
+  const listing = [
+    'exec', 'cat -n tools/dev-daemon/limits.ts', '   428\tconst n = 1;',
+    '   429\tconst quota = { limit: 3, reset: true };', '429\treturn limit;',
+    '   429\tquota exceeded', '429:  const reset = quota;', '429: quota = 1;',
+    '429-  return limit;', '429:  reset();', '429:  // quota exceeded',
+    '   429\t          const existing = identityFor(store, canonical, alias);',
+    "429:  discover.pid = 4_000_002; discover.pm2_env.status = 'online';",
+    '429-  }) ? stated : null;',
+  ].join('\n');
+  it('ignores cat -n, nl and grep match/context lines even without a final answer', () => {
+    expect(providerDiagnostics({ code: 1, output: '', answer: '', stdout: listing, stderr: listing }, '')).toBe('');
+  });
+  it.each(['CHANGES', 'APPROVE'])('keeps the isolated %s despite tool diagnostics and replay', async decision => {
+    const answer = 'HTTP 429 handling needs tests.\nVERDICT: ' + decision;
+    const transcript = [listing, 'quota = 429;', 'reset();', 'error.message = "rate limit"', 'http.get("/quota")',
+      'error[429] = quota;', "ERROR: You've hit your usage limit", answer].join('\n');
+    const run = await reviewRun([{ code: 0, answer, output: transcript + '\n--- final answer ---\n' + answer,
+      stdout: transcript, stderr: transcript }], undefined, chains['design-review']);
+    expect(run.outcome).toEqual({ kind: 'success', answer, decision, answerSource: 'final-answer-file' });
+    expect(run.commands).toHaveLength(1);
+    expect(run.progress.attempts[0].original.outcome).toBe(decision);
+    const replay = await reviewRun([], structuredClone(run.progress), chains['design-review']);
+    expect(replay.outcome).toEqual(run.outcome);
+  });
+  it('applies the isolated verdict rule to Codex clarification as well', async () => {
+    const run = await reviewRun([result('Reviewed'), { ...result('VERDICT: APPROVE'), stderr: 'quota exceeded' }],
+      undefined, chains['build-review']);
+    expect(run.outcome).toMatchObject({ kind: 'success', decision: 'APPROVE' });
+    expect(run.progress.attempts[0].clarification?.outcome).toBe('APPROVE');
+  });
+  it.each([
+    ['429: You have exceeded your usage limit. Retry-After: 3600', '2026-10-21T01:00:00.000Z'],
+    ['429: You exceeded your usage limit. Retry-After: 3600', '2026-10-21T01:00:00.000Z'],
+    ['429 You exceeded your current quota, please check your plan and billing details.', '2026-10-21T00:15:00.000Z'],
+    ['ERROR [429] Too Many Requests', '2026-10-21T00:15:00.000Z'],
+    ['ERROR (429) Too Many Requests', '2026-10-21T00:15:00.000Z'],
+    ['ERROR [HTTP 429] Too Many Requests', '2026-10-21T00:15:00.000Z'],
+    ['429:  Capacity exhausted. Retry-After: 3600', '2026-10-21T01:00:00.000Z'],
+    ['429: quota = 0; Retry-After: 3600', '2026-10-21T01:00:00.000Z'],
+    ['429-  Account temporarily limited', '2026-10-21T00:15:00.000Z'],
+    ['ERROR [usage_limit_reached]: You’ve hit your usage limit. Retry-After: 3600', '2026-10-21T01:00:00.000Z'],
+  ])('pauses on a failed Codex review with empty answer and stderr %s', async (stderr, wakeAt) => {
+    const choices = chains['design-review']!;
+    const run = await reviewRun(choices.map(() => ({ code: 1, answer: '', output: '', stderr })), undefined, choices);
+    expect(run.outcome).toMatchObject({ kind: 'pause', wakeAt });
+    expect(run.progress.attempts.map(a => a.original.outcome)).toEqual(['restriction', 'restriction']);
+  });
+  it.each([
+    [1, 'VERDICT: APPROVE', "ERROR: You've hit your usage limit. Try again in 1 hour."],
+    [1, '', 'HTTP 429 Too Many Requests. Retry-After: 3600'],
+    [0, '', '429: Too Many Requests. Retry-After: 3600'],
+    [1, '', '429 {"error":"usage_limit_reached"} Retry-After: 3600'],
+    [1, '', '429 rate_limit_exceeded. Retry-After: 3600'],
+    [0, 'Partial review', 'API Error: rate_limit_exceeded. Retry-After: 3600'],
+    [1, 'VERDICT: CHANGES', 'Quota exceeded. Resets in 1 hour.'],
+  ] as const)('retains real stderr restrictions with exit %s (#%#)', async (code, answer, error) => {
+    const run = await reviewRun(chains['build-review']!.map(() => ({
+      code, answer, output: '', stderr: listing + '\n' + error, stdout: 'VERDICT: APPROVE',
+    })), undefined, chains['build-review']);
+    expect(run.outcome).toMatchObject({ kind: 'pause', wakeAt: '2026-10-21T01:00:00.000Z' });
+    expect(run.progress.attempts.map(a => a.original.outcome)).toEqual(['restriction', 'restriction']);
+    expect(run.commands).toHaveLength(2);
+  });
+  it('retains stderr-only quota diagnostics when restoring a code-zero partial review', async () => {
     const progress: ReviewProgress = { key: 'context', cycle: 0, attempts: [] };
     let durable = structuredClone(progress);
     const choices: Choice[] = [{ model: 'astra6', effort: 'high' }];
-    await expect(reviewRun([{ code: 0, answer: 'VERDICT: APPROVE', output: '',
+    await expect(reviewRun([{ code: 0, answer: 'Partial review', output: '',
       stdout: 'Tool transcript', stderr: 'account limited' }], progress, choices, async () => {
       durable = structuredClone(progress);
       if (progress.attempts[0]?.original.status === 'completed') throw new Error('Daemon stopping');

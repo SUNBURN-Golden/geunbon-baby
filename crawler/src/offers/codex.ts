@@ -8,11 +8,13 @@ import { usageFrom } from '../deepseek-web/client';
 import type { DeepSeekClient } from '../deepseek-web/types';
 
 export const CODEX_TIMEOUT_MS = 10 * 60_000;
-export const CODEX_REASONING_EFFORTS = ['minimal', 'low', 'medium', 'high'] as const;
+export const DEFAULT_CODEX_EFFORT = 'xhigh';
+export const CODEX_REASONING_EFFORTS = ['minimal', 'low', 'medium', 'high', 'xhigh'] as const;
 export type CodexReasoningEffort = typeof CODEX_REASONING_EFFORTS[number];
 const envNames = ['HOME', 'PATH', 'LANG', 'LC_ALL', 'CODEX_HOME', 'OPENAI_API_KEY', 'CODEX_API_KEY', 'SSL_CERT_FILE', 'SSL_CERT_DIR'];
-export function codexClient({ binary = 'codex', timeout = CODEX_TIMEOUT_MS, reasoningEffort = 'high' }:
-  { binary?: string; timeout?: number; reasoningEffort?: CodexReasoningEffort } = {}): DeepSeekClient['complete'] {
+export function codexClient({ binary = process.env.CODEX_OFFER_BINARY ?? 'codex', timeout = CODEX_TIMEOUT_MS,
+  reasoningEffort = DEFAULT_CODEX_EFFORT, maxOutputTokens }:
+  { binary?: string; timeout?: number; reasoningEffort?: CodexReasoningEffort; maxOutputTokens?: number } = {}): DeepSeekClient['complete'] {
   return async ({ system, user, schema, signal }) => {
     if (signal?.aborted) throw new Error('offer_provider_cancelled');
     if (!schema) throw new Error('codex_schema_missing');
@@ -57,11 +59,18 @@ export function codexClient({ binary = 'codex', timeout = CODEX_TIMEOUT_MS, reas
         child.stdin.on('error', () => {});
         child.stdin.end(system + '\n\n' + user);
       });
+      // The CLI reports usage at turn completion. Account for excess usage,
+      // but never consume an over-budget reading as successful evidence.
+      if (maxOutputTokens !== undefined && usage.completion_tokens !== null && usage.completion_tokens > maxOutputTokens)
+        return { model: CODEX_MODEL, content: '', finish_reason: 'length', usage };
       const content = await readFile(output, 'utf8').catch(() => '');
       try {
         const value = JSON.parse(content);
         if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error();
       } catch { throw new Error('codex_invalid_json'); }
+      // Codex totals are derived only when both token counts are known.
+      // Keep the ledger's existing unknown-usage charge and discard the reading.
+      if (usage.total_tokens === null) return { model: CODEX_MODEL, content: '', finish_reason: 'usage_unknown', usage };
       return { model: CODEX_MODEL, content, finish_reason: 'stop', usage };
     } finally { await rm(dir, { recursive: true, force: true }); }
   };

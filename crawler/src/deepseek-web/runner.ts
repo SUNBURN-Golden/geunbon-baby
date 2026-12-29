@@ -9,9 +9,8 @@ import { queuePriceRevision, readQueuePrices, writeQueuePrices } from '../deal-p
 import { pangpangIdentityAllowed, pangpangPost } from '../../lib/external/pangpang';
 import { join } from 'node:path';
 import { evaluateUrlDomainPolicy, assertDomainPolicyReadable } from './domain-policy';
-import { createDeepSeekClient } from './client';
 import { kstDate } from '../../lib/kst';
-import { buildExtractionPrompt, SYSTEM_INSTRUCTIONS, validateExtraction, checkExtraction } from './extract';
+import { buildExtractionPrompt, EXTRACTION_SCHEMA, SYSTEM_INSTRUCTIONS, validateExtraction, checkExtraction } from './extract';
 import { createPublicFetcher, fetchPublicText, type FetchPageResult } from './public-fetch';
 import { buildParserProposal } from './proposals';
 import { canonicalUrl } from '../../../shared/privacy-rules';
@@ -26,7 +25,7 @@ import { countPending, readQueue } from './review-queue';
 import { cycleAdmit } from './budget-cycle';
 import { cycleLifecycle, waitFor, type CycleContext } from './lifecycle';
 import type { WriterOwnership } from './writer-ownership';
-import type { DeepSeekWebConfig, OfficialSourceConfig, OfficialVisitOutcome, RunMemory, ScopedCategory } from './types';
+import type { DeepSeekClient, DeepSeekWebConfig, OfficialSourceConfig, OfficialVisitOutcome, RunMemory, ScopedCategory } from './types';
 import { fetchFailureDetail, logOutcome } from './outcomes';
 import { fetchEligible, isGoneUrl } from './memory';
 import { isPangpangHost, planPangpangPage } from './source-select';
@@ -47,8 +46,8 @@ export type RunnerOptions = {
   stateDir?: string;
   store?: CollectorStore;
   registry?: SourceRegistryStore;
-  client?: ReturnType<typeof createDeepSeekClient>;
-  priceClients?: readonly [ReturnType<typeof createDeepSeekClient>, ReturnType<typeof createDeepSeekClient>];
+  client?: DeepSeekClient;
+  priceClients?: readonly [DeepSeekClient, DeepSeekClient];
   fetchImpl?: typeof fetch;
   fetchPage?: (url: string, conditional?: ConditionalRequest) => Promise<FetchPageResult>;
   now?: () => number;
@@ -167,13 +166,11 @@ async function executeCycle(options: RunnerOptions, ctx: CycleContext): Promise<
   const verifyPrices = options.mode !== 'dry_run' && priceVerificationEnabled();
   const observations = verifyPrices ? externalObservations(process.env.AGAMAJUNG_API_URL, process.env.INGEST_TOKEN, options.fetchImpl) : null;
   const qwen = options.priceClients?.[1] ?? qwenClient(options.fetchImpl);
-  const priceFlash = options.priceClients?.[0] ?? (verifyPrices && report.model !== PRICE_MODELS[0]
-    ? createDeepSeekClient({ apiKey: process.env.DEEPSEEK_API_KEY ?? '', model: PRICE_MODELS[0], maxCompletionTokens: config.budget.max_completion_tokens, fetchImpl: options.fetchImpl })
-    : ctx.client);
+  const priceReader = options.priceClients?.[0] ?? ctx.client;
   const priceVerifier = verifyPrices ? priceRuntime(async (provider, input) => {
     const admission = cycleAdmit(memory, config);
     if (!admission.ok) throw new Error(admission.reason);
-    const response = await ctx.complete(input, admission.reserve, undefined, provider ? qwen : priceFlash, provider ? 'qwen' : 'deepseek');
+    const response = await ctx.complete(input, admission.reserve, undefined, provider ? qwen : priceReader, provider ? 'qwen' : 'codex');
     await logOutcome(dir, { run_id: runId, cycle_id: cycleId, outcome: 'price_model_call', url: "",
       detail: { model: PRICE_MODELS[provider], total_tokens: response.usage.total_tokens } });
     return response;
@@ -718,7 +715,7 @@ async function executeCycle(options: RunnerOptions, ctx: CycleContext): Promise<
               }
               mergePending(memory, [pageUrl]);
               await progress();
-              const completion = await ctx.complete({ system: SYSTEM_INSTRUCTIONS, user: buildExtractionPrompt(prepared!) }, admission.reserve, result => {
+              const completion = await ctx.complete({ system: SYSTEM_INSTRUCTIONS, user: buildExtractionPrompt(prepared!), schema: EXTRACTION_SCHEMA }, admission.reserve, result => {
                 const raw = validateExtraction(result.content, pageUrl, kstDate(at), result.finish_reason);
                 const extraction = checkExtraction(raw, prepared!, at);
                 extraction.catalog_product_id = decision.match!.product_id;

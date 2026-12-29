@@ -166,8 +166,19 @@ test('BEGIN retries succeed after another process releases; task and commit hook
   const {file}=location(),c={...settings(),busy_timeout_ms:100,busy_retries:5};let calls=0,commits=0;
   const store=new CollectorStore(file,c,Date.now,point=>{if(point==='before_commit')commits++;});
   try {
-    const child=worker(file,"store.db.exec('BEGIN IMMEDIATE');send({locked:true});Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,300);store.db.exec('COMMIT');send({ok:true});",c,'store=new CollectorStore(file,settings);');
-    await child.next();child.go();expect(await child.next()).toEqual({locked:true});commits=0;const begins=vi.spyOn(store.db,'exec');
+    const child=worker(file,"store.db.exec('BEGIN IMMEDIATE');send({locked:true});await wait();store.db.exec('COMMIT');send({ok:true});",c,'store=new CollectorStore(file,settings);');
+    await child.next();child.go();expect(await child.next()).toEqual({locked:true});commits=0;
+    // Hold the competing transaction until SQLite actually rejects BEGIN.
+    // A fixed sleep can finish before the parent is scheduled on a busy host.
+    const exec=store.db.exec.bind(store.db);
+    let released=false;
+    const begins=vi.spyOn(store.db,'exec').mockImplementation(sql=>{
+      try { return exec(sql); }
+      catch(error) {
+        if(sql==='BEGIN IMMEDIATE'&&!released) { released=true;child.go(); }
+        throw error;
+      }
+    });
     store.transaction(()=>{calls++;store.put('collector_meta','marker',true);});
     expect(calls).toBe(1);expect(commits).toBe(1);expect(begins.mock.calls.filter(([sql])=>sql==='BEGIN IMMEDIATE').length).toBeGreaterThan(1);expect(store.get('collector_meta','marker')).toBe(true);
     expect(await child.next()).toEqual({ok:true});await child.exited;

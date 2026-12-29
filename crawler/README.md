@@ -7,9 +7,9 @@
 - A. Instagram 수집 worker → [설치와 환경변수](#설치와-환경변수), [설정과 주기](#설정과-주기), [수집·팔로우·발견](#수집팔로우발견), [셀렉터 폴백과 진단](#셀렉터-폴백과-진단), [외부 공구 모음 이관](#외부-공구-모음-이관), [상태·건강 로그](#상태건강-로그), [운영](#운영), [검증](#검증), [상품 이미지 URL 계약](#상품-이미지-url-계약).
 - B. 독립 로컬 수집함 → [독립 로컬 수집함](#독립-로컬-수집함), [수집 건강 요약](#수집-건강-요약), [외부 출처 활성화 절차](#외부-출처-활성화-절차), [어댑터와 수집 제한](#어댑터와-수집-제한).
 - B-3. 건수 전송 전용 프로세스 → [건수 동기화](#건수-동기화). 과거 작업 기록은 [구현 기록 (참고용)](#구현-기록-참고용).
-- B-4. DeepSeek 공개 웹 전용 수집기(Instagram/Threads 자동화 없음) → [deepseek-web/README.md](deepseek-web/README.md), PM2 `agamajung-deepseek-web`.
+- B-4. 공구 수집기 → [deepseek-web/README.md](deepseek-web/README.md), PM2 `agamajung-deepseek-web`.
 
-운영 DeepSeek 앱은 [통합 PM2 등록](#운영-pm2-런타임)을 사용합니다. 수집 주기 상태는 `${DEEPSEEK_WEB_STATE_DIR}/heartbeat.json`이며 읽기 전용 확인은 `npm run deepseek-web -- status [--json]`입니다. 모델 402/429는 1/2/4/6시간 backoff로 프로세스 안에서 자동 재시도합니다. [DeepSeek 상태와 복구](deepseek-web/README.md#supervision-heartbeat-and-recovery-linux-only)를 확인하세요.
+운영 공구 데몬은 [통합 PM2 등록](#운영-pm2-런타임)을 사용합니다. 수집 주기 상태는 `${DEEPSEEK_WEB_STATE_DIR}/heartbeat.json`이며 읽기 전용 확인은 `npm run deepseek-web -- status [--json]`입니다. 공구 데몬의 [판독 설정](deepseek-web/README.md#공구-데몬의-모델-폴백)과 [상태 및 복구](deepseek-web/README.md#supervision-heartbeat-and-recovery-linux-only)를 확인하세요.
 
 Instagram worker는 **Node.js 22 이상 + Playwright**로 본인 계정에서 접근이 허용된 콘텐츠를 수집해 `/api/v1/ingest`의 pending 검수 대기열로 보냅니다. 게시에는 관리자 승인이 필요합니다. 독립 수집함은 자체 SQLite에 저장하고, sync만 건수 스냅샷을 사이트에 보냅니다. **가격을 절대 만들어 내지 않습니다 (never invent prices).** 수집한 단서를 공식가나 공구가로 자동 승격하지 않습니다. Workers Cron은 로그 stub이며 Playwright/OCR을 실행하지 않습니다. 사이트는 로컬 레코드·근거를 가져오지 않습니다. `tools/dev-daemon`·PM2 `agamajung-dev-daemon`은 별도 개발 도구입니다.
 
@@ -574,14 +574,14 @@ for the read-only packet. Collection, fact checking and packet generation never 
 
 이 절의 수동 접수와 제한 설정은 기존 가격 백필 도구에 적용됩니다. 운영 공구 데몬 설정은 아래 연속 수집 절을 참고하세요.
 
-가격 검증은 Linux에서 실행합니다. 동일한 필터링 원문을 DeepSeek Flash와 Qwen4-Max Preview가 독립적으로 판독합니다. 공구가·마감일은 원문에서, 정가는 승인된 공식 상품 페이지에서 확인합니다. Instagram은 기존 작성자 및 permalink 확인과 캡션·OCR 필터를 거쳐 이 증거를 pending 검수로 보냅니다. 독립 로컬 수집함은 기존 건수 API를 사용합니다.
+가격 검증은 Linux에서 실행합니다. 동일한 필터링 원문을 Codex(`gpt-6.3-astra`, `xhigh`)와 Qwen4-Max Preview가 독립적으로 판독합니다. 공구가·마감일은 원문에서, 정가는 승인된 공식 상품 페이지에서 확인합니다. Instagram은 기존 작성자 및 permalink 확인과 캡션·OCR 필터를 거쳐 이 증거를 pending 검수로 보냅니다. 독립 로컬 수집함은 기존 건수 API를 사용합니다.
 
 가격 검증 모드의 Instagram 수집기는 기존 시간당·회차별 한도 안에서 이미 알고 있는 게시물과 새 게시물을 확인 기한 순으로 다시 엽니다. 같은 캡션이라도 기한이 되면 공식 가격을 다시 확인하며 근거 ID와 revision을 접수한 뒤 캡션 해시를 갱신합니다. 사이트는 게시된 공구의 후속 관찰도 처리합니다.
 
 가격 검증 요청도 별도 상한에 청구합니다. Instagram은 게시물·스토리마다 `price_checks` 1회를 먼저 예약하고, 모델 호출과 공식 페이지 요청(리다이렉트·robots 포함)을 각각 `price_provider_calls`·`price_official_fetches` 시간당 상한에 계산합니다. 한도가 소진되면 검증 없이 접수하며 공개 목록에는 나오지 않습니다. Threads 재방문은 게시물 조회와 공식 페이지 요청을 합쳐 방문당 최대 8회로 제한하고, 같은 permalink는 최소 1시간 간격을 지킵니다.
 
-`DEAL_PRICE_VERIFICATION=1` 활성화 전에 호스트 운영자가 직접 Flash 계정 및 Qwen 계정의 모델·엔드포인트와 이 Linux 자동화에 대한 사용 권한을 확인합니다. Flash는 호스트의 `DEEPSEEK_API_KEY`, Qwen은 런타임에 읽는 `/home/box/.qwen/token_plan_key`를 사용합니다. [Qwen 모델·Token Plan 문서](https://www.alibabacloud.com/help/en/model-studio/base-url)
-공식 가격은 현재 registry에서 `official_msrp`가 승인된 정확한 제품 경로에서만 읽습니다. 적용 가능한 활성 소스가 없으면 구성별로 `missing_official_coverage`를 기록합니다. [DeepSeek 웹 가격 검증](deepseek-web/README.md#verified-deal-prices)
+`DEAL_PRICE_VERIFICATION=1` 활성화 전에 호스트 운영자가 Codex CLI 인증과 Qwen의 Linux 자동화 사용 권한을 확인합니다. Codex는 `CODEX_OFFER_BINARY`(기본 `codex`), 이 경로의 Qwen은 런타임에 읽는 `/home/box/.qwen/token_plan_key`를 사용합니다. [Qwen 모델·Token Plan 문서](https://www.alibabacloud.com/help/en/model-studio/base-url)
+공식 가격은 현재 registry에서 `official_msrp`가 승인된 정확한 제품 경로에서만 읽습니다. 적용 가능한 활성 소스가 없으면 구성별로 `missing_official_coverage`를 기록합니다. [공개 웹 가격 검증](deepseek-web/README.md#verified-deal-prices)
 
 공식 소스 등록·승인·철회 또는 설정 변경 뒤에는 승인된 Linux 호스트에서 `COLLECTOR_DB`, `AGAMAJUNG_API_URL`, `ADMIN_TOKEN`을 설정해 `npm run sync:price-sources`를 실행합니다. 이 명령은 현재 유효한 공식 상품 범위를 사이트에 전달합니다. 사이트는 접수와 승인 시 이 범위를 확인하고, 만료된 승인은 공개 조회에서도 제외합니다. 명령 결과에는 대상 사이트, 스냅샷 revision과 digest, 승인 범위 수, 구성별 미확인 목록이 포함됩니다. 권한이나 설정이 바뀔 때와 승인 만료 전에 다시 실행합니다. 철회는 새 스냅샷에서 기존 범위를 제거합니다.
 
@@ -607,11 +607,11 @@ for the read-only packet. Collection, fact checking and packet generation never 
 
 `npm run history:sellers -- inventory --out=...`로 인증된 사이트 D1 스냅샷을 읽습니다. Linux에서 `reconcile --inventory=... --queue=... --collector=... --out=...`에 검수 디렉터리와 SQLite 파일을 지정하면 연결, 보류, 제외, 확인 불가 자료를 출처별로 집계합니다. 시점이 맞는 공식 근거를 확보한 가격만 적용 패킷에 포함합니다.
 
-보관 원문을 다시 판독할 때는 `--raw-root`, `--profile`, `--artifact-policy`, `--runtime-dir`를 함께 설정합니다. 정책 파일의 `permitted` 목록과 `maxAgeMs`가 재사용 가능한 수집 출처와 기간을 정합니다. 기존 DeepSeek 및 Qwen 설정을 사용하며, 과거 정가를 확인하는 데 보관된 동시점 근거를 사용합니다.
+보관 원문을 다시 판독할 때는 `--raw-root`, `--profile`, `--artifact-policy`, `--runtime-dir`를 함께 설정합니다. 정책 파일의 `permitted` 목록과 `maxAgeMs`가 재사용 가능한 수집 출처와 기간을 정합니다. Codex(`gpt-6.3-astra`, `xhigh`)와 Qwen이 독립적으로 판독하며, 과거 정가를 확인하는 데 보관된 동시점 근거를 사용합니다.
 
 `apply --packet=... --checkpoint=...`는 확정된 D1 영수증을 체크포인트에 기록합니다. 응답을 잃거나 작업이 중단됐을 때 같은 패킷과 체크포인트로 재시도할 수 있습니다. `HISTORY_API_ORIGIN`과 `ADMIN_TOKEN`은 인증된 사이트 작업에서 사용합니다.
 
-`attest --policy=... --capture=... --claim=... --key-id=... --signing-key=... --collector=... --runtime-dir=... --out=...`는 승인된 브랜드 출처에서 확보한 캡처를 두 모델에 독립적으로 판독시키고 일치한 근거를 Worker에 제출합니다. Worker의 `OFFICIAL_SELLER_POLICY`에는 공개키와 브랜드의 공식 호스트·계정 정책을 설정합니다. PKCS#8 서명 개인키는 권한이 제한된 Linux 파일에 둡니다. Worker가 확인을 마치면 별도 승인 없이 배지가 활성화됩니다.
+`attest --policy=... --capture=... --claim=... --key-id=... --signing-key=... --collector=... --runtime-dir=... --out=...`는 승인된 브랜드 출처에서 확보한 캡처를 두 모델에 독립적으로 판독시키고 일치한 근거를 Worker에 제출합니다. Linux의 `--policy`와 Worker의 `OFFICIAL_SELLER_POLICY`에 공개키와 브랜드의 공식 호스트·계정 정책을 설정합니다. 두 정책 모두 `models.codex`에 `gpt-6.3-astra`, `models.qwen`에 `qwen4-max-preview`를 허용해야 합니다. 기존 서명 검증에 필요한 `models.deepseek` 목록은 그대로 유지할 수 있습니다. PKCS#8 서명 개인키는 권한이 제한된 Linux 파일에 둡니다. Worker가 확인을 마치면 별도 승인 없이 배지가 활성화됩니다.
 
 ## Instagram 해시태그·프로필 조사
 

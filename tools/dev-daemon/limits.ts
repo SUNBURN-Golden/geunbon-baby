@@ -7,7 +7,18 @@ export function isLimited(output: string): boolean {
 
 // Match provider diagnostics only. A review can legitimately discuss limits.
 export function isDiagnosticLine(line: string): boolean {
-  return /^\s*(?:error\b|api error\b|http\b|429\b|you['’]ve hit your\b|(?:usage|rate)[- _]?limit|quota\b|(?:limit\s+)?resets?\b)/i.test(clean(line));
+  const text = clean(line);
+  // Only 429 can double as a source line number. cat -n and nl use a tab.
+  if (/^\s*429\t/.test(text)) return false;
+  // grep/rg use ':' for matches and '-' for context. Both also occur in
+  // status messages, so require recognizable code after the separator.
+  const source = /^\s*429[:-]\s*(.*)/.exec(text)?.[1];
+  if (source) {
+    if (/^(?:[})\]]|\/\/|(?:const|let|var)\s+[\w$]+\s*=)/.test(source)) return false;
+    if (/^[\w$]+\.[\w$.]+\s+=\s+[^;]+;/.test(source)) return false;
+    if (/^(?:return\s|[\w$.]+(?:\s+=\s|\())[^;]*;\s*$/.test(source)) return false;
+  }
+  return /^\s*(?:error\b|api error\b|http\b|429\b|you['’]ve hit your\b|(?:usage|rate)[- _]?limit|quota\b|(?:limit\s+)?resets?\b)/i.test(text);
 }
 
 // A timestamp without a zone belongs to the CLI provider, never the box's TZ.

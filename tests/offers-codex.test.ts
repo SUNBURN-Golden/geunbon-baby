@@ -1,9 +1,11 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
-import { CODEX_MODEL, COLLECTOR_PRICE_VERIFIER, parsePriceEvidence, PRICE_MODELS, validReaderModel } from '../shared/deal-price-evidence';
+import { CODEX_MODEL, COLLECTOR_PRICE_VERIFIER, LEGACY_CODEX_MODEL, LEGACY_PRICE_MODELS, parsePriceEvidence, PRICE_MODELS, validReaderModel } from '../shared/deal-price-evidence';
 import { codexClient } from '../crawler/src/offers/codex';
 import { collectorProviders, type ModelOutcome } from '../crawler/src/offers/collector-providers';
+import { offerEvent } from '../crawler/src/offers/metrics';
+import { priceProviders } from '../crawler/src/deal-prices/providers';
 import { offerConfig } from '../crawler/src/offers/config';
 import { emptyExtraction, METADATA_OUTPUT_SCHEMA } from '../crawler/src/offers/evidence';
 import { providerClient, readMetadata } from '../crawler/src/offers/providers';
@@ -22,22 +24,25 @@ function fake(dir: string, code: string) {
   writeFileSync(binary, '#!' + process.execPath + '\n' + code, { mode: 0o700 });
   return binary;
 }
-function responder(dir: string, content: object | string, efforts: string | string[] = 'high') {
-  const allowed = (Array.isArray(efforts) ? efforts : [efforts]).map(effort => 'model_reasoning_effort=' + effort);
+function responder(dir: string, content: object | string,
+  usage: { input_tokens?: number; output_tokens?: number } | null = { input_tokens: 30, output_tokens: 15 }) {
   return fake(dir, `
     const fs = require('node:fs');
     const assert = require('node:assert/strict');
     const args = process.argv.slice(2);
-    assert.deepEqual(args.slice(0, 4), ['exec', '-m', 'gpt-6.2-sol', '-c']);
-    assert(${JSON.stringify(allowed)}.includes(args[4]));
+    assert.deepEqual(args.slice(0, 4), ['exec', '-m', 'gpt-6.3-astra', '-c']);
+    assert.equal(args[4], 'model_reasoning_effort=xhigh');
     assert.deepEqual(args.slice(5, 7), ['--sandbox', 'read-only']);
     assert(args.includes('--skip-git-repo-check') && !args.includes('--search'));
+    assert(args.includes('--ephemeral') && args.includes('web_search=disabled') && args.includes('shell_tool'));
     assert(!process.env.DEEPSEEK_API_KEY && !process.env.QWEN_API_KEY);
     JSON.parse(fs.readFileSync(args[args.indexOf('--output-schema') + 1], 'utf8'));
-    assert(fs.readFileSync(0, 'utf8').includes(${JSON.stringify('amount' in Object(content) ? '공구가' : '스토케')}));
+    const prompt = fs.readFileSync(0, 'utf8');
+    assert(prompt.includes(${JSON.stringify('amount' in Object(content) ? '공구가' : '스토케')}));
+    fs.appendFileSync(${JSON.stringify(join(dir, 'codex-prompts.jsonl'))}, JSON.stringify(prompt) + '\\n');
     fs.appendFileSync(${JSON.stringify(join(dir, 'codex-calls.jsonl'))}, JSON.stringify(args) + '\\n');
     fs.writeFileSync(args[args.indexOf('-o') + 1], ${JSON.stringify(typeof content === 'string' ? content : JSON.stringify(content))});
-    console.log(JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 30, output_tokens: 15 } }));
+    console.log(JSON.stringify(${JSON.stringify({ type: 'turn.completed', usage: usage ?? undefined })}));
   `);
 }
 function codexEfforts(dir: string) {
@@ -49,50 +54,50 @@ afterEach(() => vi.unstubAllEnvs());
 
 test.each([
   ['malformed output', "require('node:fs').writeFileSync(process.argv[process.argv.indexOf('-o') + 1], '{');", 'codex_invalid_json'],
-  ['nonzero exit', 'process.exitCode = 7;', 'codex_exit'],
+  ['nonzero exit', 'console.error("private provider response"); process.exitCode = 7;', 'codex_exit'],
   ['timeout', 'setInterval(() => {}, 1000);', 'codex_timeout'],
 ])('reduces Codex %s to a fixed diagnostic', async (_label, code, error) => {
   const f = temporaryOfferStore(() => now);
   try {
-    await expect(codexClient({ binary: fake(f.dir, code), timeout: error === 'codex_timeout' ? 300 : 5000 })(input)).rejects.toThrow(error);
+    await expect(codexClient({ binary: fake(f.dir, code), timeout: error === 'codex_timeout' ? 300 : 5000 })(input)).rejects.toMatchObject({ message: error });
   } finally { f.close(); }
 });
 
-test('auto extracts with Codex after a mocked DeepSeek 402, uses Codex if Qwen is absent, and probes again next cycle', async () => {
+test.each([undefined, 'codex', 'auto', 'deepseek'])('extracts and independently verifies via Astra xhigh when Qwen is absent (%s)', async mode => {
   const f = temporaryOfferStore(() => now);
   try {
-    vi.stubEnv('EXTRACTION_PROVIDER', 'auto');
+    vi.stubEnv('EXTRACTION_PROVIDER', mode);
     vi.stubEnv('DEEPSEEK_API_KEY', 'fixture-only');
     vi.stubEnv('QWEN_API_KEY', '');
     const transport = vi.fn(async () => ({ status: 402, headers: {}, body: '' })) as unknown as OfferTransport;
     const outcomes: ModelOutcome[] = [];
     const complete = collectorProviders(f.store, offerConfig(), transport, row => outcomes.push(row),
-      { binary: responder(f.dir, extraction, ['high', 'medium']) });
+      { binary: responder(f.dir, extraction) });
     const region = { source: url, title: '스토케', text: '[상품] 스토케', sellers: [], locator: 'product:test',
       badge: null, digest: 'fixture', links: [], truncated: false, image: null };
     const read = (role: 'extraction' | 'verification', cycle = scope.cycle) => readMetadata(complete, role, region, null, { ...scope, cycle });
     expect(await read('extraction')).toEqual(extraction);
     expect(await read('extraction')).toEqual(extraction);
     expect(await read('verification')).toEqual(extraction);
-    expect(transport).toHaveBeenCalledTimes(1);
-    expect(await read('extraction', 'next-cycle')).toEqual(extraction);
-    expect(transport).toHaveBeenCalledTimes(2);
+    expect(await read('verification', 'next-cycle')).toEqual(extraction);
+    expect(transport).not.toHaveBeenCalled();
+    expect(outcomes.filter(row => row.provider === PRICE_MODELS[1])).toHaveLength(2);
     expect(outcomes).toEqual(expect.arrayContaining([
-      expect.objectContaining({ provider: PRICE_MODELS[0], error: 'http_402' }),
-      expect.objectContaining({ role: 'extraction', provider: CODEX_MODEL, fallback_reason: 'deepseek_402', error: null, tokens: 45 }),
+      expect.objectContaining({ role: 'extraction', provider: CODEX_MODEL, fallback_reason: null, error: null, tokens: 45 }),
       expect.objectContaining({ role: 'verification', provider: CODEX_MODEL, fallback_reason: 'qwen_unavailable', error: null }),
     ]));
-    // Extraction keeps high effort; the verification reading runs at medium.
-    expect(codexEfforts(f.dir)).toEqual(['model_reasoning_effort=high', 'model_reasoning_effort=high',
-      'model_reasoning_effort=medium', 'model_reasoning_effort=high']);
+    expect(codexEfforts(f.dir)).toEqual(Array(4).fill('model_reasoning_effort=xhigh'));
+    const prompts = readFileSync(join(f.dir, 'codex-prompts.jsonl'), 'utf8').trim().split('\n');
+    expect(new Set(prompts).size).toBe(1);
   } finally { f.close(); }
 });
 
-test('collector budgets count failed DeepSeek calls and Codex together across cycles and restarts', async () => {
+test.each(['deepseek-flash', 'gpt-6.2-sol'])('budgets retain earlier %s charges across cycles and restarts', async model => {
   const f = temporaryOfferStore(() => now);
   try {
-    vi.stubEnv('EXTRACTION_PROVIDER', 'auto');
-    vi.stubEnv('DEEPSEEK_API_KEY', 'fixture-only');
+    const historical = { model, ...scope, role: 'extraction', total: null, reserved_tokens: 12000,
+      input: null, output: null, currency: null, cost: null, rate_basis: null };
+    offerEvent(f.store, 'earlier', 'model', historical);
     const config = offerConfig();
     config.providers.extraction.budget.cycle.calls = 2;
     const outcomes: ModelOutcome[] = [];
@@ -110,25 +115,58 @@ test('collector budgets count failed DeepSeek calls and Codex together across cy
   } finally { f.close(); }
 });
 
-test('forced Codex does not change the shared DeepSeek/Qwen client', async () => {
+test('history and standalone price readers use the selected CLI, even with old Flash settings', async () => {
   const f = temporaryOfferStore(() => now);
   try {
-    vi.stubEnv('EXTRACTION_PROVIDER', 'codex');
+    vi.stubEnv('CODEX_OFFER_BINARY', responder(f.dir, priceReading));
     vi.stubEnv('DEEPSEEK_API_KEY', 'fixture-only');
-    const transport = vi.fn(async () => ({ status: 200, body: JSON.stringify({ model: PRICE_MODELS[0],
-      choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(extraction) } }] }) })) as unknown as OfferTransport;
+    vi.stubEnv('DEEPSEEK_MODEL', 'deepseek-flash');
+    vi.stubEnv('DEEPSEEK_OFFER_ENDPOINT', 'https://retired.example/chat/completions');
     const config = offerConfig();
-    const complete = collectorProviders(f.store, config, transport, () => {}, { binary: responder(f.dir, extraction) });
-    expect(await complete('extraction', { ...input, user: '스토케' }, scope)).toMatchObject({ model: CODEX_MODEL });
+    expect(config.providers.extraction.model).toBe('gpt-6.3-astra');
+    expect(config.providers.extraction.endpoint).toBeUndefined();
+    const transport = vi.fn();
+    const history = providerClient(f.store, config, transport);
+    expect(await history('extraction', verificationInput, scope)).toMatchObject({ model: CODEX_MODEL });
+    const usage = vi.fn();
+    const prices = priceProviders(usage, transport);
+    expect(await prices(0, verificationInput)).toMatchObject({ model: CODEX_MODEL });
+    expect(usage).toHaveBeenCalledWith(CODEX_MODEL, expect.objectContaining({ total_tokens: 45 }));
+    expect(codexEfforts(f.dir)).toEqual(Array(2).fill('model_reasoning_effort=xhigh'));
     expect(transport).not.toHaveBeenCalled();
-    expect(await providerClient(f.store, config, transport)('extraction', input, scope)).toMatchObject({ model: PRICE_MODELS[0] });
+  } finally { f.close(); }
+});
+
+test('Codex output over the role cap is rejected and still charged', async () => {
+  const f = temporaryOfferStore(() => now);
+  try {
+    const config = offerConfig();
+    config.providers.extraction.max_output_tokens = 14;
+    const observe = vi.fn();
+    const complete = collectorProviders(f.store, config, vi.fn(), observe, { binary: responder(f.dir, priceReading) });
+    await expect(complete('extraction', verificationInput, scope)).rejects.toThrow('response_incomplete');
+    expect(observe).toHaveBeenCalledWith(expect.objectContaining({ error: 'response_incomplete', attempted: true, tokens: 45 }));
+    expect(f.store.db.prepare("SELECT json_extract(data,'$.total') AS tokens FROM offer_metric_events WHERE kind='model'").get())
+      .toEqual({ tokens: 45 });
+  } finally { f.close(); }
+});
+
+test.each([null, { input_tokens: 30 }, { output_tokens: 15 }])('rejects Codex readings with incomplete usage and retains the charge (%#)', async usage => {
+  const f = temporaryOfferStore(() => now);
+  try {
+    const config = offerConfig();
+    config.providers.extraction.budget.cycle.tokens = 40_000;
+    const complete = collectorProviders(f.store, config, vi.fn(), () => {}, { binary: responder(f.dir, priceReading, usage) });
+    await expect(complete('extraction', verificationInput, scope)).rejects.toMatchObject({ code: 'response_incomplete', attempted: true });
+    await expect(complete('extraction', verificationInput, scope)).rejects.toMatchObject({ code: 'offer_provider_budget', attempted: false });
+    expect(codexEfforts(f.dir)).toHaveLength(1);
   } finally { f.close(); }
 });
 
 test.each([undefined, '600'])('provider endpoint records only a real Retry-After (%s)', async retry => {
   const f = temporaryOfferStore(() => now);
   try {
-    const endpoint = 'https://api.deepseek.com/chat/completions';
+    const endpoint = offerConfig().providers.verification.endpoint!;
     const request = vi.fn(async () => ({ status: 402, headers: retry ? { 'retry-after': retry } : {},
       cookies: [], bytes: Buffer.alloc(0), body: '', finalUrl: endpoint })) as unknown as NonNullable<Parameters<typeof offerTransport>[3]>['request'];
     const transport = offerTransport(f.store, f.dir, '', { request, addresses: async () => [{ address: '1.1.1.1', family: 4 }] });
@@ -148,13 +186,13 @@ test('both Codex price readings are accepted as versioned offer evidence', async
     const transport = vi.fn(async () => ({ status: 402, headers: {}, body: '' })) as unknown as OfferTransport;
     const complete = collectorProviders(f.store, offerConfig(), transport, () => {},
       { binary: responder(f.dir, { amount: 120000, price: { start: 0, quote: text },
-        deadline: null, orders_open: null, configuration: null, identity: null }, ['high', 'medium']) });
+        deadline: null, orders_open: null, configuration: null, identity: null }) });
     const verifier = createPriceVerifier({ collectorReaders: true, offerUrls: true, official: async () => null,
       complete: (idx, request) => complete(idx === 0 ? 'extraction' : 'verification', request, scope) });
     const evidence = await verifier(url, text, new Date(now).toISOString());
     expect(evidence).toMatchObject({ verifier: COLLECTOR_PRICE_VERIFIER, models: { offer: [CODEX_MODEL, CODEX_MODEL], official: null } });
     expect(await parsePriceEvidence(evidence, true)).toEqual(evidence);
-    expect(codexEfforts(f.dir)).toEqual(['model_reasoning_effort=high', 'model_reasoning_effort=medium']);
+    expect(codexEfforts(f.dir)).toEqual(Array(2).fill('model_reasoning_effort=xhigh'));
   } finally { f.close(); }
 });
 
@@ -162,12 +200,6 @@ const priceText = '공구가: 120,000원';
 const priceReading = { amount: 120000, price: { start: 0, quote: priceText }, deadline: null, orders_open: null,
   configuration: null, identity: null };
 const verificationInput = { system: 'Instruction', user: priceText, schema: PRICE_OUTPUT_SCHEMA };
-function deepseekTransport() {
-  return vi.fn(async () => ({ status: 200, headers: {}, body: JSON.stringify({ model: PRICE_MODELS[0],
-    usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
-    choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(priceReading) } }] }) })) as unknown as OfferTransport;
-}
-
 type ProviderReply = { status: number; body: string };
 function chainTransport(replies: Partial<Record<string, () => ProviderReply>>) {
   return vi.fn(async (...args: [string, { body?: string }]) => {
@@ -182,62 +214,43 @@ const providerSuccess = (model: string) => (): ProviderReply => ({ status: 200, 
   usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
   choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(priceReading) } }] }) });
 
-test('EXTRACTION_PROVIDER=deepseek never falls back to Codex', async () => {
+test('the historical qwen,deepseek chain selects Codex as a fresh independent verifier', async () => {
   const f = temporaryOfferStore(() => now);
   try {
-    vi.stubEnv('EXTRACTION_PROVIDER', 'deepseek');
-    vi.stubEnv('DEEPSEEK_API_KEY', 'fixture-only');
-    const transport = vi.fn(async () => ({ status: 402, headers: {}, body: '' })) as unknown as OfferTransport;
-    const outcomes: ModelOutcome[] = [];
-    const complete = collectorProviders(f.store, offerConfig(), transport, row => outcomes.push(row),
-      { binary: join(f.dir, 'codex-must-not-run') });
-    await expect(complete('extraction', { system: 'Instruction', user: '스토케' }, scope)).rejects.toThrow('offer_provider_response');
-    expect(outcomes.some(row => row.provider === CODEX_MODEL)).toBe(false);
-  } finally { f.close(); }
-});
-
-test('Qwen backoff falls back to an independent DeepSeek verification reading without Codex', async () => {
-  const f = temporaryOfferStore(() => now);
-  try {
-    vi.stubEnv('EXTRACTION_PROVIDER', 'deepseek');
-    vi.stubEnv('DEEPSEEK_API_KEY', 'fixture-only');
     vi.stubEnv('QWEN_API_KEY', '');
     vi.stubEnv('VERIFICATION_PROVIDER_CHAIN', 'qwen,deepseek');
-    const transport = deepseekTransport();
+    const transport = vi.fn();
     const outcomes: ModelOutcome[] = [];
     const complete = collectorProviders(f.store, offerConfig(), transport, row => outcomes.push(row),
-      { binary: join(f.dir, 'codex-must-not-run') });
-    expect(await complete('verification', { system: 'Instruction', user: priceText }, scope))
+      { binary: responder(f.dir, priceReading) });
+    expect(await complete('verification', verificationInput, scope))
       .toMatchObject({ model: PRICE_MODELS[0], content: JSON.stringify(priceReading) });
-    expect(transport).toHaveBeenCalledTimes(1);
+    expect(transport).not.toHaveBeenCalled();
     expect(outcomes).toEqual([
       expect.objectContaining({ role: 'verification', provider: PRICE_MODELS[1], error: 'offer_provider_unavailable', attempted: false }),
-      expect.objectContaining({ role: 'verification', provider: PRICE_MODELS[0], fallback_reason: 'qwen_unavailable', error: null, tokens: 15 }),
+      expect.objectContaining({ role: 'verification', provider: PRICE_MODELS[0], fallback_reason: 'qwen_unavailable', error: null, tokens: 45 }),
     ]);
-    expect(outcomes.some(row => row.provider === CODEX_MODEL)).toBe(false);
     // The fallback is attributed to the verification role and its budget.
     expect(f.store.db.prepare("SELECT json_extract(data,'$.role') role,json_extract(data,'$.model') model FROM offer_metric_events WHERE kind='model'").all())
       .toEqual([{ role: 'verification', model: PRICE_MODELS[0] }]);
   } finally { f.close(); }
 });
 
-test('DeepSeek verification fallback spends the verification budget, not extraction', async () => {
+test('Codex verification fallback spends only the verification budget', async () => {
   const f = temporaryOfferStore(() => now);
   try {
-    vi.stubEnv('EXTRACTION_PROVIDER', 'deepseek');
-    vi.stubEnv('DEEPSEEK_API_KEY', 'fixture-only');
     vi.stubEnv('QWEN_API_KEY', '');
     vi.stubEnv('VERIFICATION_PROVIDER_CHAIN', 'qwen,deepseek');
     const config = offerConfig();
     config.providers.verification.budget.cycle.calls = 1;
-    const transport = deepseekTransport();
-    const complete = collectorProviders(f.store, config, transport, () => {}, { binary: join(f.dir, 'codex-must-not-run') });
-    expect(await complete('verification', { system: 'Instruction', user: priceText }, scope)).toMatchObject({ model: PRICE_MODELS[0] });
-    await expect(complete('verification', { system: 'Instruction', user: priceText }, scope))
+    const transport = vi.fn();
+    const complete = collectorProviders(f.store, config, transport, () => {}, { binary: responder(f.dir, priceReading) });
+    expect(await complete('verification', verificationInput, scope)).toMatchObject({ model: PRICE_MODELS[0] });
+    await expect(complete('verification', verificationInput, scope))
       .rejects.toThrow('offer_provider_budget');
-    // Extraction keeps its own budget and still calls DeepSeek.
-    expect(await complete('extraction', { system: 'Instruction', user: priceText }, scope)).toMatchObject({ model: PRICE_MODELS[0] });
-    expect(transport).toHaveBeenCalledTimes(2);
+    expect(await complete('extraction', verificationInput, scope)).toMatchObject({ model: PRICE_MODELS[0] });
+    expect(transport).not.toHaveBeenCalled();
+    expect(codexEfforts(f.dir)).toHaveLength(2);
   } finally { f.close(); }
 });
 
@@ -245,43 +258,22 @@ test('the report labels a DeepSeek verification fallback as deepseek', () => {
   const f = temporaryOfferStore(() => now);
   try {
     const report = new OfferReport(f.dir, 'run', 'cycle');
-    report.model({ run: 'run', cycle: 'cycle', role: 'verification', provider: PRICE_MODELS[0],
+    report.model({ run: 'run', cycle: 'cycle', role: 'verification', provider: LEGACY_PRICE_MODELS[0],
       fallback_reason: 'qwen_backoff', attempted: true, error: null, tokens: 10 });
     const line = JSON.parse(readFileSync(join(f.dir, 'outcomes.jsonl'), 'utf8').trim());
     expect(line).toMatchObject({ verification_provider: 'deepseek', verification_reason: 'qwen_backoff' });
   } finally { f.close(); }
 });
 
-test('a DeepSeek verification reading is accepted in the second evidence slot', async () => {
-  const f = temporaryOfferStore(() => now);
-  try {
-    vi.stubEnv('EXTRACTION_PROVIDER', 'deepseek');
-    vi.stubEnv('DEEPSEEK_API_KEY', 'fixture-only');
-    vi.stubEnv('QWEN_API_KEY', '');
-    vi.stubEnv('VERIFICATION_PROVIDER_CHAIN', 'qwen,deepseek');
-    const complete = collectorProviders(f.store, offerConfig(), deepseekTransport(), () => {},
-      { binary: join(f.dir, 'codex-must-not-run') });
-    const verifier = createPriceVerifier({ collectorReaders: true, offerUrls: true, official: async () => null,
-      complete: (idx, request) => complete(idx === 0 ? 'extraction' : 'verification', request, scope) });
-    const evidence = await verifier(url, priceText, new Date(now).toISOString());
-    expect(evidence).toMatchObject({ verifier: COLLECTOR_PRICE_VERIFIER,
-      models: { offer: [PRICE_MODELS[0], PRICE_MODELS[0]], official: null } });
-    expect(await parsePriceEvidence(evidence, true)).toEqual(evidence);
-  } finally { f.close(); }
-});
-
 test('a Qwen verification reading is accepted in the second evidence slot', async () => {
   const f = temporaryOfferStore(() => now);
   try {
-    vi.stubEnv('EXTRACTION_PROVIDER', 'deepseek');
-    vi.stubEnv('DEEPSEEK_API_KEY', 'fixture-only');
     vi.stubEnv('QWEN_API_KEY', 'fixture-only');
     const transport = chainTransport({
-      [PRICE_MODELS[0]]: providerSuccess(PRICE_MODELS[0]),
       [PRICE_MODELS[1]]: providerSuccess(PRICE_MODELS[1]),
     });
     const complete = collectorProviders(f.store, offerConfig(), transport, () => {},
-      { binary: join(f.dir, 'codex-must-not-run') });
+      { binary: responder(f.dir, priceReading) });
     const verifier = createPriceVerifier({ collectorReaders: true, offerUrls: true, official: async () => null,
       complete: (idx, request) => complete(idx === 0 ? 'extraction' : 'verification', request, scope) });
     const evidence = await verifier(url, priceText, new Date(now).toISOString());
@@ -291,99 +283,40 @@ test('a Qwen verification reading is accepted in the second evidence slot', asyn
   } finally { f.close(); }
 });
 
-test('verification falls from Qwen to an independent DeepSeek reading and stops there', async () => {
-  const f = temporaryOfferStore(() => now);
-  try {
-    vi.stubEnv('EXTRACTION_PROVIDER', 'deepseek');
-    vi.stubEnv('DEEPSEEK_API_KEY', 'fixture-only');
-    vi.stubEnv('QWEN_API_KEY', 'fixture-only');
-    vi.stubEnv('VERIFICATION_PROVIDER_CHAIN', 'qwen,deepseek');
-    const outcomes: ModelOutcome[] = [];
-    const transport = chainTransport({
-      [PRICE_MODELS[1]]: providerFailure(402),
-      [PRICE_MODELS[0]]: providerSuccess(PRICE_MODELS[0]),
-    });
-    const complete = collectorProviders(f.store, offerConfig(), transport, row => outcomes.push(row),
-      { binary: join(f.dir, 'codex-must-not-run') });
-    expect(await complete('verification', verificationInput, scope))
-      .toMatchObject({ model: PRICE_MODELS[0] });
-    expect(transport).toHaveBeenCalledTimes(2);
-    expect(outcomes.map(row => [row.provider, row.fallback_reason, row.error])).toEqual([
-      [PRICE_MODELS[1], null, 'http_402'],
-      [PRICE_MODELS[0], 'qwen_402', null],
-    ]);
-    expect(outcomes.some(row => row.provider === CODEX_MODEL)).toBe(false);
-  } finally { f.close(); }
-});
+test.each([undefined, 'qwen,deepseek', 'qwen,deepseek,codex', 'qwen,codex,deepseek'])(
+  'Qwen failure selects a single Codex xhigh fallback (%s)', async chain => {
+    const f = temporaryOfferStore(() => now);
+    try {
+      vi.stubEnv('QWEN_API_KEY', 'fixture-only');
+      vi.stubEnv('VERIFICATION_PROVIDER_CHAIN', chain);
+      const outcomes: ModelOutcome[] = [];
+      const transport = chainTransport({ [PRICE_MODELS[1]]: providerFailure(402) });
+      const complete = collectorProviders(f.store, offerConfig(), transport, row => outcomes.push(row),
+        { binary: responder(f.dir, priceReading) });
+      expect(await complete('verification', verificationInput, scope)).toMatchObject({ model: CODEX_MODEL });
+      expect(transport).toHaveBeenCalledTimes(1);
+      expect(outcomes.map(row => [row.provider, row.fallback_reason, row.error])).toEqual([
+        [PRICE_MODELS[1], null, 'http_402'],
+        [CODEX_MODEL, 'qwen_402', null],
+      ]);
+      expect(codexEfforts(f.dir)).toEqual(['model_reasoning_effort=xhigh']);
+    } finally { f.close(); }
+  },
+);
 
-test('by default verification falls from Qwen to Codex at medium effort and stops there', async () => {
+test('a configured Codex-first chain may use Qwen if the CLI fails to spawn', async () => {
   const f = temporaryOfferStore(() => now);
   try {
-    vi.stubEnv('EXTRACTION_PROVIDER', 'deepseek');
-    vi.stubEnv('DEEPSEEK_API_KEY', 'fixture-only');
     vi.stubEnv('QWEN_API_KEY', 'fixture-only');
+    vi.stubEnv('VERIFICATION_PROVIDER_CHAIN', 'deepseek,codex,qwen');
     const outcomes: ModelOutcome[] = [];
-    // chainTransport throws on any model without a reply, so a DeepSeek call would fail the test.
-    const transport = chainTransport({ [PRICE_MODELS[1]]: providerFailure(402) });
+    const transport = chainTransport({ [PRICE_MODELS[1]]: providerSuccess(PRICE_MODELS[1]) });
     const complete = collectorProviders(f.store, offerConfig(), transport, row => outcomes.push(row),
-      { binary: responder(f.dir, priceReading, 'medium') });
-    expect(await complete('verification', verificationInput, scope))
-      .toMatchObject({ model: CODEX_MODEL });
-    expect(transport).toHaveBeenCalledTimes(1);
+      { binary: join(f.dir, 'missing') });
+    expect(await complete('verification', verificationInput, scope)).toMatchObject({ model: PRICE_MODELS[1] });
     expect(outcomes.map(row => [row.provider, row.fallback_reason, row.error])).toEqual([
-      [PRICE_MODELS[1], null, 'http_402'],
-      [CODEX_MODEL, 'qwen_402', null],
-    ]);
-    expect(codexEfforts(f.dir)).toEqual(['model_reasoning_effort=medium']);
-  } finally { f.close(); }
-});
-
-test('by default verification reaches DeepSeek when Qwen and Codex are unavailable', async () => {
-  const f = temporaryOfferStore(() => now);
-  try {
-    vi.stubEnv('EXTRACTION_PROVIDER', 'deepseek');
-    vi.stubEnv('DEEPSEEK_API_KEY', 'fixture-only');
-    vi.stubEnv('QWEN_API_KEY', 'fixture-only');
-    const outcomes: ModelOutcome[] = [];
-    const transport = chainTransport({
-      [PRICE_MODELS[1]]: providerFailure(402),
-      [PRICE_MODELS[0]]: providerSuccess(PRICE_MODELS[0]),
-    });
-    // A missing binary fails to spawn, which is a skippable Codex unavailability.
-    const complete = collectorProviders(f.store, offerConfig(), transport, row => outcomes.push(row),
-      { binary: join(f.dir, 'codex-must-not-run') });
-    expect(await complete('verification', verificationInput, scope))
-      .toMatchObject({ model: PRICE_MODELS[0] });
-    expect(transport).toHaveBeenCalledTimes(2);
-    expect(outcomes.map(row => [row.provider, row.fallback_reason, row.error])).toEqual([
-      [PRICE_MODELS[1], null, 'http_402'],
-      [CODEX_MODEL, 'qwen_402', 'codex_spawn'],
-      [PRICE_MODELS[0], 'qwen_402>codex_spawn', null],
-    ]);
-  } finally { f.close(); }
-});
-
-test('VERIFICATION_PROVIDER_CHAIN can restore the previous qwen,deepseek,codex order', async () => {
-  const f = temporaryOfferStore(() => now);
-  try {
-    vi.stubEnv('EXTRACTION_PROVIDER', 'deepseek');
-    vi.stubEnv('DEEPSEEK_API_KEY', 'fixture-only');
-    vi.stubEnv('QWEN_API_KEY', 'fixture-only');
-    vi.stubEnv('VERIFICATION_PROVIDER_CHAIN', 'qwen,deepseek,codex');
-    const outcomes: ModelOutcome[] = [];
-    const transport = chainTransport({
-      [PRICE_MODELS[1]]: providerFailure(402),
-      [PRICE_MODELS[0]]: providerFailure(402),
-    });
-    const complete = collectorProviders(f.store, offerConfig(), transport, row => outcomes.push(row),
-      { binary: responder(f.dir, priceReading, 'medium') });
-    expect(await complete('verification', verificationInput, scope))
-      .toMatchObject({ model: CODEX_MODEL });
-    expect(transport).toHaveBeenCalledTimes(2);
-    expect(outcomes.map(row => [row.provider, row.fallback_reason, row.error])).toEqual([
-      [PRICE_MODELS[1], null, 'http_402'],
-      [PRICE_MODELS[0], 'qwen_402', 'http_402'],
-      [CODEX_MODEL, 'qwen_402>deepseek_402', null],
+      [CODEX_MODEL, null, 'codex_spawn'],
+      [PRICE_MODELS[1], 'codex_spawn', null],
     ]);
   } finally { f.close(); }
 });
@@ -391,8 +324,6 @@ test('VERIFICATION_PROVIDER_CHAIN can restore the previous qwen,deepseek,codex o
 test('a successful Qwen verification calls no later reader', async () => {
   const f = temporaryOfferStore(() => now);
   try {
-    vi.stubEnv('EXTRACTION_PROVIDER', 'deepseek');
-    vi.stubEnv('DEEPSEEK_API_KEY', 'fixture-only');
     vi.stubEnv('QWEN_API_KEY', 'fixture-only');
     const outcomes: ModelOutcome[] = [];
     const transport = chainTransport({ [PRICE_MODELS[1]]: providerSuccess(PRICE_MODELS[1]) });
@@ -410,38 +341,35 @@ test('a successful Qwen verification calls no later reader', async () => {
 test('unavailable readers are not called again for later products in the same cycle', async () => {
   const f = temporaryOfferStore(() => now);
   try {
-    vi.stubEnv('EXTRACTION_PROVIDER', 'deepseek');
-    vi.stubEnv('DEEPSEEK_API_KEY', 'fixture-only');
     vi.stubEnv('QWEN_API_KEY', 'fixture-only');
     const outcomes: ModelOutcome[] = [];
     const transport = chainTransport({
       [PRICE_MODELS[1]]: providerFailure(402),
-      [PRICE_MODELS[0]]: providerSuccess(PRICE_MODELS[0]),
     });
     const complete = collectorProviders(f.store, offerConfig(), transport, row => outcomes.push(row),
       { binary: join(f.dir, 'codex-must-not-run') });
-    expect(await complete('verification', verificationInput, scope))
-      .toMatchObject({ model: PRICE_MODELS[0] });
-    expect(await complete('verification', verificationInput, scope))
-      .toMatchObject({ model: PRICE_MODELS[0] });
-    // Qwen is probed once; Codex is attempted once; DeepSeek reads both products.
-    expect(transport).toHaveBeenCalledTimes(3);
-    expect(outcomes.filter(row => row.provider === CODEX_MODEL)).toHaveLength(1);
-    expect(outcomes.filter(row => row.provider === PRICE_MODELS[0]).map(row => row.fallback_reason))
-      .toEqual(['qwen_402>codex_spawn', 'qwen_402>codex_spawn']);
+    for (let i = 0; i < 2; i++) {
+      await expect(complete('verification', verificationInput, scope)).rejects.toThrow('codex_spawn');
+    }
+    expect(transport).toHaveBeenCalledTimes(1);
+    expect(outcomes.map(row => [row.provider, row.fallback_reason, row.error])).toEqual([
+      [PRICE_MODELS[1], null, 'http_402'],
+      [CODEX_MODEL, 'qwen_402', 'codex_spawn'],
+    ]);
+    await expect(complete('verification', verificationInput, { ...scope, cycle: 'next' })).rejects.toThrow('codex_spawn');
+    expect(transport).toHaveBeenCalledTimes(2);
+    expect(outcomes).toHaveLength(4);
   } finally { f.close(); }
 });
 
 test('a successful Codex verification is called again for later products while Qwen stays skipped', async () => {
   const f = temporaryOfferStore(() => now);
   try {
-    vi.stubEnv('EXTRACTION_PROVIDER', 'deepseek');
-    vi.stubEnv('DEEPSEEK_API_KEY', 'fixture-only');
     vi.stubEnv('QWEN_API_KEY', 'fixture-only');
     const outcomes: ModelOutcome[] = [];
     const transport = chainTransport({ [PRICE_MODELS[1]]: providerFailure(402) });
     const complete = collectorProviders(f.store, offerConfig(), transport, row => outcomes.push(row),
-      { binary: responder(f.dir, priceReading, 'medium') });
+      { binary: responder(f.dir, priceReading) });
     expect(await complete('verification', verificationInput, scope))
       .toMatchObject({ model: CODEX_MODEL });
     expect(await complete('verification', verificationInput, scope))
@@ -449,7 +377,7 @@ test('a successful Codex verification is called again for later products while Q
     expect(transport).toHaveBeenCalledTimes(1);
     expect(outcomes.filter(row => row.provider === CODEX_MODEL).map(row => row.fallback_reason))
       .toEqual(['qwen_402', 'qwen_402']);
-    expect(codexEfforts(f.dir)).toEqual(['model_reasoning_effort=medium', 'model_reasoning_effort=medium']);
+    expect(codexEfforts(f.dir)).toEqual(['model_reasoning_effort=xhigh', 'model_reasoning_effort=xhigh']);
   } finally { f.close(); }
 });
 
@@ -458,10 +386,10 @@ test('the report records the actual chain reader and the skipped reasons', () =>
   try {
     const report = new OfferReport(f.dir, 'run', 'chain-cycle');
     report.model({ run: 'run', cycle: 'chain-cycle', role: 'verification', provider: CODEX_MODEL,
-      fallback_reason: 'qwen_402>deepseek_402', attempted: true, error: null, tokens: 10 });
+      fallback_reason: 'qwen_402', attempted: true, error: null, tokens: 10 });
     report.finish();
     const summary = JSON.parse(readFileSync(join(f.dir, 'cycle-audit.jsonl'), 'utf8').trim());
-    expect(summary).toMatchObject({ verification_provider: 'codex', verification_reason: 'qwen_402>deepseek_402' });
+    expect(summary).toMatchObject({ verification_provider: 'codex', verification_reason: 'qwen_402' });
   } finally { f.close(); }
 });
 
@@ -474,19 +402,19 @@ test.each(['', 'qwen,unknown', 'qwen,deepseek,deepseek', 'qwen,,codex'])('reject
   } finally { f.close(); }
 });
 
-test('VERIFICATION_CODEX_REASONING_EFFORT changes only the verification effort', async () => {
+test.each(['qwen,deepseek', 'qwen,codex'])('both independent Codex readings stay at xhigh despite a lower effort setting (%s)', async chain => {
   const f = temporaryOfferStore(() => now);
   try {
     vi.stubEnv('EXTRACTION_PROVIDER', 'auto');
     vi.stubEnv('DEEPSEEK_API_KEY', 'fixture-only');
     vi.stubEnv('QWEN_API_KEY', '');
-    vi.stubEnv('VERIFICATION_CODEX_REASONING_EFFORT', 'low');
-    const transport = vi.fn(async () => ({ status: 402, headers: {}, body: '' })) as unknown as OfferTransport;
-    const complete = collectorProviders(f.store, offerConfig(), transport, () => {},
-      { binary: responder(f.dir, extraction, ['high', 'low']) });
+    vi.stubEnv('VERIFICATION_PROVIDER_CHAIN', chain);
+    vi.stubEnv('VERIFICATION_CODEX_REASONING_EFFORT', 'medium');
+    const complete = collectorProviders(f.store, offerConfig(), vi.fn(), () => {},
+      { binary: responder(f.dir, extraction), reasoningEffort: 'low' });
     expect(await complete('extraction', { ...input, user: '스토케' }, scope)).toMatchObject({ model: CODEX_MODEL });
     expect(await complete('verification', { ...input, user: '스토케' }, scope)).toMatchObject({ model: CODEX_MODEL });
-    expect(codexEfforts(f.dir)).toEqual(['model_reasoning_effort=high', 'model_reasoning_effort=low']);
+    expect(codexEfforts(f.dir)).toEqual(['model_reasoning_effort=xhigh', 'model_reasoning_effort=xhigh']);
   } finally { f.close(); }
 });
 
@@ -499,8 +427,8 @@ test.each(['', 'turbo', 'high high'])('rejects invalid verification Codex reason
   } finally { f.close(); }
 });
 
-test('all three verification readers are valid in the second evidence slot', () => {
-  for (const model of [PRICE_MODELS[1], PRICE_MODELS[0], CODEX_MODEL]) expect(validReaderModel(1, model)).toBe(true);
+test('accepts only the actual and historical reader IDs in their original roles', () => {
+  for (const model of [PRICE_MODELS[1], LEGACY_PRICE_MODELS[0], LEGACY_CODEX_MODEL, CODEX_MODEL]) expect(validReaderModel(1, model)).toBe(true);
   expect(validReaderModel(1, 'unknown-model')).toBe(false);
   expect(validReaderModel(0, PRICE_MODELS[1])).toBe(false);
 });
@@ -510,7 +438,7 @@ test('a verification cap stops the request before transport or fallback', async 
   vi.stubEnv('AGAMAJUNG_AI_CYCLE_CALL_CAP', '0');
   const f = temporaryOfferStore(() => now);
   try {
-    const transport = deepseekTransport();
+    const transport = vi.fn();
     const observe = vi.fn();
     const complete = collectorProviders(f.store, offerConfig(), transport, observe, { binary: join(f.dir, 'codex-must-not-run') });
     await expect(complete('verification', input, scope)).rejects.toMatchObject({ code: 'offer_provider_budget', attempted: false });

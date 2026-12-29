@@ -12,8 +12,8 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { campaignDetail, historyConfigurations, modelPriceHistory, sellerCampaignPage, sellerProfile } from '../lib/deals';
 import { manageOfficialSeller } from '../lib/official-sellers';
-import { canonical, hashJson, type OfficialPolicy } from '../shared/official-seller';
-import { attestOfficialSeller, type Adapter } from '../crawler/src/history/official-verifier';
+import { canonical, hashJson, verifyAttestation, type OfficialPolicy } from '../shared/official-seller';
+import { attestOfficialSeller, officialSellerAdapters, type Adapter } from '../crawler/src/history/official-verifier';
 import { collectorSnapshot, fetchInventory, reconcileHistory } from '../crawler/src/history/reconcile';
 import { ingestVerifiedOffer, mutateVerifiedOffer } from '../lib/verified-offers';
 import { digest, PRICE_MODELS } from '../shared/deal-price-evidence';
@@ -172,7 +172,7 @@ test.each(['brand_site','brand_account'] as const)('automatically activates %s e
   const site = source_kind==='brand_site';
   const source_identity = site ? 'brand.example.com' : 'instagram:brand';
   const capturedUrl = site ? 'https://brand.example.com/dealers' : 'https://www.instagram.com/p/brand-post/';
-  const policy: OfficialPolicy = {keys:{test:key},models:{deepseek:['deepseek-flash'],qwen:['qwen4-max-preview']},
+  const policy: OfficialPolicy = {keys:{test:key},models:{codex:['gpt-6.3-astra'],qwen:['qwen4-max-preview']},
     brands:{'Test brand':{hosts:{'brand.example.com':'directory'},accounts:{'instagram:brand':'official-brand'}}}};
   const capture = {text:`공식 판매처: ${merchant}`,url:capturedUrl,captured_at:checkedAt,source_identity,
     observed_author:site ? null : source_identity,acquisition:'authorized_capture' as const};
@@ -180,14 +180,35 @@ test.each(['brand_site','brand_account'] as const)('automatically activates %s e
     relationship:'seller',source_kind,brand_binding_ref:site ? 'directory':'official-brand'} as const;
   const adapter = (model: string): Adapter => async ({claim,untrusted_source_data}) =>
     ({model,run_id:model,verdict:'affirmed',claim,passage:untrusted_source_data});
-  const adapters = {deepseek:adapter('deepseek-flash'),qwen:adapter('qwen4-max-preview')};
+  const adapters = {codex:adapter('gpt-6.3-astra'),qwen:adapter('qwen4-max-preview')};
   const signer = {key_id:'test',private_key:keypair.privateKey};
   expect(await attestOfficialSeller({...capture,text:`Thank you ${merchant}`},claim,policy,adapters,signer)).toBeNull();
   expect(await attestOfficialSeller({...capture,url:''},claim,policy,adapters,signer)).toBeNull();
-  expect(await attestOfficialSeller(capture,claim,policy,{...adapters,qwen:adapters.deepseek},signer)).toBeNull();
+  expect(await attestOfficialSeller(capture,claim,policy,{...adapters,qwen:adapters.codex},signer)).toBeNull();
   if (!site) expect(await attestOfficialSeller({...capture,observed_author:'instagram:shop'},claim,policy,adapters,signer)).toBeNull();
-  const packet = (await attestOfficialSeller(capture,claim,policy,adapters,signer))!;
-  expect(packet).toBeTruthy();
+  const inputs: string[] = [];
+  const providers = officialSellerAdapters(async (role, request) => {
+    expect(request.schema).toMatchObject({ additionalProperties: false, required: ['verdict', 'passage'] });
+    inputs.push(request.user);
+    return { model: PRICE_MODELS[role === 'extraction' ? 0 : 1], finish_reason: 'stop',
+      content: JSON.stringify({ verdict: 'affirmed', passage: JSON.parse(request.user).untrusted_source_data }),
+      usage: { prompt_tokens: 5, completion_tokens: 2, total_tokens: 7 } };
+  });
+  const packet = (await attestOfficialSeller(capture,claim,policy,providers,signer))!;
+  expect(inputs).toHaveLength(2);
+  expect(inputs[0]).toBe(inputs[1]);
+  expect(packet.envelope.results.map(r => [r.provider,r.model])).toEqual([['codex','gpt-6.3-astra'],['qwen','qwen4-max-preview']]);
+  const legacyPolicy = { ...policy, models: { deepseek: ['deepseek-flash'], qwen: policy.models.qwen } };
+  expect(await verifyAttestation(packet,legacyPolicy)).toBeNull();
+  const legacy = structuredClone(packet);
+  const { result_digest, ...original } = legacy.envelope.results[0];
+  const old = { ...original, provider: 'deepseek' as const, model: 'deepseek-flash' };
+  legacy.envelope.results[0] = { ...old, result_digest: await hashJson(old) };
+  expect(legacy.envelope.results[0].result_digest).not.toBe(result_digest);
+  legacy.digest = await hashJson(legacy.envelope);
+  legacy.signature = Buffer.from(await crypto.subtle.sign('Ed25519',keypair.privateKey,new TextEncoder().encode(canonical(legacy.envelope)))).toString('base64url');
+  expect(await verifyAttestation(legacy,legacyPolicy)).toEqual(legacy);
+  expect(await verifyAttestation(legacy,policy)).toBeNull();
   const bad = structuredClone(packet);
   bad.envelope.results[1] = {...bad.envelope.results[0]};
   bad.digest = await hashJson(bad.envelope);

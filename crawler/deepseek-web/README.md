@@ -1,6 +1,6 @@
-# DeepSeek 공개 웹 전용 수집기 (아가마중)
+# 아가마중 공구 수집기 (Linux)
 
-Instagram·Threads **로그인/팔로/스크래핑 없음**. 기존 `PoliteFetcher`(robots·호스트 deny·속도 제한)만 사용하고, DeepSeek API(`DEEPSEEK_API_KEY`, 모델 `DEEPSEEK_MODEL`)로 공개 HTML에서 공구·가격 필드를 추출한다. 키는 박스 환경변수에만 둔다.
+`deepseek-web`은 기존 실행 명령과 상태 디렉터리 이름입니다. `daemon`과 `once`는 `src/offers`에서 실행합니다. `dry-run`은 기존 공개 웹 러너에서 로컬 fixture를 읽습니다. 수집 자료와 모델 실행은 Linux에 두고 사이트에는 인증된 검증 근거만 보냅니다.
 
 ## 범위
 
@@ -12,14 +12,21 @@ Instagram·Threads **로그인/팔로/스크래핑 없음**. 기존 `PoliteFetch
 
 ### 공구 데몬의 모델 폴백
 
-`run.mjs daemon`과 `once`에서 `EXTRACTION_PROVIDER=auto`가 기본값입니다. DeepSeek가 401, 402, 403, 429, 5xx를 반환하거나 연결, 타임아웃, 서버 백오프로 호출할 수 없으면 현재 사이클의 추출을 Codex로 전환합니다. 다음 시간 단위 사이클에 DeepSeek를 다시 시도합니다. 서버가 보낸 유효한 `Retry-After`가 남아 있으면 만료될 때까지 기다립니다.
+첫 판독과 검증에는 같은 필터링 원문을 독립적으로 전달합니다. 검증 모델은 첫 판독 결과를 받지 않습니다. 두 번 모두 Codex를 쓰는 경우에도 각각 새 세션에서 실행합니다. 가격·마감일·구성·공식 정가·페이지 재확인 규칙은 그대로 적용합니다.
 
-- `EXTRACTION_PROVIDER=codex`는 추출을 Codex로 지정합니다. `EXTRACTION_PROVIDER=deepseek`는 추출을 DeepSeek로 지정하며, DeepSeek가 실패해도 Codex로 대체하지 않습니다(대체 없이 해당 호출이 실패하고 다음 사이클에 다시 시도합니다). `auto`에서만 Codex 대체가 일어납니다.
-- 두 번째(검증) 판독은 `VERIFICATION_PROVIDER_CHAIN`(기본 `qwen,codex,deepseek`) 순서로 시도합니다. Qwen을 사용할 수 없으면(백오프, 401·402·403·429·5xx, 네트워크, 타임아웃 등) Codex가, Codex도 사용할 수 없으면(실행 불가·타임아웃 등) DeepSeek가 원문 증거만으로 별도 판독합니다. 각 판독은 독립적이며 앞 판독 결과를 받지 않습니다. 가격·마감일·구성·공식 정가·페이지 재확인 규칙은 두 판독에 모두 적용됩니다.
-- 같은 사이클에서 사용 불가로 확인된 판독기는 다음 상품에서 다시 호출하지 않습니다. `fallback_reason`에는 실제 판독 전에 건너뛴 단계가 `>`로 이어지며(예: `qwen_402>codex_spawn`), `verification_provider`에는 실제로 판독한 모델이 기록됩니다.
-- 검증 대체 DeepSeek 호출은 검증 역할의 예산(`offers.json`의 `providers.verification`)으로 집계되고, 요청 파라미터는 DeepSeek 추출 프로필을 사용합니다. 운영에서 Codex 호출을 없애려면 `EXTRACTION_PROVIDER=deepseek`, `VERIFICATION_PROVIDER_CHAIN=qwen,deepseek`를 설정합니다.
-- Codex CLI는 `PATH` 또는 `CODEX_OFFER_BINARY`로 지정합니다. `gpt-6.2-sol`을 사용하며 추론 수준은 추출 역할 `high`, 검증 역할 `medium`입니다(`VERIFICATION_CODEX_REASONING_EFFORT`로 변경, 기본 `medium`). 캡처한 텍스트만 전달합니다. 검색과 셸을 비활성화하며 한 번에 한 호출을 실행합니다. 10분이 지나거나 데몬을 중지하면 자식 프로세스를 종료합니다.
-- `offers.json`의 추출·검증 프로필별 예산은 해당 역할의 HTTP 호출과 Codex 호출을 합산합니다. SQLite 사용량 기록에서는 모델별 호출·토큰을 집계합니다. 사용량 미확인 호출에는 예약 토큰을 적용합니다.
+| 환경 변수 | 기본값 | 적용 범위 |
+| --- | --- | --- |
+| `EXTRACTION_PROVIDER` | `codex` | `gpt-6.3-astra`의 추출 추론 수준은 `xhigh`로 고정합니다. 기존 `auto`와 `deepseek`도 같은 CLI를 사용합니다. |
+| `VERIFICATION_PROVIDER_CHAIN` | `qwen,codex` | Qwen이 사용 불가일 때 Codex로 다시 판독합니다. 기존 `deepseek` 항목은 `codex`로 치환하고 먼저 나온 순서대로 한 번씩만 시도합니다. |
+| `VERIFICATION_CODEX_REASONING_EFFORT` | `xhigh` | 검증용 Codex도 `xhigh`로 고정합니다. 기존 설정값 `minimal`, `low`, `medium`, `high`도 허용하지만 추론 수준은 바뀌지 않습니다. |
+| `CODEX_OFFER_BINARY` | PATH의 `codex` | 모든 수집기 Codex 호출에 적용합니다. Linux 실행 계정에 인증이 필요합니다. |
+| `QWEN_MODEL`, `QWEN_OFFER_ENDPOINT` | `qwen4-max-preview`, `offers.json`의 싱가포르 Token Plan 엔드포인트 | 공구 데몬과 판매자 이력 검증에 적용합니다. 모델 ID는 고정하며 `QWEN_API_KEY` 미설정 시 기존 Linux 키 파일을 사용합니다. |
+
+- 두 역할을 모두 Codex로 실행하려면 `EXTRACTION_PROVIDER=codex`, `VERIFICATION_PROVIDER_CHAIN=codex`로 지정합니다. 별도 가격 검증과 판매자 이력의 독립 검증기는 계속 Qwen입니다.
+- `DEEPSEEK_API_KEY`와 `DEEPSEEK_OFFER_ENDPOINT`는 사용하지 않습니다. `DEEPSEEK_MODEL`은 생략할 수 있으며 `flash`, `deepseek-flash`, `astra63`, `gpt-6.3-astra`는 모두 Astra로 연결합니다.
+- Codex는 검색과 셸을 끄고 읽기 전용으로 실행합니다. 공구 데몬은 Codex 호출을 직렬화하며 호출당 10분이 지나거나 작업이 취소되면 자식 프로세스를 종료합니다.
+- 해당 사이클에서 사용 불가로 확인된 검증기는 다음 상품에서 건너뜁니다. `fallback_reason`에 사유를, `provider`에 실제 모델 ID를 기록합니다. 원문별 검증 근거에도 각 판독의 모델 ID가 남습니다. 이전 `gpt-6.2-sol` 및 Flash 근거도 해당 형식으로 읽을 수 있습니다.
+- `offers.json`의 추출·검증 프로필별 예산은 해당 역할의 HTTP 호출과 Codex 호출을 합산합니다. SQLite 사용량 기록에서는 모델별 호출·토큰을 집계합니다. Codex 호출이 끝나면 출력 토큰 한도를 확인하며, 입력 또는 출력 토큰 수가 누락되면 판독 결과를 폐기합니다. 사용량 미확인 호출에는 예약 토큰을 적용합니다.
 - `heartbeat.json`과 `offer-heartbeat.json`에는 현재 사이클의 모델, 폴백 사유, 후보·추출·전송·등록 수와 모델 사용량이 나옵니다. `cycle-audit.jsonl`은 첫 후보 처리 시점과 사이클 종료 시점을, `outcomes.jsonl`은 개별 호출 및 판독 결과를 기록합니다. 공구 데몬 행은 `collector: "offers"`로 확인할 수 있습니다.
 
 기본 디렉터리: `DEEPSEEK_WEB_STATE_DIR` 또는 `.local/deepseek-web/`
@@ -75,9 +82,7 @@ Instagram·Threads **로그인/팔로/스크래핑 없음**. 기존 `PoliteFetch
 
 ```sh
 export PATH="$PWD/node_modules/node/bin:$PATH"
-# 박스에서: export DEEPSEEK_API_KEY=...  (이 README/저장소에 넣지 말 것)
-# 모델: export DEEPSEEK_MODEL=<박스에서 검증한 DeepSeek 모델 id>
-# (기본 프로필 deepseek-flash; 활성화 전 아래 모델 프로필 이행 절차로 호스트에서 확인)
+# Linux 실행 계정에서 Codex CLI 인증을 확인합니다.
 # 필수(once/daemon): export COLLECTOR_DB=/path/to/collector.sqlite
 
 pm2 start crawler/deepseek-web.ecosystem.config.cjs
@@ -85,10 +90,9 @@ pm2 pid agamajung-deepseek-web          # 실제 PID 확인
 pm2 logs agamajung-deepseek-web --lines 20
 
 # 1회 오프라인 검증 (네트워크·API 없음)
-DEEPSEEK_API_KEY=mock npm run deepseek-web -- dry-run
+npm run deepseek-web -- dry-run
 
 # 1회 실제 실행 (공개 GET + API — 운영자만)
-# DEEPSEEK_API_KEY는 박스에만 설정
 npm run deepseek-web -- once https://www.stokke.com/KOR/ko-kr/
 
 # 중지
@@ -122,7 +126,7 @@ Scope assumption: this repair targets **`agamajung-deepseek-web`**. Repository e
 
 `crawler/deepseek-web.ecosystem.config.cjs` runs one fork, restarts unexpected exits after **60 seconds**, and has no watch or cron restart. `min_uptime: 120000` and `max_restarts: 20` bound repeated startup failures (the uptime window must exceed the restart delay). PM2 eventually leaves persistently failing startup in `errored`; an operator must fix storage/runtime/ownership and explicitly restart it. Collection initialization and API failures remain inside the daemon and retry without process churn. SIGTERM/SIGINT cancel waits and active requests; the 60-second shutdown allowance remains.
 
-The following are **future host operations**, not actions performed by this task. Use the same dedicated Linux account, Node runtime, PM2 home and repository cwd at boot. Inject `COLLECTOR_DB`, `DEEPSEEK_API_KEY`, and optional existing model selection through the host secret mechanism. Do not print PM2 environment dumps or place credentials in config or command history. Use an absolute, private persistent state directory outside disposable checkouts:
+The following are **future host operations**, not actions performed by this task. Use the same dedicated Linux account, Node runtime, PM2 home and repository cwd at boot. Configure `COLLECTOR_DB` and the reader settings above for the Linux account. Do not print PM2 environment dumps or place credentials in config or command history. Use an absolute, private persistent state directory outside disposable checkouts:
 
 ```sh
 export DEEPSEEK_WEB_STATE_DIR=/var/lib/agamajung/deepseek-web
@@ -150,7 +154,7 @@ Recovery preserves a killed running cycle as `interrupted`, with actual end time
 
 ### Model backoff and accounting
 
-Only typed **DeepSeek model API** HTTP 402/429 triggers persisted backoff, never public-source 429. `backoff.json` holds schema, allowlisted reason/status, consecutive failure count, failure time and deadline. Delays are **1h → 2h → 4h → 6h → 6h…**, including mixed 402/429 sequences. The first qualifying error stops further model calls. The daemon stays alive, waits until the deadline, then retries automatically. `once` returns immediately during backoff without opening the collector DB or making requests. Restarting preserves the deadline.
+The legacy web runner honors previously persisted model HTTP 402/429 backoff. Public-source 429 responses remain separate. The offers runner uses the verification chain above. `backoff.json` holds schema, allowlisted reason/status, consecutive failure count, failure time and deadline. Delays are **1h → 2h → 4h → 6h → 6h…**, including mixed 402/429 sequences. The first qualifying error stops further model calls. The daemon stays alive, waits until the deadline, then retries automatically. `once` returns immediately during backoff without opening the collector DB or making requests. Restarting preserves the deadline.
 
 A successful completion response clears the sequence durably before more model work, even if later parsing/enqueueing fails. No-call policy/DB/emergency-stop/budget/empty/dedup cycles and other network/model failures neither increment nor clear it. An expired deadline with no call waits one normal interval; there is no busy loop. Current-cycle `reason` and unresolved `backoff` are separate. Corrupt or unwritable control state fails closed and retries initialization at normal cadence.
 
@@ -190,11 +194,11 @@ node --import tsx tests/helpers/deepseek-web-pm2-acceptance.mjs
 The harness tests cycle updates, real SIGKILL/new PID with the production restart delay, singleton writer reclamation after grace, persisted backoff through restart, and read-only stale status. It starts/kills only its temporary PM2 daemon and deletes only its own temporary state. Unit/child-process tests inject clocks, clients and failures, including accounting/audit crash windows; they do not prove the historical outage's cause or operational installation health. Robots/ToS, momcalendar host/subdomain/redirect stops, source registry gates, privacy, emergency stop and review/publication rules are unchanged.
 
 
-## Filtered Flash extraction and durable result reuse (Linux only)
+## Filtered Codex extraction and durable result reuse (Linux only)
 
 The Linux collector owns URL discovery, canonical identity, scope filtering, cache state and human review. These changes do not add execution to Next.js/Cloudflare, alter D1/R2 or status-sync payloads, run the scheduler/Instagram worker, or publish deals.
 
-The bounded work order is canonicalize/deduplicate → current domain/robots policy → fetch/revalidate → deterministic discovery and preparation → candidate decision → compatible result-cache lookup → current policy → budget admission on a miss → Flash → validate and checkpoint usage/result → cache promotion → idempotent review/proposal delivery. Detail URLs explicitly supplied or rediscovered are fetched again; `observed_urls`, `modeled_post_urls` and pending reviews are histories, not evidence of unchanged content. Listing cadence is retained. Budget denial leaves the miss pending while discovery and result-cache hits continue; emergency stop and scheduled model 402/429 backoff still stop work.
+The bounded work order is canonicalize/deduplicate → current domain/robots policy → fetch/revalidate → deterministic discovery and preparation → candidate decision → compatible result-cache lookup → current policy → budget admission on a miss → Codex → validate and checkpoint usage/result → cache promotion → idempotent review/proposal delivery. Detail URLs explicitly supplied or rediscovered are fetched again; `observed_urls`, `modeled_post_urls` and pending reviews are histories, not evidence of unchanged content. Listing cadence is retained. Budget denial leaves the miss pending while discovery and result-cache hits continue; emergency stop and scheduled model 402/429 backoff still stop work.
 
 ### Candidate and preparation contract
 
@@ -208,7 +212,7 @@ No whole-document matching, rendering or OCR fallback is used. Rejections have f
 
 `extraction-cache/entries/<cache_key>.json` stores bounded, versioned candidate proof, sanitized validated results, original extraction time and pending delivery information. Raw HTML and provider responses are never stored. `extraction-cache/urls/<url_contract_key>.json` records the latest observed representation, exact fetch URL, safe ETag/Last-Modified and separate revalidation time. There is no TTL/LRU eviction in this change.
 
-- `content_hash`: SHA-256 of the exact UTF-8 prepared text sent to Flash.
+- `content_hash`: SHA-256 of the exact UTF-8 prepared text sent to Codex.
 - `contract_hash`: SHA-256 of stable serialized provider/profile/parameters, immutable instructions/schema, prompt/preparation/privacy/identity/filter/validation versions, catalog and scope configuration.
 - `cache_key`: SHA-256 of stable serialized canonical final URL, content hash and contract hash.
 - `url_contract_key`: SHA-256 of canonical URL, contract hash and the fixed HTTP request representation.
@@ -221,13 +225,9 @@ Safe validators are transmitted unchanged only for a reusable result and its exa
 
 ### Model profile migration and stable prefix
 
-The checked-in `flash` profile selects provider ID `deepseek-flash`, disabled thinking, JSON-object output and an 8,192-token completion limit. `DEEPSEEK_MODEL` selects a configured profile ID, provider ID or approved alias. An unregistered override, including legacy `deepseek-chat`, fails with `deepseek_model_profile_unverified` before requests; it is never silently mapped to Flash.
+The legacy web runner uses the `astra63` profile in `config.json` with `gpt-6.3-astra`, `xhigh` and an 8,192-token completion limit. An unsupported `DEEPSEEK_MODEL` value such as `deepseek-chat` fails before any request. The cache contract includes the provider, profile, effort and JSON schema. Changing the reader invalidates cached extractions without deleting review history.
 
-Before operational activation, the operator must verify the target account/gateway's model ID and supported parameters using its provider documentation/model inventory and dashboard. Register that verified ID in `config.json` under `model.profiles` with a unique profile ID, explicit aliases, `thinking: {"type":"disabled"}` and the unchanged completion limit, then set the selector through the host environment. Keep secrets in the host secret mechanism. If an existing `deepseek-chat` override is present, replace it with a verified selector or register it only after the host confirms that exact alias serves the approved Flash profile. This implementation performs no live completion, operational restart or activation.
-
-DeepSeek's public [Chat Completions documentation](https://api-docs.deepseek.com/api/create-chat-completion/) lists `deepseek-flash` and disabled thinking. That establishes the public API contract, not account/gateway availability. Claude Code model-catalog warnings do not validate or invalidate this direct HTTP integration and require no Claude Code configuration changes here.
-
-Every request has the same immutable system instructions followed by immutable user schema/rules, canonical URL, then `untrusted_source_data` with the prepared text last. No cycle time, mutable hints, hashes or catalog dump enters the prefix. Provider [context caching](https://api-docs.deepseek.com/guides/kv_cache/) is best effort; the local result cache is what guarantees zero repeated calls after durable valid-result acknowledgement.
+Each request contains the system instructions, schema rules, canonical URL and the filtered text in `untrusted_source_data`. The local result cache prevents repeat calls after a valid result has been acknowledged. The legacy `deepseek_*` accounting fields stay readable across restarts.
 
 ### Results, recovery and review
 
@@ -249,7 +249,7 @@ The offline acceptance suite uses injected clients/responses/clocks and temporar
 ## Checked facts and weekly review
 
 All new results run the pure Linux `crawler/lib/deal-fact-check.ts` pass against the
-exact bounded `preparePage().text` supplied to Flash. Text beyond `PAGE_TEXT_LIMIT`,
+exact bounded `preparePage().text` supplied to Codex. Text beyond `PAGE_TEXT_LIMIT`,
 model quotations/notes and discovery hints cannot verify facts. Normalized, complete
 monetary tokens support safe integer KRW amounts; missing, mismatched, ambiguous or
 invalid facts become actual JSON nulls. The checker does not replace a failed amount,
@@ -331,7 +331,7 @@ owns execution of these suites and repository validation/build checks.
 
 ## Verified deal prices
 
-With `DEAL_PRICE_VERIFICATION=1`, the Linux runner verifies prices alongside metadata delivery. It captures the product region once, filters it for privacy, then sends the same bounded text independently to direct DeepSeek Flash and `qwen4-max-preview`. Price, deadline precision, and configuration must be present in the corresponding labeled source spans. The regular list price requires a separate authorized product page and two independent readings of that page. Usage settlement covers every attempted completion, including unusable output after a successful response. The workflow retains fixed outcomes and filtered evidence.
+With `DEAL_PRICE_VERIFICATION=1`, the Linux runner verifies prices alongside metadata delivery. It captures the product region once, filters it for privacy, then sends the same bounded text independently to Codex (`gpt-6.3-astra`, `xhigh`) and `qwen4-max-preview`. Price, deadline precision, and configuration must be present in the corresponding labeled source spans. The regular list price requires a separate authorized product page and two independent readings of that page. Usage settlement covers every attempted completion, including unusable output after a successful response. The workflow retains fixed outcomes and filtered evidence.
 
 An official comparison requires one matching `price_variants` entry for an enabled product page. Each entry has a variant ID, catalog ID, exact configuration and optional source-visible SKUs. The catalog supplies brand and model aliases. Selected option rows and product headings must support the configuration and the whole-item price. Match the actual product path against the manufacturer/importer registry rules and approve the `official_msrp` field for that scope and expiry. The configured standalone beech and oak Tripp Trapp variants require current registry approval before use. Authorization is checked before every comparison fetch and every redirected request. Cache reuse requires a current authorized fetch and matching approval, verifier, model IDs, and source URLs and hashes.
 
@@ -363,7 +363,7 @@ The checked-in configuration maps the standalone Stokke chairs below. The live r
 
 `offers.json`에서 `null`과 생략은 무제한, 0은 해당 범위 작업 중지입니다. `source_limits`는 기본값보다 우선합니다. 페이지 및 상품 건수는 source와 KST 시간별 cycle에 귀속됩니다. 모델 호출은 run, cycle, KST 날짜, 누적 범위에 귀속됩니다. 응답 크기, 출력 토큰, 전송 타임아웃은 개별 요청에 적용합니다.
 
-`offers.json`의 AI 예산은 추출과 검증에 **각각** 적용합니다. 같은 역할의 대체 모델 호출도 합산합니다. 기본 한도는 KST 한 시간당 60회·100만 토큰, 하루당 240회·400만 토큰입니다. 하루 탐색 3회와 수집 3회에 균등 배분하면 역할별로 실행당 평균 40회이며, 작업이 몰린 시간에는 60회까지 허용합니다. 기본 예약량 14,048토큰(입력 추정 12,000 + 최대 출력 2,048)으로 60회에 842,880토큰이 필요하므로 긴 입력에도 여유가 있습니다. 단가가 없어 금액 한도는 비워 둡니다.
+`offers.json`의 AI 예산은 추출과 검증에 **각각** 적용합니다. 같은 역할의 대체 모델 호출도 합산합니다. 기본 한도는 KST 한 시간당 60회·100만 토큰, 하루당 240회·400만 토큰입니다. 하루 탐색 3회와 수집 3회에 균등 배분하면 역할별로 실행당 평균 40회이며, 작업이 몰린 시간에는 60회까지 허용합니다. 최대 출력은 2,048토큰입니다. 입력은 12,000토큰과 프롬프트 바이트 수에 32를 더한 값 중 큰 쪽으로 예약하며, Codex는 이 비교 전에 바이트 수에 CLI용 28,000을 추가합니다. 토큰 상한에 먼저 도달하면 호출 횟수가 남아도 중단합니다. 단가가 없어 금액 한도는 비워 둡니다.
 
 환경 변수로 두 역할의 해당 한도를 함께 덮어쓸 수 있습니다. 일간 한도는 `AGAMAJUNG_AI_DAILY_CALL_CAP`과 `AGAMAJUNG_AI_DAILY_TOKEN_CAP`, 시간별 한도는 `AGAMAJUNG_AI_CYCLE_CALL_CAP`과 `AGAMAJUNG_AI_CYCLE_TOKEN_CAP`입니다. 미설정 시 파일 값을 사용합니다. 0 이상인 안전한 정수만 십진 숫자로 입력합니다. 빈 문자열, 공백, 음수, 소수 등은 설정 로드 시 `invalid_offer_config` 오류로 거부합니다.
 
@@ -389,7 +389,7 @@ Linux에서 수집과 관리 토큰을 각자의 비밀 파일에서 읽고, HTT
 
 공구 데몬은 최종 응답이 `https://09pangpang.com/post/<숫자>`인 대상 상품에 한해 본문에 공구 문구가 없어도 후보로 봅니다. 제목만 있거나 공구를 명시적으로 부정하는 글은 제외합니다. 종료·다음 주 일정과 단순 전달 글은 추출하지 않습니다. 연도 없는 일정의 기간 외 판정은 차단에만 사용하며 오픈일로 마감을 만들지 않습니다. 구매 링크는 판매 페이지 처리 시 원문을 다시 읽고 상품명·판매자·링크·종료 여부를 확인합니다.
 
-배포 후 대상 글이 관찰된 첫 완료 사이클과 이후 완료 24개 사이클에서 위 기준으로 `admission_by_source["09pangpang.com"]`의 `target_regions`, `extraction_admitted` 합계가 각각 0보다 큰지 확인합니다. `deferred_clues`와 `product_families.car_seat.extraction_attempted`도 대조합니다. `providers["deepseek-flash"].attempted` 합계가 양수여도 공식가 조사나 검증 호출이 포함될 수 있습니다. 같은 `cycle_id`의 `outcomes.jsonl`에서 `collector="offers"`, `type="model_call"`, `role="extraction"`, `provider="deepseek-flash"`, `attempted=true`, `evidence="offer"`인 호출이 한 건 이상인지 확인합니다. 진입 후 호출이 없으면 캐시 적중, 누적 상한, 호출 예약과 provider backoff를 확인합니다.
+배포 후 대상 글이 관찰된 첫 완료 사이클과 이후 완료 24개 사이클에서 위 기준으로 `admission_by_source["09pangpang.com"]`의 `target_regions`, `extraction_admitted` 합계가 각각 0보다 큰지 확인합니다. `deferred_clues`와 `product_families.car_seat.extraction_attempted`도 대조합니다. `providers["gpt-6.3-astra"].attempted` 합계가 양수여도 공식가 조사나 검증 호출이 포함될 수 있습니다. 같은 `cycle_id`의 `outcomes.jsonl`에서 `collector="offers"`, `type="model_call"`, `role="extraction"`, `provider="gpt-6.3-astra"`, `attempted=true`, `evidence="offer"`인 호출이 한 건 이상인지 확인합니다. 진입 후 호출이 없으면 캐시 적중, 누적 상한, 호출 예약과 provider backoff를 확인합니다.
 
 #### 09pangpang 분류명 전용 제목 거르기
 

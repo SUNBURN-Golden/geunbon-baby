@@ -223,7 +223,7 @@ export function crawlerAdapter(run: Command, workspace: string, stateRoot: strin
     try { values = readEnv(); }
     catch { throw new DeployError('crawler_env_unavailable'); }
     const db = values.COLLECTOR_DB, raw = values.COLLECTOR_RAW_DIR, deep = values.DEEPSEEK_WEB_STATE_DIR;
-    if (!db || !raw || !deep || !values.DEEPSEEK_API_KEY ||
+    if (!db || !raw || !deep ||
       (values.COLLECTOR_INTAKE_TOKEN?.length ?? 0) < 24 || (values.COLLECTOR_REVIEW_TOKEN?.length ?? 0) < 24 ||
       values.COLLECTOR_INTAKE_TOKEN === values.COLLECTOR_REVIEW_TOKEN ||
       !/^chrome-extension:\/\/[a-p]{32}$/.test(values.COLLECTOR_EXTENSION_ORIGIN ?? '')) throw new DeployError('crawler_env_incomplete');
