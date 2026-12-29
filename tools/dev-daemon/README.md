@@ -4,7 +4,7 @@ Linux, Node.js 22+, TypeScript via the repo's existing `tsx`; no new npm depende
 
 ## Run
 
-Run `npm ci` first. The box needs authenticated `git`, `gh`, `codex`, `claude`, `/home/box/.local/bin/devin`, util-linux `flock`, and `bwrap` (Bubblewrap, for read-only Devin reviews). Configure Git author identity and GitHub push/PR/merge access beforehand. Keep credentials in existing profiles/environment, never task files or this repo. Claude uses `/home/box/.claude-fable`; GLM uses the normal Claude profile with `CLAUDE_CONFIG_DIR` removed.
+Run `npm ci` first. The box needs authenticated `git`, `gh`, `codex`, `claude` (for GLM generation), `/home/box/.local/bin/devin`, util-linux `flock`, and `bwrap` (Bubblewrap, for read-only Devin sessions). Configure Git author identity and GitHub push/PR/merge access beforehand. Keep credentials in existing profiles or the environment, never task files or this repo.
 
 ```sh
 npm run dev-daemon -- --help
@@ -56,31 +56,35 @@ Preparation runs under the queue lock. External Git operations and GitHub PR cre
 
 IDs live in [models.json](models.json). Startup requires all eleven entries, including `glm-review` with provider `zai-api` and `astra63` with provider `codex` and ID `gpt-6.3-astra`. Check any `DEV_DAEMON_MODELS` override before switching. It selects definitions only. [stages.ts](stages.ts) controls order and effort.
 
- `gpt-6-astra` and `gpt-6.1-sol` were found in the local Codex model cache; Sol was also user verified. `claude --help` advertises `fable`, `opus` and `sonnet`. The clearly named `opus55` slot uses `opus`, whose exact version is provider-controlled; pin a full ID there if necessary. GLM's `default` entry omits `--model` to use the Z.ai profile; an explicit ID is also supported. Discovery and offline tests make no inference calls.
+Every model stage starts with `astra63` at `max` effort. No chain invokes Neon (`agy`) or a Claude model. The `glm` generation fallback uses the `claude` CLI with `CLAUDE_CONFIG_DIR` removed. Its `default` entry omits `--model` to use the normal Z.ai profile. The separate `glm-review` fallback calls Z.ai directly.
 
 | Stage | Fallback chain |
 | --- | --- |
-| Design / Design revise | Astra 6.3 medium → Opus 5.5 slot medium → Astra 6 high → GLM → swe-2 |
-| Design review | Neon medium → GLM 5.3 → DeepSeek Flash high |
-| Build | Astra 6.3 medium → Sol 6.1 high → Sonnet high → GLM → swe-2 |
-| Build review | Neon medium → GLM 5.3 → DeepSeek Flash high |
-| Review fix | Astra 6.3 medium → Sol 6.1 high → Sonnet high → GLM → swe-2 |
-| Re-review | Neon medium → GLM 5.3 → DeepSeek Flash high |
-| Blueprint audit | Astra 6.3 medium → Fable medium → Astra 6 high → GLM → swe-2 |
+| Design / Design revise | Astra 6.3 max → Astra 6 high → GLM → swe-2 |
+| Design review | Astra 6.3 max → GLM 5.3 → DeepSeek Flash high |
+| Build | Astra 6.3 max → Sol 6.1 high → GLM → swe-2 |
+| Build review | Astra 6.3 max → GLM 5.3 → DeepSeek Flash high |
+| Review fix | Astra 6.3 max → Sol 6.1 high → GLM → swe-2 |
+| Re-review | Astra 6.3 max → GLM 5.3 → DeepSeek Flash high |
+| Blueprint audit | Astra 6.3 max → Astra 6 high → GLM → swe-2 |
 
-### Headless review and incident notes
+### Read-only reviews
 
-PR #154 (`1c3f18f57c64d817425b74b53cb87602dfef5142`, based on `a6f73f80`) ported the Neon transport, DeepSeek adapter and review choices from the dirty `daemon-wt` checkout. It retained main's generation chains, strict parser, clarification checkpoints and publication gates. This update prepends the local Astra 6.3 preference to each generation chain while retaining all four #154 fallbacks. Keep #154's reviewers, queue and worktree protections. Leave the single-model chains, permissive verdict tests (including PASS, quotes, fences and JSON) and historical Qwen/Sol copies in the backup.
+Design review, build review and re-review each start a fresh Codex session with `-c model_reasoning_effort=max`, `-s read-only`, `-c 'approval_policy="never"'` and `--ephemeral`. Codex receives the workspace prompt on stdin and can inspect the worktree directly, including changes omitted from the bounded diff. Only the file written by `--output-last-message` supplies its verdict. A missing or empty file never lets an echoed prompt or tool transcript decide the review.
 
-The December 22–23 failures included headless denials of both `command` and `read_file`. The old prompt required workspace inspection. These two reviewers now evaluate only supplied evidence. The daemon supplies requirements, blueprint and design, then adds the implementation and verification summary and changes for build review. Re-review adds prior findings and fix results. Reviewers must request changes for missing evidence. The daemon also rejects approval when required sections are empty or collection is incomplete. Verification details within free-form summaries still require reviewer judgment. The daemon runs its own validation after approval.
+GLM 5.3 and DeepSeek Flash can review only the evidence supplied by the daemon. This includes requirements, blueprint and design. Build review adds the implementation and verification summary and changes. Re-review adds prior findings and fix results. The daemon rejects approval from either API if required sections are empty or evidence collection is incomplete. The daemon runs its own validation after build approval.
 
-Neon requires authenticated `/home/box/.local/bin/agy`. It runs `gemini-4-neon-medium` in plan mode without a permission bypass. Only the last successful-status result is eligible, and a failed final result invalidates earlier successes. Permission denial, delivery failure and nonzero exit advance to the next provider. Stream events and stderr cannot supply verdicts. The synthetic denial fixtures test the prompt contract offline. Live model behavior remains unverified.
+### Historical headless review incidents
+
+PR #154 (`1c3f18f57c64d817425b74b53cb87602dfef5142`, based on `a6f73f80`) ported the Neon transport, DeepSeek adapter and review choices from the dirty `daemon-wt` checkout. The December 22–23 failures included headless denials of both `command` and `read_file` when the old prompt required workspace inspection.
 
 In the incident adapter, `alias_only` implied HTTP 200, an allowed alias without a version field, a nonempty assistant message, no tool calls and a `stop` finish. The parser found no usable verdict and the operational chain had no clarification step. Explicit `length` termination was excluded. The historical status log cannot distinguish omitted declarations from formatting errors. The old generic prompt block also cannot identify which input check failed. Large single arguments risk Linux `E2BIG`. The inspected operational runner already used stdin, so the exact historical invocation is uncertain.
 
-On December 25 at 22:32 KST, task `20261225-03-dev-daemon-stale-pre154-local-mods-6f5bc0d3` failed during design review. The old `prompts.ts` asked for repository inspection. In the two `00018-design-review` logs Neon attempted to read `daemon-wt/package.json` and headless mode auto-denied `read_file`. DeepSeek then reported `invalid answer`. Both exited 1 with empty usable answers. That adapter rejected a non-stop finish, wrong role, tool calls or invalid/empty content under the same label. The logs cannot identify which check failed. This differs from a valid response without a verdict. The old fallback skipped clarification entirely. #154 supplies evidence through `daemon.ts` and `review-context.ts`, isolates Neon results in `runner.ts` and checkpoints one same-model clarification for eligible ambiguous answers in `fallback.ts`. Invalid API responses and denied tool calls cannot approve a review. Keep plan mode and existing permission boundaries.
+On December 25 at 22:32 KST, task `20261225-03-dev-daemon-stale-pre154-local-mods-6f5bc0d3` failed during design review. The old `prompts.ts` asked for repository inspection. In the two `00018-design-review` logs Neon attempted to read `daemon-wt/package.json` and headless mode auto-denied `read_file`. DeepSeek then reported `invalid answer`. Both exited 1 with empty usable answers. That adapter rejected a non-stop finish, wrong role, tool calls or invalid/empty content under the same label. The logs cannot identify which check failed. This differs from a valid response without a verdict. The old fallback skipped clarification entirely. #154 supplied evidence through `daemon.ts` and `review-context.ts`, isolated Neon results in `runner.ts` and checkpointed one same-model clarification for eligible ambiguous answers in `fallback.ts`.
 
 The December 26 22:16 KST inspection still found PID 4039411 in `daemon-wt` at `cdf1529` despite `origin/main` reaching #154. Recheck the actual process at handoff. Updating the site runtime does not update this daemon.
+
+### Review API configuration
 
 GLM 5.3 review uses `ZAI_CODING_PLAN_API_KEY` for direct HTTPS requests to Z.ai. It shares DeepSeek's read-only, prompt size and sensitive input checks. Only assistant content supplies the verdict. The Coding Plan uses no local USD budget. Generation continues to use the normal GLM profile.
 
@@ -92,17 +96,18 @@ API logs record status, phase, byte counts, model verification, finish and verdi
 
 Designs are text saved in status. Design `CHANGES` triggers exactly one revision using the design chain. Build review is a separate read-only session. Reviews require an explicit uppercase `VERDICT: APPROVE` or `VERDICT: CHANGES` as the final nonblank answer line. Only the decision token may have paired `*`, `**` or a single backtick code span. Whole-line wrapping, trailing prose, alternatives and malformed top-level declarations are rejected; fenced, quoted and indented code is never a decision. Earlier eligible decisions must agree (identical repetitions are accepted). CRLF and ANSI colors are normalized without removing Markdown context. An original valid build `CHANGES` triggers at most two fix/re-review pairs; remaining changes fail the task.
 
-Designs, reviews and audits run read-only. Claude is restricted to Read/Grep/Glob, Codex uses its read-only sandbox, and Devin uses auto permissions plus read-only mounts of the repo, shared Git directory, queue and worktree. A before/after fingerprint also checks HEAD, tracked changes and untracked files. All invocations start fresh sessions. Codex's final-answer file separates actual review verdicts from echoed prompts/tool transcripts; missing/empty files never use transcript verdicts. Print-mode reviews prefer a valid stdout verdict, then permit combined stdout/stderr answers for Devin compatibility. Conflicting decisions or malformed declarations in either stream require clarification. Recognizable prompt echoes and provider diagnostics are excluded from answers; diagnostics and both redacted streams remain available independently (`.log.stdout` and `.log.stderr` artifacts for print-mode invocations, plus the merged `.log`). Selected answer sources are checkpointed with attempts and included in archive summaries. Historical merged fixtures explicitly retain stream-unknown provenance.
+Designs, reviews and audits run read-only. Codex uses its read-only sandbox. For design and audit fallbacks, the `claude` CLI limits GLM to Read/Grep/Glob and Devin uses auto permissions plus read-only mounts of the repo, shared Git directory, queue and worktree. A before/after fingerprint checks HEAD, tracked changes and untracked files. All invocations start fresh sessions.
 
-Prompts never enter argv or environment variables, even for short tasks:
+The daemon records the answer source with each review attempt and in archive summaries. Codex reviews use `final-answer-file` and API reviews use `api-message`. Print-mode invocations retain separate redacted `.log.stdout` and `.log.stderr` files alongside the merged `.log`. Historical fixtures with merged streams retain the `stream-unknown` label.
+
+The runner keeps prompts out of argv and environment variables, even for short tasks.
 
 | Provider | Input |
 | --- | --- |
-| Neon | One stream-json user event on stdin, stream-json output |
+| Codex | `exec … -` with the complete UTF-8 prompt on stdin |
 | GLM 5.3 review | Z.ai Coding Plan HTTPS chat completions request |
 | DeepSeek Flash | HTTPS chat completions request with high reasoning effort |
-| Claude / GLM | `-p` with the complete UTF-8 prompt on stdin |
-| Codex | `exec … -` with the complete UTF-8 prompt on stdin |
+| GLM generation | `claude -p` with the complete UTF-8 prompt on stdin |
 | Devin | `-p --prompt-file <path>` |
 
 The runner pipes stdin only for input commands, flushes the body with backpressure support, and sends EOF. Other commands retain ignored stdin (`/dev/null`). Failed writes/early closure fail the invocation while retaining stderr for quota detection and fallback; every fallback receives a fresh, complete prompt. Input bodies are not separately logged. Devin prompt files live under the OS temporary directory (`dev-daemon-prompt-*/prompt.txt`), visible through the existing bwrap root bind mount, with directory mode 0700 and file mode 0600. They are removed in `finally` on success, failure, timeout and normal daemon interruption. SIGKILL, machine failure or a crash can leave these private files behind; after stopping the daemon, remove stale directories owned by its user.
@@ -159,15 +164,15 @@ Stop PM2 before manually recovering work or editing state. Inspect `status.json`
 ## Offline verification
 
 ```sh
-npx vitest run --config tools/dev-daemon/vitest.config.ts
 npx vitest run tests/dev-daemon-*.test.ts
-npm run lint
+npx vitest run --config tools/dev-daemon/vitest.config.ts tools/dev-daemon/prepare-worktree.test.ts
 npm run typecheck
+npm run lint
 npm test
 npm run build
 ```
 
-Run these checks under Node 22 in both the task checkout and the proposed runtime. The generation tests check Astra 6.3's ID, medium effort, stdin and read-only sandbox, short-circuit success, fallback to Opus/Sol/Fable, all-five quota pause, mixed exhaustion and same-task restart with the next inbox item untouched. Keep the synthetic four-choice review tests separate.
+Run these checks under Node 22 in both the task checkout and the proposed runtime. The tests check Astra 6.3 at max effort, stdin delivery, stage permissions and the exact fallback order. They cover quota pauses across all four generation choices, read-only review verdicts from the Codex final-answer file, and incomplete evidence handling for both API fallbacks.
 
 The separate configuration above is **required** when validating preparation changes: root `npm test` collects only `tests/**/*.test.ts` and does not include `tools/dev-daemon/prepare-worktree.test.ts`. The new suite uses temporary local origin/clone repositories and real Git commands, with `gh`, npm and model calls mocked, and shares `tests/setup.ts` network blocking. It covers absent branches (no preparation `gh`), unique stale commit preservation, occupied/locked/missing/main worktrees, PRs to any base, lookup/parsing/Git/fetch failures, stale-name collisions/exhaustion, state changes before rename/add, failed creation, interruption/restart, existing worktree ownership, audits, redacted logs/summaries and failed checkpoint/archival behavior. It never touches the live repository or queue and adds no dependencies.
 

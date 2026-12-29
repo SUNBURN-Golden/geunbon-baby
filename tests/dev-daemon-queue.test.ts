@@ -518,7 +518,9 @@ describe('durable review stage integration', () => {
     expect(f.daemon.state.active?.stage).toBe('failed');
     expect(f.daemon.state.active?.round).toBe(0);
     const clarifications = f.calls.filter(c => c.log.includes(`-${stage}-`) && c.log.includes('clarification'));
-    expect(clarifications.map(c => c.bin)).toEqual(['/home/box/.local/bin/agy', 'zai-api', 'deepseek-api']);
+    expect(clarifications.map(c => c.bin)).toEqual(['codex', 'zai-api', 'deepseek-api']);
+    expect(clarifications[0].args).toContain('model_reasoning_effort=max');
+    expect(clarifications[0].args).toContain('read-only');
     expect(f.calls.some(c => c.bin === 'gh' || c.args.includes('commit') || (c.bin === 'npm' && c.log.includes('check-')))).toBe(false);
   });
   it('clarification-only CHANGES fails without consuming a fix/revision round', async () => {
@@ -531,7 +533,8 @@ describe('durable review stage integration', () => {
     expect(f.calls.some(c => c.log.includes('-review-fix-'))).toBe(false);
   });
   it.each([false, true])('reuses completed review only with unchanged content (changed=%s)', async changed => {
-    const f = await fixture({ answers: { 'build-review': changed ? ['VERDICT: APPROVE', 'VERDICT: CHANGES'] : ['VERDICT: APPROVE'] } });
+    const approval = { ...ok('VERDICT: APPROVE'), stdout: 'VERDICT: CHANGES' };
+    const f = await fixture({ answers: { 'build-review': changed ? [approval, 'VERDICT: CHANGES'] : [approval] } });
     await enqueue(f.queue);
     await until(f.daemon, () => f.daemon.state.active?.stage === 'build-review');
     const task = f.daemon.state.active!;
@@ -543,7 +546,9 @@ describe('durable review stage integration', () => {
     await expect(f.daemon.tick()).rejects.toThrow('Daemon stopping');
     const before = (await f.queue.load()).active!;
     expect(before.stage).toBe('build-review');
-    expect(before.reviewProgress?.attempts[0].original.status).toBe('completed');
+    expect(before.reviewProgress?.attempts[0].original).toMatchObject({
+      status: 'completed', answerSource: 'final-answer-file', outcome: 'APPROVE',
+    });
     if (changed) await writeFile(join(task.worktree, 'file.ts'), 'Changed after review');
     f.queue.save = save;
     const restarted = new Daemon(f.daemonOptions); await restarted.init(); await restarted.tick();
@@ -569,7 +574,8 @@ describe('durable review stage integration', () => {
     expect(restarted.state.active?.stage).toBe('validate');
     const invocations = f.calls.filter(c => /-build-review-\d+-\d+-/.test(c.log));
     expect(invocations).toHaveLength(2);
-    expect(invocations[0].args).toContain('gemini-4-neon-medium');
+    expect(invocations[0].bin).toBe('codex');
+    expect(invocations[0].args).toContain('gpt-6.3-astra');
     expect(invocations[1].bin).toBe('zai-api');
     expect(restarted.state.active?.reviewProgress?.attempts[0].clarification?.outcome).toContain('consumed');
     expect(new Set(invocations.map(c => c.log)).size).toBe(2);
@@ -624,13 +630,17 @@ describe('empty task archival', () => {
   });
 });
 
-it.each(['large patch', 'missing summary'])('blocks even explicit approval on incomplete evidence (%s)', async reason => {
-  const f = await fixture();
+it.each(['large patch', 'missing summary'])('blocks API fallback approvals on incomplete evidence (%s)', async reason => {
+  const f = await fixture({ answers: {
+    'build-review': [{ code: 1, output: 'Codex failed', answer: '' }, 'VERDICT: APPROVE', 'VERDICT: APPROVE'],
+  } });
   await enqueue(f.queue);
   await until(f.daemon, () => f.daemon.state.active?.stage === 'build-review');
   if (reason === 'large patch') f.setDiff('한😀'.repeat(50000));
   else delete f.daemon.state.active!.outputs.build;
   await f.daemon.tick();
   expect(f.daemon.state.active).toMatchObject({ stage: 'failed', summary: expect.stringContaining('context_incomplete') });
+  expect(f.daemon.state.active?.reviewProgress?.attempts.map(a => a.original.outcome))
+    .toEqual(['exit 1', 'context_incomplete', 'context_incomplete']);
   expect(f.calls.some(c => c.log.includes('check-lint'))).toBe(false);
 });

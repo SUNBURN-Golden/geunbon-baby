@@ -96,7 +96,7 @@ it.each([
   expect(await run()).toMatchObject({ code: 1, answer: '', output: expect.stringContaining('invalid_answer') });
 });
 
-it('uses the evidence for GLM after Neon fails and records approval without calling DeepSeek', async () => {
+it('uses the evidence for GLM after Codex fails and records approval without calling DeepSeek', async () => {
   const evidence = { prompt: 'Complete review evidence', complete: true };
   const progress: ReviewProgress = { key: 'test', cycle: 0, attempts: [] };
   const execute = vi.fn(async (cmd: Command) => {
@@ -107,7 +107,8 @@ it('uses the evidence for GLM after Neon fails and records approval without call
     config: models, choices: chains['build-review']!, prompt: 'Generic prompt', cwd: dir,
     logPath: () => log, readOnly: true, execute, review: { evidence, progress, save: async () => {} },
   });
-  expect(execute.mock.calls.map(([cmd]) => cmd.bin)).toEqual(['/home/box/.local/bin/agy', 'zai-api']);
+  expect(execute.mock.calls.map(([cmd]) => cmd.bin)).toEqual(['codex', 'zai-api']);
+  expect(execute.mock.calls[0][0].input).toEqual({ transport: 'stdin', text: 'Generic prompt' });
   expect(JSON.parse(String(request.mock.calls[0][1]?.body)).messages).toEqual([{ role: 'user', content: evidence.prompt }]);
   expect(result).toEqual({ kind: 'success', decision: 'APPROVE', answer: message.content, answerSource: 'api-message' });
   expect(progress.attempts[1].original).toMatchObject({
