@@ -2,17 +2,14 @@
   "profile_id": "deepseek-web",
   "profile_version": 1,
   "model": {
-    "provider": "deepseek",
-    "default_model": "deepseek-flash",
-    "reasoning_note": "Operator must verify provider ID on the target host before activation. Legacy deepseek-chat is not a Flash alias.",
+    "provider": "codex",
+    "default_model": "gpt-6.3-astra",
     "profiles": [
       {
-        "id": "flash",
-        "provider_model": "deepseek-flash",
-        "aliases": [],
-        "thinking": {
-          "type": "disabled"
-        },
+        "id": "astra63",
+        "provider_model": "gpt-6.3-astra",
+        "aliases": ["flash", "deepseek-flash"],
+        "reasoning_effort": "xhigh",
         "max_completion_tokens": 8192
       }
     ]

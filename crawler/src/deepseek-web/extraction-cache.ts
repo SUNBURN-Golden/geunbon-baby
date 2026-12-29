@@ -6,7 +6,7 @@ import { safeEtag, safeModified } from '../agamajung/http-validators';
 import { atomicState, readState, safePath } from './atomic-state';
 import { sha256, PREPARATION_VERSION } from './page-content';
 import { CANDIDATE_FILTER_VERSION, type CandidateDecision } from './candidate-filter';
-import { PROMPT_VERSION, SYSTEM_INSTRUCTIONS, OUTPUT_SCHEMA, VALIDATION_VERSION, validateLegacyExtraction, validateCheckedExtraction, isCheckedExtraction } from './extract';
+import { PROMPT_VERSION, SYSTEM_INSTRUCTIONS, OUTPUT_SCHEMA, EXTRACTION_SCHEMA, VALIDATION_VERSION, validateLegacyExtraction, validateCheckedExtraction, isCheckedExtraction } from './extract';
 import type { GeunbonCatalog } from './catalog';
 import { BUNDLE_ITEMS_VERSION, type DeepSeekWebConfig, type GongguExtraction, type ModelProfile, type ParserFixProposal } from './types';
 import { REQUEST_REPRESENTATION } from '../../lib/external/fetch';
@@ -14,7 +14,7 @@ export const CACHE_VERSION = 2;
 export { stableSerialize, cacheKey } from './cache-identity';
 import { stableSerialize, cacheKey } from './cache-identity';
 export function contractHash(config: DeepSeekWebConfig, catalog: GeunbonCatalog, profile: ModelProfile) {
-  return sha256(stableSerialize({ provider: config.model.provider, profile, response_format: 'json_object', system: SYSTEM_INSTRUCTIONS, schema: OUTPUT_SCHEMA,
+  return sha256(stableSerialize({ provider: config.model.provider, profile, response_format: EXTRACTION_SCHEMA, system: SYSTEM_INSTRUCTIONS, schema: OUTPUT_SCHEMA,
     prompt: PROMPT_VERSION, preparation: PREPARATION_VERSION, privacy: PRIVACY_VERSION, identity: URL_IDENTITY_VERSION,
     filter: CANDIDATE_FILTER_VERSION, catalog, scope: config.scope_categories, validation: VALIDATION_VERSION, fact_check: FACT_CHECK_VERSION, checked_schema: CHECKED_SCHEMA_VERSION, interpretation: INTERPRETATION_POLICY,
     item_check: ITEM_FACT_VERSION, bundle_schema: BUNDLE_ITEMS_VERSION }));

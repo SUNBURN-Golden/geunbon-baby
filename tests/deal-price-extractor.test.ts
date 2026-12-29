@@ -5,7 +5,7 @@ import { expect, test, vi } from 'vitest';
 import { createPriceVerifier, productText, type PriceCompletion } from '../crawler/src/deal-prices/verify';
 import { backfillApi, runPriceBackfill, type BackfillApi } from '../crawler/src/deal-prices/backfill';
 import { collectThreadsPost, fetchThreadsPost } from '../crawler/src/deal-prices/threads';
-import { assessPriceEvidence, digest, metadataStart, offerDeadlinePrecision, parsePriceEvidence, PRICE_MODELS, PRICE_VERIFIER,
+import { assessPriceEvidence, digest, metadataStart, offerDeadlinePrecision, parsePriceEvidence, LEGACY_PRICE_MODELS, PRICE_MODELS, PRICE_VERIFIER,
   readRetailConfiguration, type Configuration, type PriceEvidence, type Reading } from '../shared/deal-price-evidence';
 import { checkedAt, endsAt, exampleEvidence, mockReading, offerHtml, officialHtml, officialUrl, officialScope } from './helpers/verified-deal-prices';
 import { preparePage } from '../crawler/src/deepseek-web/page-content';
@@ -54,6 +54,21 @@ test('both blind providers receive byte-identical privacy-filtered HTML captures
   expect(await verify(offer, source, at, evidence)).toEqual(evidence);
   expect(complete).toHaveBeenCalledTimes(4);
   expect(official).toHaveBeenCalledTimes(2);
+});
+
+test('historical Flash evidence stays valid but is never relabeled as a new Astra reading', async () => {
+  const source = productText(offerHtml, offer);
+  const prior = await setup().verify(offer, source, at);
+  const legacy = { ...prior, verifier: PRICE_VERIFIER, models: LEGACY_PRICE_MODELS } as const;
+  expect(await parsePriceEvidence(legacy)).toEqual(legacy);
+  expect(await parsePriceEvidence({ ...legacy, models: ['unknown', PRICE_MODELS[1]] })).toBeNull();
+  expect(await parsePriceEvidence({ ...legacy, models: [PRICE_MODELS[0], PRICE_MODELS[0]] })).toBeNull();
+  const { verify, complete } = setup();
+  const current = await verify(offer, source, at, legacy);
+  expect(complete.mock.calls.map(([reader]) => reader)).toEqual([0, 1, 0, 1]);
+  expect(current.models).toEqual(['gpt-6.3-astra', 'qwen4-max-preview']);
+  expect(await parsePriceEvidence(current)).toEqual(current);
+  expect(assessPriceEvidence(current).outcome).toBe('verified');
 });
 
 test.each([

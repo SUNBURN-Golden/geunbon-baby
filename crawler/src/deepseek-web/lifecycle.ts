@@ -5,7 +5,8 @@ import { join, resolve } from 'node:path';
 import { atomicState } from './atomic-state';
 import { backoffDelay, backoffView, failBackoff, readBackoff, saveBackoff, type BackoffState } from './backoff';
 import { beginCycle, cycleHold, cycleSettle, finalizeCycle, flushPendingAudit } from './budget-cycle';
-import { createDeepSeekClient, DeepSeekHttpError, usageFrom } from './client';
+import { codexClient } from '../offers/codex';
+import { fixtureClient, DeepSeekHttpError, usageFrom } from './client';
 import { cycleInterval, loadDeepSeekWebConfig, stateDir, modelProfile } from './config';
 import { assertDomainPolicyReadable, isGlobalEmergencyStop } from './domain-policy';
 import { kst, readHeartbeat, validHeartbeat, writeHeartbeat } from './heartbeat';
@@ -35,7 +36,7 @@ export function initialReport(mode: RunReport['mode'], now: number): RunReport {
 export type CycleContext = {
   dir: string; config: DeepSeekWebConfig; memory: RunMemory; report: RunReport;
   client: DeepSeekClient; store?: CollectorStore; checkpoint: () => Promise<void>;
-  complete: (input: { system: string; user: string }, reserve: number, acknowledge?: (completion: Awaited<ReturnType<DeepSeekClient['complete']>>) => PendingResult, provider?: DeepSeekClient, providerKind?: 'deepseek' | 'qwen') => ReturnType<DeepSeekClient['complete']>;
+  complete: (input: Parameters<DeepSeekClient['complete']>[0], reserve: number, acknowledge?: (completion: Awaited<ReturnType<DeepSeekClient['complete']>>) => PendingResult, provider?: DeepSeekClient, providerKind?: 'codex' | 'qwen') => ReturnType<DeepSeekClient['complete']>;
 };
 async function publishTerminal(dir: string, report: RunReport, now: number) {
   await writeHeartbeat(dir, report, 0, now);
@@ -169,13 +170,14 @@ export async function cycleLifecycle(options: RunnerOptions, execute: (ctx: Cycl
       await saveMemory(dir, memory!);
     };
     await checkpoint();
-    const client = options.client ?? createDeepSeekClient({ apiKey: options.mode === 'dry_run' ? 'mock' : process.env.DEEPSEEK_API_KEY ?? '', model: report.model, thinking: profile.thinking, maxCompletionTokens: config.budget.max_completion_tokens, fetchImpl: options.fetchImpl, fixturePath: process.env.DEEPSEEK_WEB_FIXTURE });
+    const client = options.client ?? (options.mode === 'dry_run' ? fixtureClient(process.env.DEEPSEEK_WEB_FIXTURE) :
+      { complete: codexClient({ reasoningEffort: profile.reasoning_effort, maxOutputTokens: profile.max_completion_tokens }) });
     const ctx: CycleContext = { dir, config, memory, report, store, client, checkpoint,
-      async complete(input, reserve, acknowledge, provider = client, providerKind = 'deepseek') {
+      async complete(input, reserve, acknowledge, provider = client, providerKind = 'codex') {
         options.signal?.throwIfAborted();
         if (memory!.pending_result) throw new Error('pending_result_unavailable');
-        const deepseek = providerKind === 'deepseek';
-        if (deepseek && backoff && Date.parse(backoff.next_attempt_at) > now()) throw new DeepSeekHttpError(backoff.status);
+        const primary = providerKind === 'codex';
+        if (primary && backoff && Date.parse(backoff.next_attempt_at) > now()) throw new DeepSeekHttpError(backoff.status);
         const priorHit = report.deepseek_prompt_cache_hit_tokens, priorMiss = report.deepseek_prompt_cache_miss_tokens, priorCompletion = report.deepseek_completion_tokens;
         cycleHold(memory!, reserve);
         report.deepseek_calls_attempted++;
@@ -187,7 +189,7 @@ export async function cycleLifecycle(options: RunnerOptions, execute: (ctx: Cycl
         let completion;
         try { completion = await provider.complete({ ...input, signal: options.signal }); }
         catch (error) {
-          if (deepseek && error instanceof DeepSeekHttpError && (error.status === 402 || error.status === 429)) {
+          if (primary && error instanceof DeepSeekHttpError && (error.status === 402 || error.status === 429)) {
             try { backoff = failBackoff(dir, backoff, error.status, now()); }
             catch {
               // A control-state write failure must not hide the provider reason.
@@ -226,11 +228,11 @@ export async function cycleLifecycle(options: RunnerOptions, execute: (ctx: Cycl
           }
           catch { validationFailed = true; }
         }
-        memory!.active_cycle!.call = deepseek ? 'settled' : 'settled_qwen';
+        memory!.active_cycle!.call = primary ? 'settled' : 'settled_qwen';
         if (validationFailed) report.reason = 'extraction_result_invalid';
         await checkpoint(); // Acknowledged settlement precedes parsing or queue appends.
         options.fault?.('call_settled');
-        if (deepseek && backoff) { saveBackoff(dir, null); backoff = null; }
+        if (primary && backoff) { saveBackoff(dir, null); backoff = null; }
         await checkpoint();
         if (validationFailed) throw new Error('extraction_result_invalid');
         return { ...completion, usage };

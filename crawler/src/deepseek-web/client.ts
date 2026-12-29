@@ -1,8 +1,8 @@
-import { directHttps } from '../deal-prices/direct-https';
+import { CODEX_MODEL } from '../../../shared/deal-price-evidence';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { DeepSeekClient, DeepSeekUsage } from './types';
-export type ClientOptions = { apiKey: string; model: string; maxCompletionTokens: number; thinking?: { type: 'disabled' }; baseUrl?: string; fetchImpl?: typeof fetch; fixturePath?: string };
+// Retain typed failures for pending backoff recovery and injected clients.
 export class DeepSeekHttpError extends Error {
   readonly reason: string;
   constructor(readonly status: number) {
@@ -20,41 +20,11 @@ export function usageFrom(data: { usage?: Partial<DeepSeekUsage> }): DeepSeekUsa
   if (prompt === null || hit === null || miss === null || hit + miss !== prompt) hit = miss = null;
   return { prompt_cache_hit_tokens: hit, prompt_cache_miss_tokens: miss, prompt_tokens: prompt, completion_tokens: completion, total_tokens: reported ?? derived, total_source: reported !== null ? u.total_source === 'derived' && derived === reported ? 'derived' : 'reported' : derived !== null ? 'derived' : 'unknown' };
 }
-export function createDeepSeekClient(options: ClientOptions): DeepSeekClient {
-  const fetchImpl = options.fetchImpl ?? directHttps;
-  const base = 'https://api.deepseek.com';
-  if (options.baseUrl !== undefined && options.baseUrl !== base) throw new Error('deepseek_endpoint_invalid');
-  if (options.apiKey === 'mock' || options.fixturePath) {
-    return {
-      async complete({ system, user, signal }) {
-        void system; void user; void signal;
-        const fixture = options.fixturePath ?? join(process.cwd(), 'tests/fixtures/deepseek-web/mock-completion.json');
-        const body = JSON.parse(await readFile(fixture, 'utf8')) as { content: string; usage?: DeepSeekUsage; model?: string };
-        return { content: body.content, usage: usageFrom(body), model: body.model ?? options.model };
-      },
-    };
-  }
-  if (!options.apiKey || options.apiKey.length < 8) throw new Error('deepseek_api_key_missing');
+export function fixtureClient(path = join(process.cwd(), 'tests/fixtures/deepseek-web/mock-completion.json')): DeepSeekClient {
   return {
-    async complete({ system, user, signal }) {
-      const response = await fetchImpl(`${base}/chat/completions`, {
-        method: 'POST',
-        redirect: 'error',
-        signal: AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(45000)]),
-        headers: { authorization: `Bearer ${options.apiKey}`, 'content-type': 'application/json' },
-        body: JSON.stringify({
-          model: options.model,
-          thinking: options.thinking ?? { type: 'disabled' },
-          max_tokens: options.maxCompletionTokens,
-          messages: [{ role: 'system', content: system }, { role: 'user', content: user }],
-          response_format: { type: 'json_object' },
-        }),
-      });
-      if (response.redirected || !response.ok) {
-        await response.body?.cancel().catch(() => {});
-        throw new DeepSeekHttpError(response.status);
-      }
-      return readCompletion(response, options.model);
+    async complete() {
+      const body = JSON.parse(await readFile(path, 'utf8')) as { content: string; usage?: DeepSeekUsage; model?: string };
+      return { content: body.content, usage: usageFrom(body), model: body.model ?? CODEX_MODEL };
     },
   };
 }

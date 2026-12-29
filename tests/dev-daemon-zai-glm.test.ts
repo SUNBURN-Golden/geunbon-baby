@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { fallback } from '../tools/dev-daemon/fallback';
 import config from '../tools/dev-daemon/models.json';
 import { modelCommand, ProcessRunner } from '../tools/dev-daemon/runner';
-import { chains, verdict } from '../tools/dev-daemon/stages';
+import { verdict } from '../tools/dev-daemon/stages';
 import type { Command, ModelsConfig, ReviewProgress } from '../tools/dev-daemon/types';
 
 const models = config as ModelsConfig;
@@ -104,7 +104,7 @@ it('uses the evidence for GLM after Codex fails and records approval without cal
     return { code: 1, answer: '', output: '', stderr: 'permission denied' };
   });
   const result = await fallback({
-    config: models, choices: chains['build-review']!, prompt: 'Generic prompt', cwd: dir,
+    config: models, choices: [{ model: 'astra63', effort: 'max' }, { model: 'glm-review' }], prompt: 'Generic prompt', cwd: dir,
     logPath: () => log, readOnly: true, execute, review: { evidence, progress, save: async () => {} },
   });
   expect(execute.mock.calls.map(([cmd]) => cmd.bin)).toEqual(['codex', 'zai-api']);

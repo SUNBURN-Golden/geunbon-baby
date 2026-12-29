@@ -17,7 +17,7 @@
 | 독립 로컬 수집함 | `crawler/src/local-worker.ts`의 serve/discover, CLI `crawler/collector.mjs`, Chrome MV3 `tools/chrome-clipper/` · Linux, serve는 `127.0.0.1:4318` | `crawler/.cache/collector.sqlite`, 전용 `crawler/migrations/` | serve는 COLLECTOR_INTAKE_TOKEN·COLLECTOR_REVIEW_TOKEN·COLLECTOR_EXTENSION_ORIGIN, 확장은 인테이크 토큰, CLI는 검토 토큰. discover 자체에는 사이트·Instagram 자격 증명 불필요. 수집 자료를 사이트로 보내지 않음 |
 | 건수 동기화 | `npm run collector:worker -- sync` → `crawler/src/local-worker.ts`, `crawler/src/status-sync.ts` · Linux | 위 SQLite의 트랜잭션 outbox → 사이트 D1 건수 스냅샷 | COLLECTOR_SITE_URL(HTTPS)·전용 COLLECTOR_STATUS_TOKEN. `POST /api/v1/collector/status`에 건수·보조 집계·작업기 ID·버전·시각만 전송 |
 
-별도 Linux DeepSeek 공개 웹 앱 `agamajung-deepseek-web`은 [전용 supervision·heartbeat·backoff 안내](crawler/deepseek-web/README.md#supervision-heartbeat-and-recovery-linux-only)를 따릅니다. 기본 heartbeat는 `<repository>/.local/deepseek-web/heartbeat.json`이며 `npm run deepseek-web -- status`로 읽기 전용 확인합니다. 로컬 scheduler/watchdog·Instagram service·사이트 Workers와 별개입니다. 이번 복구 범위의 프로세스 신원은 저장소 근거에 따른 가정이며 과거 장애 원인을 확정하지 않습니다.
+별도 Linux 공개 웹 앱 `agamajung-deepseek-web`은 [전용 supervision·heartbeat·backoff 안내](crawler/deepseek-web/README.md#supervision-heartbeat-and-recovery-linux-only)를 따릅니다. 기본 heartbeat는 `<repository>/.local/deepseek-web/heartbeat.json`이며 `npm run deepseek-web -- status`로 읽기 전용 확인합니다. 로컬 scheduler/watchdog·Instagram service·사이트 Workers와 별개입니다. 이번 복구 범위의 프로세스 신원은 저장소 근거에 따른 가정이며 과거 장애 원인을 확정하지 않습니다.
 
 **Workers Cron은 수집기를 실행하지 않는 로그 stub입니다. Playwright와 OCR은 Linux에서만 실행합니다.** 기존 건수 동기화는 로컬 수집 레코드를 보내지 않습니다. 공구 데몬은 별도의 인증된 ingest 경로로 상품별 검증 근거를 보냅니다. 로컬 `seller_candidates`를 사이트 판매자로 자동 등록하지도 않습니다. 수집함의 `ready_to_publish`는 사람의 공개 검토를 마친 로컬 상태이며 실제 게시 동작이 아닙니다. Instagram pending → 사이트 관리자 승인 → deals 경로와 별개입니다.
 
@@ -112,14 +112,14 @@ tools/auto-deploy/install.sh
 
 - **사이트**는 새 빌드가 검증되면 원격 `agamajung` D1 마이그레이션을 적용하고 Wrangler 버전 업로드 결과에 기록된 ID만 100% 승격합니다. 적용 전 대기 SQL 파일과 `DROP`/`ALTER` 표시를 기록합니다. 마이그레이션은 현재 Worker와 새 Worker가 모두 사용할 수 있어야 합니다. Worker 롤백이나 이후 마이그레이션·업로드 실패에도 이미 적용된 D1 변경은 남습니다. [Cloudflare Worker 롤백](https://developers.cloudflare.com/workers/versions-and-deployments/rollbacks/)
 - **사이트 상태 확인**은 JSON을 요청한 홈페이지 `{"ok":true}`와 `/api/v1/deals?limit=5`의 JSON 응답, 후보 버전 100%를 확인합니다. 일반 브라우저 요청에는 HTML을 제공하며, `Accept: application/json` 요청은 실제 홈페이지의 HTTP 200 HTML 응답이 끝까지 정상 렌더링된 뒤에만 성공합니다. 실패 시 이전 버전을 명시해 롤백하고, 이전 버전 100%와 HTML 홈페이지·공구 JSON을 다시 확인합니다. 예상 밖의 버전이나 확인되지 않은 롤백은 복구가 끝날 때까지 새 승격을 보류합니다.
-- **Linux 수집기**는 사이트 확인 후 일회성 작업이 끝나면 `/workspace/agamajung/runtime/current`를 원자적으로 전환하고 `crawler/ecosystem.all.config.cjs`의 관리 앱을 다시 등록합니다. 로컬 인증 readiness, 새 PID의 DeepSeek heartbeat, cron 등록, PM2 저장을 검증합니다. 장애 시 이전 링크와 등록을 복구하고 정상 Worker를 유지합니다. 부분 배포는 수집기 단계만 재시도하며 복구 완료 후 더 최신 main이 대체할 수 있습니다. 전환 검증이 끝나면 현재와 직전 성공 런타임 한 개를 보존하고 나머지 `runtime/main-*` 디렉터리를 정리합니다. 배포가 진행 중이거나 프로세스가 참조하는 트리는 정리하지 않습니다. 프로세스 확인에는 `/proc`과 비대화형 `sudo`로 실행되는 시스템 Python 3을 사용합니다. [Linux 수집기 운영](crawler/README.md#운영-pm2-런타임)
+- **Linux 수집기**는 사이트 확인 후 일회성 작업이 끝나면 `/workspace/agamajung/runtime/current`를 원자적으로 전환하고 `crawler/ecosystem.all.config.cjs`의 관리 앱을 다시 등록합니다. 로컬 인증 readiness, 새 PID의 공구 데몬 heartbeat, cron 등록, PM2 저장을 검증합니다. 장애 시 이전 링크와 등록을 복구하고 정상 Worker를 유지합니다. 부분 배포는 수집기 단계만 재시도하며 복구 완료 후 더 최신 main이 대체할 수 있습니다. 전환 검증이 끝나면 현재와 직전 성공 런타임 한 개를 보존하고 나머지 `runtime/main-*` 디렉터리를 정리합니다. 배포가 진행 중이거나 프로세스가 참조하는 트리는 정리하지 않습니다. 프로세스 확인에는 `/proc`과 비대화형 `sudo`로 실행되는 시스템 Python 3을 사용합니다. [Linux 수집기 운영](crawler/README.md#운영-pm2-런타임)
 - 사이트 인증은 인증된 Wrangler 명령에만 `/home/box/.secrets/agamajung_cf_token`을 읽어서 전달합니다. Linux 수집기는 시작할 때 각 자식 프로세스에서 `/home/box/.secrets/agamajung_crawler.env`를 읽습니다. 소유자 전용 `0600` 파일의 `KEY=value` 설정이 상속값보다 우선합니다. PM2 등록과 저장본에는 이 값이 들어가지 않습니다.
 
 `/workspace/agamajung/auto-deploy/state.json`에 단계별 상태와 복구 정보를, `deploys.jsonl`에 배포 시도 결과와 런타임 삭제 내역을 저장합니다. 결과의 `status`가 `partial`이면 사이트는 정상이며 Linux 수집기가 복구 또는 재시도 중입니다. `COPY_REVIEW.md`에는 정상 확인된 사이트 SHA 사이의 `lib/copy/**`, `lib/site-copy.ts`, `lib/deals-copy.ts`, `lib/auth-copy.ts` 변경 문구를 추가합니다. 첫 기록은 이전 SHA 없는 스냅샷이며 문구 검토는 배포와 독립적으로 진행합니다.
 
 후보의 crawler 인벤토리는 앱 이름으로 비교합니다. 여섯 앱의 선언이 같으면 순서를 바꿔도 통과합니다. 누락·중복 또는 승인된 실행 경로, 인수, preload, 일정, 실행 설정의 변경은 D1 적용 전에 `crawler_ecosystem_mismatch`로 보류합니다. 컨트롤러는 설치된 revision의 인벤토리에서 PM2 등록을 생성합니다. 의도적으로 운영 인벤토리를 변경할 때는 변경을 승인한 revision에 맞춰 컨트롤러도 갱신합니다.
 
-현장 전환 시 운영 Worker 버전과 두 공개 응답, 로컬 인증 readiness와 DeepSeek heartbeat, 다음 도래 cron의 결과를 확인합니다. PM2 저장과 부활 테스트는 별도 PM2 홈과 fixture 설정으로 재현할 수 있습니다.
+현장 전환 시 운영 Worker 버전과 두 공개 응답, 로컬 인증 readiness와 공구 데몬 heartbeat, 다음 도래 cron의 결과를 확인합니다. PM2 저장과 부활 테스트는 별도 PM2 홈과 fixture 설정으로 재현할 수 있습니다.
 
 ## 화면
 
@@ -527,7 +527,7 @@ Linux 수집 봇의 새 출처 탐색은 [소스 발견기](docs/collector/sourc
 
 ## 공동구매 자동 게시
 
-Linux `agamajung-deepseek-web` 데몬은 공개 출처와 Instagram v2에서 받은 상품별 관찰을 수집합니다. 사이트는 인증된 `verified_offer_v2` 요청의 상품 ID와 공식 가격 승인을 확인하고, DeepSeek Flash와 Qwen4-Max Preview의 독립 판독을 검증합니다. 공구가·정가·마감일·구성·원문을 모두 확인한 상품은 검수자 조작 없이 기존 ingest와 promote 경로를 거쳐 모델 상세 및 공구 화면에 표시됩니다. 사이트 배포 일정과 개별 상품의 게시 시점은 독립적입니다.
+Linux `agamajung-deepseek-web` 데몬은 공개 출처와 Instagram v2에서 받은 상품별 관찰을 수집합니다. 사이트는 인증된 `verified_offer_v2` 요청의 상품 ID와 공식 가격 승인을 확인하고, 원문을 독립적으로 읽은 두 판독의 근거를 검증합니다. Linux에서 Codex(`gpt-6.3-astra`, `xhigh`)가 추출하고 Qwen4-Max Preview가 검증합니다. Qwen을 사용할 수 없으면 별도 Codex 세션이 검증합니다. 공구가·정가·마감일·구성·원문을 모두 확인한 상품은 검수자 조작 없이 기존 ingest와 promote 경로를 거쳐 모델 상세 및 공구 화면에 표시됩니다. 사이트 배포 일정과 개별 상품의 게시 시점은 독립적입니다.
 
 보류된 상품은 `/admin`의 자동 게시 보류에서 원문, 확인 시각, 다음 확인 시각, `missing_official_coverage`, `missing_deadline`, `qwen_disagrees`, `source_unavailable` 등 확인이 필요한 조건을 볼 수 있습니다. 같은 상품이 재확인을 통과하면 보류 목록에서 빠집니다. 발행 후 증거가 달라지면 공개 가격 근거를 해제하고, 원문 종료나 마감 시각 경과는 유효한 근거가 있는 상품을 종료로 이동합니다. 공개 화면과 피드는 동일한 D1 공개 조건을 읽습니다.
 

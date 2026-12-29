@@ -1,4 +1,7 @@
-export type Provider = 'deepseek' | 'qwen';
+import { CODEX_MODEL } from './deal-price-evidence';
+
+export const sellerReaders = ['codex', 'qwen'] as const;
+export type Provider = typeof sellerReaders[number];
 export type Claim = {
   brand_id: string;
   seller_id: string;
@@ -13,7 +16,7 @@ export type Claim = {
   captured_at: string;
 };
 export type Verdict = {
-  provider: Provider;
+  provider: Provider | 'deepseek';
   model: string;
   run_id: string;
   verdict: 'affirmed';
@@ -29,7 +32,7 @@ export type Attestation = {
 export type SignedAttestation = { envelope: Attestation; digest: string; signature: string };
 export type OfficialPolicy = {
   keys: Record<string, string>;
-  models: Record<Provider, string[]>;
+  models: { codex?: string[]; deepseek?: string[]; qwen: string[] };
   brands: Record<string, { hosts: Record<string, string>; accounts: Record<string, string> }>;
 };
 
@@ -83,9 +86,10 @@ export function claimAllowed(value: unknown, policy: Pick<OfficialPolicy, 'brand
       platform === 'threads' && ['threads.net', 'threads.com'].includes(host) &&
       url.pathname.startsWith(`/@${author}/post/`) && /^\/[a-zA-Z0-9_-]+\/?$/.test(url.pathname.slice(`/@${author}/post`.length)));
 }
-export function verdictAllowed(value: unknown, provider: Provider, claim: Claim, policy: OfficialPolicy): value is Verdict {
+export function verdictAllowed(value: unknown, provider: Verdict['provider'], claim: Claim, policy: OfficialPolicy): value is Verdict {
   return dictionary(value) && exact(value, ['provider','model','run_id','verdict','claim','passage_hash']) &&
-    value.provider === provider && token(value.model) && policy.models[provider].includes(value.model) &&
+    value.provider === provider && token(value.model) && Array.isArray(policy.models[provider]) && policy.models[provider].includes(value.model) &&
+    (provider !== 'codex' || value.model === CODEX_MODEL) &&
     token(value.run_id) && value.verdict === 'affirmed' && canonical(value.claim) === canonical(claim) && isDigest(value.passage_hash);
 }
 const base64 = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes)).replace(/=/g, '').replace(/\+/g, '-').replace(/\//g, '_');
@@ -101,7 +105,10 @@ export async function verifyAttestation(packet: unknown, policy: OfficialPolicy)
     const e = packet.envelope;
     if (!dictionary(e) || !exact(e, ['version','key_id','claim','results']) || e.version !== 1 || !token(e.key_id) ||
       !Object.hasOwn(policy.keys, e.key_id) || !claimAllowed(e.claim, policy) || !Array.isArray(e.results) || e.results.length !== 2) return null;
-    for (const [index, provider] of (['deepseek','qwen'] as const).entries()) {
+    // Preserve signatures on existing packets. Legacy models still need
+    // explicit authorization in the original provider's allowlist.
+    const readers = e.results[0]?.provider === 'deepseek' ? ['deepseek', 'qwen'] as const : sellerReaders;
+    for (const [index, provider] of readers.entries()) {
       const result = e.results[index];
       if (!dictionary(result)) return null;
       const { result_digest, ...verdict } = result;

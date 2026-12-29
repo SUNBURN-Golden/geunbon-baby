@@ -1,6 +1,6 @@
 import { closeSync, constants, openSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { CODEX_MODEL, PRICE_MODELS } from '../../../shared/deal-price-evidence';
+import { CODEX_MODEL, LEGACY_CODEX_MODEL, LEGACY_PRICE_MODELS } from '../../../shared/deal-price-evidence';
 import { safePath } from '../deepseek-web/atomic-state';
 import type { DeferredClue, ProductFamily } from './admission';
 import type { ModelOutcome } from './collector-providers';
@@ -8,7 +8,7 @@ import type { ModelOutcome } from './collector-providers';
 // Report the provider that produced the verification reading, not its raw
 // model ID: Codex and DeepSeek fallbacks use distinctive model names.
 const verificationProvider = (model: string | null) =>
-  model === CODEX_MODEL ? 'codex' : model === PRICE_MODELS[0] ? 'deepseek' : model;
+  model === CODEX_MODEL || model === LEGACY_CODEX_MODEL ? 'codex' : model === LEGACY_PRICE_MODELS[0] ? 'deepseek' : model;
 
 type Count = 'candidates' | 'items_extracted' | 'items_sent_to_review' | 'items_eligible' | 'items_published'
   | 'sources_scanned' | 'sources_claimed' | 'regions_seen';

@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import config from '../tools/dev-daemon/models.json';
 import type { ModelsConfig } from '../tools/dev-daemon/types';
 import { ProcessRunner, modelCommand } from '../tools/dev-daemon/runner';
@@ -60,19 +61,33 @@ describe('real local subprocess prompt transport (no models/network)', () => {
     expect(result.code).not.toBe(0); expect(result.output).toContain('Runner error');
   });
   it.each(['failure', 'timeout', 'stop'] as const)('removes prompt files on %s', async mode => {
-    const script = `require('node:fs').writeFileSync('input-path', process.argv.at(-1)); ${mode === 'failure' ? 'process.exit(1)' : 'setInterval(() => {}, 1000)'}`;
+    const script = `const fs = require('node:fs');
+      fs.writeFileSync('input-path.tmp', process.argv.at(-1));
+      fs.renameSync('input-path.tmp', 'input-path');
+      ${mode === 'failure' ? 'process.exit(1)' : 'setInterval(() => {}, 1000)'}`;
     const cmd = await command(script, 'file'); cmd.args.push('--'); cmd.input.text = 'private prompt';
-    const runner = new ProcessRunner(mode === 'timeout' ? 200 : 3000);
-    const running = runner.execute(cmd);
+    // Drive the runner's timeout only after the real child has published its
+    // path. Child startup and filesystem latency are unrelated to cleanup.
+    const runner = new ProcessRunner(200);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     let file = '';
-    // Wait for the child to record its path, without invoking a real model.
-    for (let count = 0; count < 100; count++) {
-      try { file = await readFile(join(cmd.cwd, 'input-path'), 'utf8'); break; }
-      catch { await new Promise(resolve => setTimeout(resolve, 10)); }
+    const running = runner.execute(cmd);
+    try {
+      for (let count = 0; count < 500; count++) {
+        try { file = await readFile(join(cmd.cwd, 'input-path'), 'utf8'); break; }
+        catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+          await sleep(10);
+        }
+      }
+      expect(file).not.toBe('');
+      if (mode === 'timeout') vi.advanceTimersByTime(200);
+      if (mode === 'stop') { runner.stop(); await expect(running).rejects.toThrow('Daemon stopping'); }
+      else expect((await running).code).toBe(mode === 'timeout' ? 124 : 1);
+    } finally {
+      if (!file) { runner.stop(); await running.catch(() => {}); }
+      vi.useRealTimers();
     }
-    expect(file).not.toBe('');
-    if (mode === 'stop') { runner.stop(); await expect(running).rejects.toThrow('Daemon stopping'); }
-    else expect((await running).code).toBe(mode === 'timeout' ? 124 : 1);
     await expect(readFile(file)).rejects.toMatchObject({ code: 'ENOENT' });
   });
   it('cleans up a file after spawn failure', async () => {

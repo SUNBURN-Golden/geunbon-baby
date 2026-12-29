@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, test, vi } from 'vitest';
 import { PRICE_MODELS } from '../shared/deal-price-evidence';
+import * as codex from '../crawler/src/offers/codex';
 import { collectorProviders } from '../crawler/src/offers/collector-providers';
 import { offerConfig } from '../crawler/src/offers/config';
 import { emptyExtraction, evaluateProduct, prepareProductRegions } from '../crawler/src/offers/evidence';
@@ -19,12 +20,36 @@ const blank = { price: null, amount: null, deadline: null, orders_open: null, co
 const reading = { ...blank, price: { start: 0, quote: text }, amount: 120000 };
 const content = (price = {}) => JSON.stringify({ metadata: emptyExtraction, price_reading: { ...blank, ...price } });
 
-test('counts real requests and their tokens separately from parse, quote and empty-reading failures', async () => {
+test('Codex extraction counts parsed readings separately from supported prices and charges every attempt', async () => {
+  const fixture = temporaryOfferStore(() => Date.parse('2026-11-22T00:00:00Z'));
+  try {
+    const report = new OfferReport(fixture.dir, 'run', 'cycle');
+    const responses = [
+      content({ amount: 'private-amount' }),
+      content({ ...reading, price: { ...reading.price, start: 1 } }),
+      content(),
+      content(reading),
+    ];
+    vi.spyOn(codex, 'codexClient').mockReturnValue(async () => ({
+      model: PRICE_MODELS[0], content: responses.shift()!, finish_reason: 'stop',
+      usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
+    }));
+    const complete = collectorProviders(fixture.store, offerConfig(), vi.fn(), outcome => report.model(outcome));
+    const read = () => complete('extraction', input, { run: 'run', cycle: 'cycle', family: 'carrier', evidence: 'offer' });
+    await expect(read()).rejects.toThrow('price_schema_invalid');
+    for (let i = 0; i < 3; i++) await expect(read()).resolves.toHaveProperty('model', PRICE_MODELS[0]);
+    const summary = report.heartbeat();
+    expect(summary.product_families.carrier).toMatchObject({ extraction_attempted: 4, extraction_parsed: 3,
+      extraction_with_supported_price: 1, verification_attempted: 0 });
+    expect(summary.providers[PRICE_MODELS[0]]).toMatchObject({ error_tokens: 45, success_tokens: 15, tokens: 60 });
+  } finally { fixture.close(); }
+});
+
+test('counts Qwen requests and their tokens separately from parse, quote and empty-reading failures', async () => {
   let clock = Date.parse('2026-11-22T00:00:00Z');
   const fixture = temporaryOfferStore(() => clock);
   try {
-    vi.stubEnv('EXTRACTION_PROVIDER', 'deepseek');
-    vi.stubEnv('DEEPSEEK_API_KEY', 'fixture');
+    vi.stubEnv('QWEN_API_KEY', 'fixture');
     const report = new OfferReport(fixture.dir, 'run', 'cycle');
     const responses = [
       ['response_invalid_json', 'private-invalid'],
@@ -42,23 +67,22 @@ test('counts real requests and their tokens separately from parse, quote and emp
       finalUrl: url, body, headers: {}, bytes: Buffer.from(body), cookies: [], status: 200,
     }));
     const complete = collectorProviders(fixture.store, offerConfig(), transport, outcome => report.model(outcome));
-    for (const [error, message, model = PRICE_MODELS[0], finish_reason = 'stop'] of responses) {
+    for (const [error, message, model = PRICE_MODELS[1], finish_reason = 'stop'] of responses) {
       body = JSON.stringify({ model, choices: [{ finish_reason, message: { content: message } }],
         usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 } });
-      const read = complete('extraction', input, { run: 'run', cycle: 'cycle', family: 'carrier', evidence: 'offer' });
+      const read = complete('verification', input, { run: 'run', cycle: 'cycle', family: 'carrier', evidence: 'offer' });
       if (error && !['unsupported_quote', 'empty_reading'].includes(error)) await expect(read).rejects.toThrow(error);
       else await expect(read).resolves.toHaveProperty('model', model);
     }
     report.prefilter('bouncer', ['title_only', 'missing_offer_price']);
-    report.model({ run: 'run', cycle: 'cycle', role: 'extraction', provider: PRICE_MODELS[0], family: 'carrier',
+    report.model({ run: 'run', cycle: 'cycle', role: 'verification', provider: PRICE_MODELS[1], family: 'carrier',
       attempted: false, error: 'offer_provider_budget', tokens: null, fallback_reason: null });
     const summary = report.heartbeat();
     expect(summary.calls_attempted).toBe(9);
-    expect(summary.product_families.carrier).toMatchObject({ extraction_attempted: 9, extraction_parsed: 3,
-      extraction_with_supported_price: 1, verification_attempted: 0 });
+    expect(summary.product_families.carrier).toMatchObject({ verification_attempted: 9, verification_succeeded: 1, extraction_attempted: 0 });
     expect(summary.product_families.bouncer).toMatchObject({ discovered: 1, prefilter_rejected_by_reason: { title_only: 1 },
       extraction_attempted: 0 });
-    expect(summary.providers[PRICE_MODELS[0]]).toMatchObject({ error_tokens: 120, success_tokens: 15, tokens: 135 });
+    expect(summary.providers[PRICE_MODELS[1]]).toMatchObject({ error_tokens: 120, success_tokens: 15, tokens: 135 });
     report.finish();
     report.advance('new');
     expect(report.heartbeat().product_families).toEqual({});
@@ -68,7 +92,7 @@ test('counts real requests and their tokens separately from parse, quote and emp
     expect(JSON.parse(readFileSync(join(fixture.dir, 'cycle-audit.jsonl'), 'utf8')).product_families).toEqual(summary.product_families);
     clock += 3_600_000;
     exportOfferMetrics(fixture.store, fixture.dir);
-    expect(JSON.parse(readFileSync(join(fixture.dir, 'metrics-hourly.jsonl'), 'utf8')).models[PRICE_MODELS[0]])
+    expect(JSON.parse(readFileSync(join(fixture.dir, 'metrics-hourly.jsonl'), 'utf8')).models[PRICE_MODELS[1]])
       .toMatchObject({ calls: 9, success_tokens: 15, error_tokens: 120 });
   } finally { fixture.close(); }
 });
@@ -77,7 +101,7 @@ test('failed extraction does not report a verifier outage before the second call
   const [region] = prepareProductRegions('<main><h1>바운서 공구</h1><p>공구가: 120,000원</p></main>', source);
   const result = evaluateProduct({ region, extraction: null, verification: null, catalog: null,
     discovery: loadGeunbonCatalog(), checkedAt: new Date().toISOString(), live: 'live', now: Date.now(), priceEvidence: null });
-  expect(result.failures).toContain('deepseek_unavailable');
+  expect(result.failures).toContain('extraction_unavailable');
   expect(result.failures).not.toContain('qwen_unavailable');
   expect(result.facts).toBeNull();
 });

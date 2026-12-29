@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join, basename } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import config from '../tools/dev-daemon/models.json';
+import * as stages from '../tools/dev-daemon/stages';
 import { Daemon } from '../tools/dev-daemon/daemon';
 import { parseTask, Queue } from '../tools/dev-daemon/queue';
 import type { Command, Execute, ModelsConfig, Result, Stage } from '../tools/dev-daemon/types';
@@ -217,12 +218,12 @@ describe('daemon state machine with offline runners', () => {
     expect(calls.some(c => c.bin === 'git' && c.args[0] === 'push')).toBe(false);
   });
   it('fails a missing final verdict without publishing', async () => {
-    const { queue, daemon, calls } = await fixture({ answers: { 'build-review': Array.from({ length: 8 }, () => 'Looks good') } });
+    const { queue, daemon, calls } = await fixture({ answers: { 'build-review': Array.from({ length: 4 }, () => 'Looks good') } });
     await enqueue(queue);
     await until(daemon, () => daemon.state.active?.stage === 'failed');
     expect(daemon.state.active?.summary).toContain('VERDICT');
     expect(calls.some(c => c.bin === 'gh' || (c.bin === 'npm' && c.args[0] !== 'ci') || c.args.includes('commit'))).toBe(false);
-    expect(calls.filter(c => basename(c.log).includes('clarification'))).toHaveLength(3);
+    expect(calls.filter(c => basename(c.log).includes('clarification'))).toHaveLength(2);
     await daemon.tick();
     expect(daemon.state.active).toBeUndefined();
   });
@@ -509,7 +510,7 @@ describe('restart-safe no-clobber archival', () => {
 
 describe('durable review stage integration', () => {
   it.each(['design-review', 'build-review', 're-review'] as const)('exhausted %s ambiguity cannot reach checks, commit or publication', async stage => {
-    const f = await fixture({ answers: { [stage]: Array.from({ length: 8 }, () => 'Inspection in progress') } });
+    const f = await fixture({ answers: { [stage]: Array.from({ length: 4 }, () => 'Inspection in progress') } });
     await enqueue(f.queue);
     await until(f.daemon, () => f.daemon.state.active?.stage === (stage === 'design-review' ? stage : 'build-review'));
     f.daemon.state.active!.stage = stage;
@@ -518,9 +519,10 @@ describe('durable review stage integration', () => {
     expect(f.daemon.state.active?.stage).toBe('failed');
     expect(f.daemon.state.active?.round).toBe(0);
     const clarifications = f.calls.filter(c => c.log.includes(`-${stage}-`) && c.log.includes('clarification'));
-    expect(clarifications.map(c => c.bin)).toEqual(['codex', 'zai-api', 'deepseek-api']);
+    expect(clarifications.map(c => c.bin)).toEqual(['codex', 'codex']);
     expect(clarifications[0].args).toContain('model_reasoning_effort=max');
-    expect(clarifications[0].args).toContain('read-only');
+    expect(clarifications[1].args).toContain('model_reasoning_effort=xhigh');
+    for (const command of clarifications) expect(command.args).toContain('read-only');
     expect(f.calls.some(c => c.bin === 'gh' || c.args.includes('commit') || (c.bin === 'npm' && c.log.includes('check-')))).toBe(false);
   });
   it('clarification-only CHANGES fails without consuming a fix/revision round', async () => {
@@ -576,7 +578,8 @@ describe('durable review stage integration', () => {
     expect(invocations).toHaveLength(2);
     expect(invocations[0].bin).toBe('codex');
     expect(invocations[0].args).toContain('gpt-6.3-astra');
-    expect(invocations[1].bin).toBe('zai-api');
+    expect(invocations[1].bin).toBe('codex');
+    expect(invocations[1].args).toContain('model_reasoning_effort=xhigh');
     expect(restarted.state.active?.reviewProgress?.attempts[0].clarification?.outcome).toContain('consumed');
     expect(new Set(invocations.map(c => c.log)).size).toBe(2);
   });
@@ -636,6 +639,10 @@ it.each(['large patch', 'missing summary'])('blocks API fallback approvals on in
   } });
   await enqueue(f.queue);
   await until(f.daemon, () => f.daemon.state.active?.stage === 'build-review');
+  // Exercise the evidence-only adapters explicitly. Both deployed choices can inspect the workspace.
+  vi.spyOn(stages, 'chains', 'get').mockReturnValue({ ...stages.chains,
+    'build-review': [{ model: 'astra63', effort: 'max' }, { model: 'glm-review' }, { model: 'deepseek-flash', effort: 'high' }],
+  });
   if (reason === 'large patch') f.setDiff('한😀'.repeat(50000));
   else delete f.daemon.state.active!.outputs.build;
   await f.daemon.tick();

@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { PRICE_MODELS } from '../../../shared/deal-price-evidence';
+import { CODEX_MODEL, LEGACY_PRICE_MODELS, PRICE_MODELS } from '../../../shared/deal-price-evidence';
 import { providerModel } from '../../../shared/verified-offer';
 
 export type Limit = number | null;
@@ -7,7 +7,7 @@ export type Budget = { calls: Limit; tokens: Limit; cost: Limit };
 export const budgetScopes = ['run', 'cycle', 'day', 'cumulative'] as const;
 export type BudgetScope = typeof budgetScopes[number];
 export type ProviderName = 'extraction' | 'verification';
-type Profile = { endpoint: string; model: string; max_output_tokens: number; estimated_input_tokens: number; budget: Record<BudgetScope, Budget>;
+type Profile = { endpoint?: string; model: string; max_output_tokens: number; estimated_input_tokens: number; budget: Record<BudgetScope, Budget>;
   rates?: { currency: string; basis: string; input_per_million: number; output_per_million: number } };
 type Limits = { max_pages: Limit; max_depth: Limit; max_queue_urls: Limit; max_details_per_cycle: Limit };
 export type OfferConfig = {
@@ -29,8 +29,11 @@ export function parseOfferConfig(raw: Partial<OfferConfig>): OfferConfig {
   for (const name of ['extraction', 'verification'] as const) {
     const profile = raw.providers[name];
     if (!profile || profile.model !== PRICE_MODELS[name === 'extraction' ? 0 : 1] || !integer(profile.max_output_tokens, 1) || !integer(profile.estimated_input_tokens, 1)) return invalid();
-    const endpoint = new URL(profile.endpoint);
-    if (endpoint.protocol !== 'https:' || endpoint.username || endpoint.password || endpoint.port || endpoint.hash || endpoint.search || !endpoint.pathname.endsWith('/chat/completions')) return invalid();
+    if (name === 'verification') {
+      if (!profile.endpoint) return invalid();
+      const endpoint = new URL(profile.endpoint);
+      if (endpoint.protocol !== 'https:' || endpoint.username || endpoint.password || endpoint.port || endpoint.hash || endpoint.search || !endpoint.pathname.endsWith('/chat/completions')) return invalid();
+    } else if (profile.endpoint !== undefined) return invalid();
     const budget = {} as Profile['budget'];
     for (const scope of budgetScopes) {
       const cap = profile.budget?.[scope] ?? unlimited();
@@ -52,13 +55,12 @@ export function parseOfferConfig(raw: Partial<OfferConfig>): OfferConfig {
 }
 export function offerConfig() {
   const raw = JSON.parse(readFileSync(new URL('../../deepseek-web/offers.json', import.meta.url), 'utf8')) as OfferConfig;
-  for (const [name, model, endpoint] of [
-    ['extraction', process.env.DEEPSEEK_MODEL, process.env.DEEPSEEK_OFFER_ENDPOINT],
-    ['verification', process.env.QWEN_MODEL, process.env.QWEN_OFFER_ENDPOINT],
-  ] as const) {
-    if (model) raw.providers[name].model = model;
-    if (endpoint) raw.providers[name].endpoint = endpoint;
-  }
+  // Existing managed environments still select Flash. Retire that route
+  // without sending Codex requests or credentials to an HTTP endpoint.
+  const model = process.env.DEEPSEEK_MODEL;
+  if (model && ![LEGACY_PRICE_MODELS[0], 'flash', CODEX_MODEL, 'astra63'].includes(model)) return invalid();
+  if (process.env.QWEN_MODEL) raw.providers.verification.model = process.env.QWEN_MODEL;
+  if (process.env.QWEN_OFFER_ENDPOINT) raw.providers.verification.endpoint = process.env.QWEN_OFFER_ENDPOINT;
   const config = parseOfferConfig(raw);
   for (const [scope, period] of [['day', 'DAILY'], ['cycle', 'CYCLE']] as const) {
     for (const [field, unit] of [['calls', 'CALL'], ['tokens', 'TOKEN']] as const) {

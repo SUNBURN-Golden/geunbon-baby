@@ -4,16 +4,11 @@ import { tmpdir } from 'node:os';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { fixture } from './helpers/collector';
 import { deepSeekWebCli } from '../crawler/src/deepseek-web/cli';
-import { createDeepSeekClient } from '../crawler/src/deepseek-web/client';
+import { fixtureClient } from '../crawler/src/deepseek-web/client';
 import { EMERGENCY_STOP_META_ID } from '../crawler/src/deepseek-web/domain-policy';
 import { runDeepSeekWeb } from '../crawler/src/deepseek-web/runner';
 const dirs: string[] = [];
-const mockClient = () => createDeepSeekClient({
-  apiKey: 'mock',
-  model: 'deepseek-chat',
-  maxCompletionTokens: 512,
-  fixturePath: join(process.cwd(), 'tests/fixtures/deepseek-web/mock-completion.json'),
-});
+const mockClient = () => fixtureClient();
 afterEach(async () => { for (const d of dirs) await rm(d, { recursive: true, force: true }); dirs.length = 0; vi.unstubAllEnvs(); });
 describe('deepseek-web CLI runtime wiring', () => {
   test('once without COLLECTOR_DB fails closed before fetch or model', async () => {

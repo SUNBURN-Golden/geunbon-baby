@@ -370,7 +370,7 @@ test('crawler preflight scopes PM2 to the known inventory and blocks a competing
   const file = join(root, 'fixture.env');
   writeFileSync(file, [
     'COLLECTOR_DB=' + db, 'COLLECTOR_RAW_DIR=' + join(root, 'raw'), 'DEEPSEEK_WEB_STATE_DIR=' + join(root, 'deep'),
-    'DEEPSEEK_API_KEY=fixture', 'COLLECTOR_INTAKE_TOKEN=' + 'i'.repeat(24),
+    'COLLECTOR_INTAKE_TOKEN=' + 'i'.repeat(24),
     'COLLECTOR_REVIEW_TOKEN=' + 'r'.repeat(24), 'COLLECTOR_EXTENSION_ORIGIN=chrome-extension://' + 'a'.repeat(32),
   ].join('\n'), { mode: 0o600 });
   vi.stubEnv('PM2_HOME', state);

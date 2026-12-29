@@ -2,15 +2,19 @@
 import { canonicalUrl, filterChanged, filterText } from './privacy-rules';
 
 export const PRICE_VERIFIER = 'deal-prices@2';
-export const PRICE_MODELS = ['deepseek-flash', 'qwen4-max-preview'] as const;
+export const CODEX_MODEL = 'gpt-6.3-astra';
+export const LEGACY_CODEX_MODEL = 'gpt-6.2-sol';
+export const PRICE_MODELS = [CODEX_MODEL, 'qwen4-max-preview'] as const;
+export const LEGACY_PRICE_MODELS = ['deepseek-flash', PRICE_MODELS[1]] as const;
 export const COLLECTOR_PRICE_VERIFIER = 'deal-prices@3';
-export const CODEX_MODEL = 'gpt-6.2-sol';
-export type Reader = typeof PRICE_MODELS[0] | typeof PRICE_MODELS[1] | typeof CODEX_MODEL;
-// Slot 0 is the extraction reader. Slot 1 is the independent verification
-// reader: Qwen normally, DeepSeek or Codex when Qwen is unavailable.
-export type ReaderPair = [typeof PRICE_MODELS[0] | typeof CODEX_MODEL | null, Reader | null];
+// Version 2 has a fixed pair for both pages. Version 3 records each actual
+// reader independently, including previous deployments and verifier fallbacks.
+type Extractor = typeof CODEX_MODEL | typeof LEGACY_CODEX_MODEL | typeof LEGACY_PRICE_MODELS[0];
+export type Reader = Extractor | typeof PRICE_MODELS[1];
+export type ReaderPair = [Extractor | null, Reader | null];
 export function validReaderModel(index: number, model: unknown): model is Reader {
-  return model === CODEX_MODEL || model === PRICE_MODELS[index] || index === 1 && model === PRICE_MODELS[0];
+  return (index === 0 || index === 1) && (model === CODEX_MODEL || model === LEGACY_CODEX_MODEL ||
+    model === LEGACY_PRICE_MODELS[0] || index === 1 && model === PRICE_MODELS[1]);
 }
 export const OFFICIAL_PRICE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 export const PRICE_TEXT_LIMIT = 3600;
@@ -52,7 +56,7 @@ export type PriceOutcome = 'verified' | 'missing_offer_price' | 'offer_price_dis
   'missing_official_coverage' | 'missing_list_price' | 'list_price_disagreement' | 'unsupported_list_price' |
   'source_inaccessible' | 'expired_story' | 'provider_retryable';
 export type PriceEvidence = ({
-  verifier: typeof PRICE_VERIFIER; models: typeof PRICE_MODELS;
+  verifier: typeof PRICE_VERIFIER; models: typeof PRICE_MODELS | typeof LEGACY_PRICE_MODELS;
 } | {
   verifier: typeof COLLECTOR_PRICE_VERIFIER; models: { offer: ReaderPair | null; official: ReaderPair | null };
 }) & {
@@ -189,7 +193,8 @@ export async function parsePriceEvidence(value: unknown, takeOfferUrls = false):
         purchaseListingPeriod(evidence.purchase_link!.listing)?.quote !== (evidence.purchase_link!.period_quote ?? undefined)) return null;
   }
   if (value.verifier === PRICE_VERIFIER) {
-    if (!Array.isArray(value.models) || value.models.length !== 2 || value.models.some((model, i) => model !== PRICE_MODELS[i])) return null;
+    if (!Array.isArray(value.models) || value.models.length !== 2 || value.models[1] !== PRICE_MODELS[1] ||
+        (value.models[0] !== PRICE_MODELS[0] && value.models[0] !== LEGACY_PRICE_MODELS[0])) return null;
   } else if (value.verifier === COLLECTOR_PRICE_VERIFIER && takeOfferUrls && record(value.models) && Object.keys(value.models).length === 2) {
     for (const kind of ['offer', 'official'] as const) {
       const source = evidence[kind], models = value.models[kind];

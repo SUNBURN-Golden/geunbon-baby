@@ -171,7 +171,7 @@ test.each(['verified', 'disagreement', 'unquoted'] as const)(
   },
 );
 
-test('a DeepSeek second reading passes runner capture validation', async () => {
+test.each(['gpt-6.3-astra', 'gpt-6.2-sol', 'deepseek-flash'])('the runner and Worker accept two independent %s readings', async model => {
   const { db, close } = memoryD1();
   vi.spyOn(Date, 'now').mockReturnValue(now);
   const call = api(db);
@@ -184,7 +184,7 @@ test('a DeepSeek second reading passes runner capture validation', async () => {
     const orders_open = product ? { start: raw.text.indexOf(open), quote: open } : null;
     const metadata = { ...emptyExtraction, seller: { value: seller, quote: seller }, offer: { value: detail, quote: detail },
       brand: { value: 'Test brand', quote: '브랜드: Test brand' }, model: { value: 'Test model', quote: '모델: Test model' } };
-    return { content: JSON.stringify(product ? { metadata, price_reading: { ...reading, orders_open } } : reading), model: PRICE_MODELS[0],
+    return { content: JSON.stringify(product ? { metadata, price_reading: { ...reading, orders_open } } : reading), model,
       finish_reason: 'stop', usage: { prompt_tokens: null, completion_tokens: null, total_tokens: null } };
   });
   const f = setup(detail, offerHtml.replace('<p>공구가: 390,000원</p>', '<dl><dt>공구가:</dt><dd>390,000원</dd></dl>')
@@ -560,7 +560,7 @@ test.each(['931088', '941970'])('Pangpang post %s reaches extraction only', asyn
       target_regions: 1, no_campaign_at_admission: 0, extraction_admitted: 1,
       deferred_clues: { missing_offer_price: 1, missing_deadline: 1 },
     });
-    expect(summary.providers['deepseek-flash']).toMatchObject({ attempted: 1 });
+    expect(summary.providers[CODEX_MODEL]).toMatchObject({ attempted: 1 });
     expect(summary.product_families.car_seat).toMatchObject({ extraction_attempted: 1, verification_attempted: 0, verified: 0 });
     expect(f.store.db.prepare("SELECT destination FROM offer_discovery_edges WHERE relation='purchase' AND parent=?").get(url))
       .toEqual({ destination: 'https://seller.example.com/product/' + id });

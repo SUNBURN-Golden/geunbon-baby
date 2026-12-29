@@ -6,7 +6,7 @@ import { afterEach, expect, test, vi } from 'vitest';
 import { fixture } from './helpers/collector';
 import { runDeepSeekWeb } from '../crawler/src/deepseek-web/runner';
 import { deepSeekWebCli } from '../crawler/src/deepseek-web/cli';
-import { DeepSeekHttpError, createDeepSeekClient, usageFrom } from '../crawler/src/deepseek-web/client';
+import { DeepSeekHttpError, usageFrom } from '../crawler/src/deepseek-web/client';
 import { backoffDelay, failBackoff, readBackoff } from '../crawler/src/deepseek-web/backoff';
 import { heartbeatStatus, readHeartbeat, writeHeartbeat } from '../crawler/src/deepseek-web/heartbeat';
 import { cycleLifecycle, initialReport } from '../crawler/src/deepseek-web/lifecycle';
@@ -225,13 +225,14 @@ test('concurrent once is writer_busy or immediate backoff and never overwrites t
   } finally { lock.release(); }
 });
 
-test('model HTTP errors are typed and contain no response body; public HTTP failure is not model backoff', async () => {
-  const client = createDeepSeekClient({ apiKey: 'test-only-placeholder', model: 'deepseek-chat', maxCompletionTokens: 1, fetchImpl: vi.fn(async () => new Response('private response body', { status: 402 })) });
-  const err = await client.complete({ system: '', user: '' }).catch(e => e);
-  expect(err).toBeInstanceOf(DeepSeekHttpError); expect(err.message).toBe('deepseek_insufficient_balance'); expect(JSON.stringify(err)).not.toContain('private');
+test('legacy model backoff keeps its fixed reason and ignores a public HTTP failure', async () => {
+  const error = new DeepSeekHttpError(402);
+  const client = { complete: vi.fn().mockRejectedValue(error) };
+  expect(error.message).toBe('deepseek_insufficient_balance');
   const dir = await temp(), store = db();
   const report = await runDeepSeekWeb({ mode: 'once', stateDir: dir, store, urls: ['https://allowed.example/a'], client, fetchPage: async () => ({ ok: false, reason: 'robots_or_policy' }) });
   expect(report.backoff).toBeNull(); expect(report.deepseek_calls_attempted).toBe(0);
+  expect(client.complete).not.toHaveBeenCalled();
 });
 
 test('unsafe heartbeat path fails before calls and preserves the target; dry-run cannot touch operational state', async () => {

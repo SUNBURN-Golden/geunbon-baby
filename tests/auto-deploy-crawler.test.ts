@@ -74,7 +74,7 @@ function fixture() {
   const envFile = join(root, 'fixture.env');
   writeFileSync(envFile, [
     'COLLECTOR_DB=' + db, 'COLLECTOR_RAW_DIR=' + raw, 'DEEPSEEK_WEB_STATE_DIR=' + deep,
-    'DEEPSEEK_API_KEY=fixture', 'COLLECTOR_INTAKE_TOKEN=' + 'i'.repeat(24),
+    'COLLECTOR_INTAKE_TOKEN=' + 'i'.repeat(24),
     'COLLECTOR_REVIEW_TOKEN=' + 'r'.repeat(24), 'COLLECTOR_EXTENSION_ORIGIN=chrome-extension://' + 'a'.repeat(32),
   ].join('\n'), { mode: 0o600 });
   vi.stubEnv('PM2_HOME', state);
@@ -308,7 +308,7 @@ test('recreates a missing app and resurrects all seven with private preloads and
     .replace("'/home/box/.secrets/agamajung_crawler.env'", JSON.stringify(f.envFile)));
   // Force an off-slot time in the fixture children so the real gate must exit.
   writeFileSync(join(f.root, 'verify-preload.mjs'), `
-    if (process.env.COLLECTOR_DB !== ${JSON.stringify(f.db)} || process.env.DEEPSEEK_API_KEY !== 'fixture') process.exit(41);
+    if (process.env.COLLECTOR_DB !== ${JSON.stringify(f.db)} || process.env.COLLECTOR_INTAKE_TOKEN !== 'i'.repeat(24)) process.exit(41);
     globalThis.Date = class extends Date {
       constructor(...args) { super(...(args.length ? args : ['2026-11-20T03:00:00Z'])); }
     };

@@ -63,6 +63,12 @@ export async function fallback(options: {
     const source = provider === 'agy' ? 'agy-result' :
       provider === 'deepseek-api' || provider === 'zai-api' ? 'api-message' : undefined;
     const isolated = provider === 'codex' || !!source;
+    // Codex mixes tool output and quoted code into both streams. Only its
+    // separate final-answer file can settle a successful review, including
+    // a clarification or a replay of a compact checkpoint.
+    const diagnosticsFor = (result: Result, prompt: string) =>
+      options.review && provider === 'codex' && result.code === 0 && verdict(result.answer)
+        ? '' : providerDiagnostics(result, prompt);
     const evidence = source ? options.review?.evidence : undefined;
     const context = evidence?.prompt ?? options.prompt;
     let attempt = progress?.attempts.find(a => a.cycle === progress.cycle && a.modelIndex === index);
@@ -94,7 +100,7 @@ export async function fallback(options: {
         record.status = 'completed';
         // Codex, Neon and API reviews have a dedicated answer even when stderr
         // contains diagnostics. Only print-mode reviews reconstruct it from streams.
-        const diagnostics = providerDiagnostics(result, prompt);
+        const diagnostics = diagnosticsFor(result, prompt);
         record.result = isolated ? { code: result.code, answer: result.answer, output: '', stdout: '', stderr: diagnostics } :
           { code: result.code, answer: result.stdout === undefined && result.stderr === undefined ? result.answer : '',
             output: diagnostics, stdout: result.stdout, stderr: result.stderr };
@@ -108,9 +114,9 @@ export async function fallback(options: {
       return result;
     };
     const result = await invoke(attempt?.original, context, 'original');
-    // Preserve ordinary generation behavior; reviews check restrictions first.
+    // Preserve ordinary generation behavior.
     if (!source && !options.review && result.code === 0 && result.answer.trim()) return { kind: 'success', answer: result.answer };
-    const diagnostics = providerDiagnostics(result, context);
+    const diagnostics = diagnosticsFor(result, context);
     const limited = isLimited(diagnostics);
     allLimited &&= limited; // Only ORIGINAL invocations determine all-quota pause.
     if (limited) {
@@ -145,7 +151,7 @@ export async function fallback(options: {
       continue;
     }
     const clarified = await invoke(attempt!.clarification, prompt, 'clarification');
-    if (isLimited(providerDiagnostics(clarified, prompt))) { failures.push(`${choice.model}: malformed original VERDICT; restricted clarification`); continue; }
+    if (isLimited(diagnosticsFor(clarified, prompt))) { failures.push(`${choice.model}: malformed original VERDICT; restricted clarification`); continue; }
     if (clarified.code !== 0) { failures.push(`${choice.model}: malformed original VERDICT; clarification exit ${clarified.code}`); continue; }
     const selected = reviewAnswer(clarified, prompt, isolated);
     if (selected.decision === 'CHANGES') return { kind: 'failed', summary:

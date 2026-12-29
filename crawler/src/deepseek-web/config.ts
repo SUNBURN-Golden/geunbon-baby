@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { FACT_FIELDS } from '../../../shared/collection-schema';
-import { isPriceVariant } from '../../../shared/deal-price-evidence';
+import { CODEX_MODEL, isPriceVariant } from '../../../shared/deal-price-evidence';
 import { canonicalUrl } from '../../../shared/privacy-rules';
 import { loadRegistrySeed } from '../source-registry/seed';
 import { registryUrl, staticEntryReason } from '../source-registry/policy';
@@ -100,13 +100,13 @@ export function cycleInterval(value = process.env.DEEPSEEK_WEB_DAEMON_MS): numbe
   return interval;
 }
 
-/** No legacy model name is assumed to be Flash. Operators register verified aliases. */
+/** Old Flash selectors resolve to the new profile, including its cache identity. */
 export function modelProfile(config: DeepSeekWebConfig, selector = process.env.DEEPSEEK_MODEL ?? config.model.default_model) {
   const profiles = config.model?.profiles;
   const id = (v: unknown) => typeof v === 'string' && /^[a-zA-Z0-9_.-]{1,80}$/.test(v);
-  if (config.model?.provider !== 'deepseek' || !Array.isArray(profiles) || profiles.length < 1 || profiles.some(p => !p || !id(p.id) || !id(p.provider_model) || !Array.isArray(p.aliases) || !p.aliases.every(id) || p.thinking?.type !== 'disabled' || p.max_completion_tokens !== config.budget.max_completion_tokens)) throw new Error('deepseek_model_profile_unverified');
+  if (config.model?.provider !== 'codex' || !Array.isArray(profiles) || profiles.length < 1 || profiles.some(p => !p || !id(p.id) || p.provider_model !== CODEX_MODEL || !Array.isArray(p.aliases) || !p.aliases.every(id) || p.reasoning_effort !== 'xhigh' || p.max_completion_tokens !== config.budget.max_completion_tokens)) throw new Error('deepseek_model_profile_unverified');
   const matches = profiles.filter(p => p.id === selector || p.provider_model === selector || p.aliases.includes(selector));
   const p = matches[0];
   if (matches.length !== 1 || !p) throw new Error('deepseek_model_profile_unverified');
-  return Object.freeze({ ...p, thinking: Object.freeze({ type: 'disabled' as const }) });
+  return Object.freeze({ ...p });
 }

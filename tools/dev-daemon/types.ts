@@ -3,7 +3,7 @@ export type Stage = 'prepare' | 'design' | 'design-review' | 'design-revise' | '
   'build-review' | 'review-fix' | 're-review' | 'validate' | 'commit' | 'publish' | 'merge' | 'audit' | 'audit-enqueue' | 'done' | 'failed';
 export type ModelKey = 'fable' | 'astra63' | 'astra6' | 'opus55' | 'sol61' | 'sonnet' | 'glm' | 'swe2' | 'neon' | 'glm-review' | 'deepseek-flash';
 export interface Model { provider: Provider; id: string; note?: string }
-export interface Choice { model: ModelKey; effort?: 'medium' | 'high' | 'max' }
+export interface Choice { model: ModelKey; effort?: 'medium' | 'high' | 'xhigh' | 'max' }
 export interface ModelsConfig { models: Record<ModelKey, Model> }
 export interface Task {
   id: string;
