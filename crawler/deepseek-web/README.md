@@ -17,16 +17,15 @@
 | 환경 변수 | 기본값 | 적용 범위 |
 | --- | --- | --- |
 | `EXTRACTION_PROVIDER` | `codex` | `gpt-6.3-astra`의 추출 추론 수준은 `xhigh`로 고정합니다. 기존 `auto`와 `deepseek`도 같은 CLI를 사용합니다. |
-| `VERIFICATION_PROVIDER_CHAIN` | `qwen,codex` | Qwen이 사용 불가일 때 Codex로 다시 판독합니다. 기존 `deepseek` 항목은 `codex`로 치환하고 먼저 나온 순서대로 한 번씩만 시도합니다. |
-| `VERIFICATION_CODEX_REASONING_EFFORT` | `xhigh` | 검증용 Codex도 `xhigh`로 고정합니다. 기존 설정값 `minimal`, `low`, `medium`, `high`도 허용하지만 추론 수준은 바뀌지 않습니다. |
+| `VERIFICATION_PROVIDER_CHAIN` | `qwen,codex` | `qwen`은 Astra `medium`, `deepseek`과 `codex`는 Astra `xhigh`입니다. 사용할 수 없는 검증기는 건너뛰고 지정한 순서대로 각 추론 수준을 한 번씩 시도합니다. |
+| `VERIFICATION_CODEX_REASONING_EFFORT` | `xhigh` | 기존 설정값의 유효성만 확인합니다. 각 항목의 추론 수준은 고정입니다. |
 | `CODEX_OFFER_BINARY` | PATH의 `codex` | 모든 수집기 Codex 호출에 적용합니다. Linux 실행 계정에 인증이 필요합니다. |
-| `QWEN_MODEL`, `QWEN_OFFER_ENDPOINT` | `qwen4-max-preview`, `offers.json`의 싱가포르 Token Plan 엔드포인트 | 공구 데몬과 판매자 이력 검증에 적용합니다. 모델 ID는 고정하며 `QWEN_API_KEY` 미설정 시 기존 Linux 키 파일을 사용합니다. |
 
-- 두 역할을 모두 Codex로 실행하려면 `EXTRACTION_PROVIDER=codex`, `VERIFICATION_PROVIDER_CHAIN=codex`로 지정합니다. 별도 가격 검증과 판매자 이력의 독립 검증기는 계속 Qwen입니다.
+- 기존 `VERIFICATION_PROVIDER_CHAIN=qwen,deepseek`는 `medium`부터 시도합니다. 별도 가격 판독과 판매자 이력은 `xhigh`, `medium` 순서로 고정합니다. `QWEN_MODEL`, `QWEN_OFFER_ENDPOINT`, `QWEN_API_KEY`는 사용하지 않습니다.
 - `DEEPSEEK_API_KEY`와 `DEEPSEEK_OFFER_ENDPOINT`는 사용하지 않습니다. `DEEPSEEK_MODEL`은 생략할 수 있으며 `flash`, `deepseek-flash`, `astra63`, `gpt-6.3-astra`는 모두 Astra로 연결합니다.
 - Codex는 검색과 셸을 끄고 읽기 전용으로 실행합니다. 공구 데몬은 Codex 호출을 직렬화하며 호출당 10분이 지나거나 작업이 취소되면 자식 프로세스를 종료합니다.
-- 해당 사이클에서 사용 불가로 확인된 검증기는 다음 상품에서 건너뜁니다. `fallback_reason`에 사유를, `provider`에 실제 모델 ID를 기록합니다. 원문별 검증 근거에도 각 판독의 모델 ID가 남습니다. 이전 `gpt-6.2-sol` 및 Flash 근거도 해당 형식으로 읽을 수 있습니다.
-- `offers.json`의 추출·검증 프로필별 예산은 해당 역할의 HTTP 호출과 Codex 호출을 합산합니다. SQLite 사용량 기록에서는 모델별 호출·토큰을 집계합니다. Codex 호출이 끝나면 출력 토큰 한도를 확인하며, 입력 또는 출력 토큰 수가 누락되면 판독 결과를 폐기합니다. 사용량 미확인 호출에는 예약 토큰을 적용합니다.
+- 해당 사이클에서 사용 불가로 확인된 검증기는 다음 상품에서 건너뜁니다. 단, 사용할 수 있는 검증기가 하나도 남지 않으면 `codex_exit`로 종료된 검증기는 같은 사이클에서도 다음 상품에 다시 시도합니다. `fallback_reason`에 사유를, `provider`에 모델 ID를, `reasoning_effort`에 추론 수준을 기록합니다. 원문별 판독 근거에도 모델과 추론 수준이 남습니다. 모델 ID만 담은 이전 근거는 원래 형식으로 읽습니다.
+- `offers.json`의 추출·검증 프로필별 예산은 이전 호출과 폴백을 포함해 역할별로 합산합니다. SQLite 사용량 기록에서는 모델과 추론 수준별 호출·토큰을 집계합니다. Codex 호출이 끝나면 출력 토큰 한도를 확인하며, 입력 또는 출력 토큰 수가 누락되면 판독 결과를 폐기합니다. 사용량 미확인 호출에는 예약 토큰을 적용합니다.
 - `heartbeat.json`과 `offer-heartbeat.json`에는 현재 사이클의 모델, 폴백 사유, 후보·추출·전송·등록 수와 모델 사용량이 나옵니다. `cycle-audit.jsonl`은 첫 후보 처리 시점과 사이클 종료 시점을, `outcomes.jsonl`은 개별 호출 및 판독 결과를 기록합니다. 공구 데몬 행은 `collector: "offers"`로 확인할 수 있습니다.
 
 기본 디렉터리: `DEEPSEEK_WEB_STATE_DIR` 또는 `.local/deepseek-web/`
@@ -331,15 +330,15 @@ owns execution of these suites and repository validation/build checks.
 
 ## Verified deal prices
 
-With `DEAL_PRICE_VERIFICATION=1`, the Linux runner verifies prices alongside metadata delivery. It captures the product region once, filters it for privacy, then sends the same bounded text independently to Codex (`gpt-6.3-astra`, `xhigh`) and `qwen4-max-preview`. Price, deadline precision, and configuration must be present in the corresponding labeled source spans. The regular list price requires a separate authorized product page and two independent readings of that page. Usage settlement covers every attempted completion, including unusable output after a successful response. The workflow retains fixed outcomes and filtered evidence.
+With `DEAL_PRICE_VERIFICATION=1`, the legacy web runner verifies prices alongside metadata delivery. It captures the product region once, filters it for privacy, then sends the same bounded text independently to two separate Codex `gpt-6.3-astra` sessions at `xhigh` and `medium` effort. Price, deadline precision, and configuration must be present in the corresponding labeled source spans. The regular list price requires a separate authorized product page and two independent readings of that page. Usage settlement covers every attempted completion, including unusable output after a successful response. The workflow retains fixed outcomes and filtered evidence.
 
-An official comparison requires one matching `price_variants` entry for an enabled product page. Each entry has a variant ID, catalog ID, exact configuration and optional source-visible SKUs. The catalog supplies brand and model aliases. Selected option rows and product headings must support the configuration and the whole-item price. Match the actual product path against the manufacturer/importer registry rules and approve the `official_msrp` field for that scope and expiry. The configured standalone beech and oak Tripp Trapp variants require current registry approval before use. Authorization is checked before every comparison fetch and every redirected request. Cache reuse requires a current authorized fetch and matching approval, verifier, model IDs, and source URLs and hashes.
+An official comparison requires one matching `price_variants` entry for an enabled product page. Each entry has a variant ID, catalog ID, exact configuration and optional source-visible SKUs. The catalog supplies brand and model aliases. Selected option rows and product headings must support the configuration and the whole-item price. Match the actual product path against the manufacturer/importer registry rules and approve the `official_msrp` field for that scope and expiry. The configured standalone beech and oak Tripp Trapp variants require current registry approval before use. Authorization is checked before every comparison fetch and every redirected request. Cache reuse requires a current authorized fetch and matching approval, verifier, model IDs, reasoning efforts, and source URLs and hashes.
 
 Price sidecars bind to the queue revision and its prepared source hash. The manual promotion CLI accepts the current queue line and rechecks the official approval against `COLLECTOR_DB` before sending its evidence and before promotion. Regenerate older sidecars under the current verifier. For manual promotion by candidate ID, pass the reviewed ID with `--price-evidence-id` and its revision with `--expected-revision`. After changing official-source approval, sync the current registry scopes to the site. [Price-source synchronization](../README.md#검증-가격-수집과-일회성-백필)
 
 With `AGAMAJUNG_API_URL` and `INGEST_TOKEN` configured, scheduled price-verification runs reserve one page slot to revisit an approved external offer, including archived offers and offers awaiting initial or replacement proof. The runner rotates through site targets, checks domain and robots policy, and stores a six-hour revisit deadline by default. The official page is checked even when the offer is unchanged. The site can renew unchanged facts, stage new observations, and invalidate other deals that depend on a contradicted official comparison. An explicit closure on an otherwise identical capture moves the deal to the archive using its last verified comparison. The site keeps observation revisions and still requires human review for changed prices, deadlines, or configurations.
 
-Alibaba documents the Singapore Token Plan endpoint and `qwen4-max-preview` for interactive coding tools. The Linux host owner must verify account availability and permission for automated use before activation. The Qwen credential is read at runtime on Linux. No credential or raw provider response belongs in the sidecar. [Qwen model configuration](https://www.alibabacloud.com/help/en/model-studio/qwen-code)
+Both sessions use `CODEX_OFFER_BINARY` (default `codex`). Keep credentials and raw provider responses out of price sidecars.
 
 Missing official coverage and price disagreements are review outcomes. A retryable provider failure retains the last evidence and leaves the source available for a later cycle, subject to existing request and token caps. Recover with the same state directory and current source approvals. The continuous collector uses direct social readers and checks the exact Threads permalink and author. [Threads and backfill operations](../README.md#검증-가격-수집과-일회성-백필)
 
@@ -370,7 +369,7 @@ The checked-in configuration maps the standalone Stokke chairs below. The live r
 호출 전에 토큰을 예약하고 응답 후 실제 사용량으로 정산합니다. 사용량을 알 수 없으면 예약량을 유지합니다. 요청이 한도를 넘으면 `offer_provider_budget` 경고에 역할·기간·한도 종류를 남기고 해당 요청을 중단합니다. 수집기는 계속 실행되며 시간별 한도는 매시 정각, 일간 한도는 KST 자정에 갱신됩니다.
 
 
-상품마다 공구가, 승인된 공식 페이지의 정가, KST 마감일, 카탈로그 구성, 원문, 모델 판독 일치를 확인합니다. 두 판독은 같은 개인정보 필터링 원문을 독립적으로 읽습니다. 보류 코드는 `missing_offer_price`, `missing_deadline`, `configuration_mismatch`, `missing_official_coverage`, `source_unavailable`, `qwen_disagrees`와 가격 표시 제외 코드입니다. `model-1` 너도밤나무와 `model-2` 오크는 별도의 공식 경로와 구성으로 묶습니다. 현재 Linux registry 승인 및 사이트의 비어 있지 않은 동기화 영수증이 필요합니다. 접수된 근거가 무효화되면 사이트가 해당 가격 바인딩을 해제합니다.
+상품마다 공구가, 승인된 공식 페이지의 정가, KST 마감일, 카탈로그 구성, 원문, 모델 판독 일치를 확인합니다. 두 판독은 같은 개인정보 필터링 원문을 독립적으로 읽습니다. 보류 코드는 `missing_offer_price`, `missing_deadline`, `configuration_mismatch`, `missing_official_coverage`, `source_unavailable`, `verification_disagrees`와 가격 표시 제외 코드입니다. `model-1` 너도밤나무와 `model-2` 오크는 별도의 공식 경로와 구성으로 묶습니다. 현재 Linux registry 승인 및 사이트의 비어 있지 않은 동기화 영수증이 필요합니다. 접수된 근거가 무효화되면 사이트가 해당 가격 바인딩을 해제합니다.
 
 Linux에서 수집과 관리 토큰을 각자의 비밀 파일에서 읽고, HTTPS 사이트의 해당 API 경로로만 보냅니다. 시간별 `metrics-hourly.jsonl`은 완료된 KST 시간대의 조회와 제품·게이트·영수증·모델 사용량을 집계합니다. 사용량이나 비용을 확인할 수 없는 호출은 별도로 집계합니다. Instagram 429, checkpoint, 본인 확인, 2FA 경보는 즉시 같은 파일에 기록됩니다.
 

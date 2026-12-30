@@ -14,7 +14,8 @@ import { enqueuePublicSource } from '../crawler/src/offers/frontier';
 import { PRODUCT_OUTPUT_SCHEMA, type ProviderClients } from '../crawler/src/offers/providers';
 import { OfferRunner } from '../crawler/src/offers/runner';
 import { TransportError, type OfferTransport } from '../crawler/src/offers/transport';
-import { CODEX_MODEL, PRICE_MODELS } from '../shared/deal-price-evidence';
+import * as codex from '../crawler/src/offers/codex';
+import { CODEX_MODEL, PRICE_READERS } from '../shared/deal-price-evidence';
 import { api, migrate } from './helpers/deal-timestamps';
 import { temporaryOfferStore } from './helpers/offer-store';
 import { memoryD1 } from './helpers/sqlite';
@@ -36,7 +37,7 @@ function testSite(db: D1Database) {
   });
 }
 
-function setup(url: string, page: string | number | TransportError, complete: ProviderClients, site: SiteClient, initialTime = now) {
+function setup(url: string, page: string | number | TransportError, complete: ProviderClients | undefined, site: SiteClient, initialTime = now) {
   let clock = initialTime;
   const f = temporaryOfferStore(() => clock);
   const config = offerConfig();
@@ -123,7 +124,8 @@ test.each([403, 503, new TransportError('source_blocked'), new TransportError('o
   },
 );
 
-test.each(['verified', 'disagreement', 'unquoted'] as const)(
+test.each(['verified', 'disagreement', 'unquoted', 'missing_offer_price', 'missing_list_price', 'missing_deadline',
+  'verification_unavailable', 'verification_disagrees'] as const)(
   'two Codex offer readings retain price, deadline, seller, catalog and official checks (%s)', async outcome => {
     const { db, close } = memoryD1();
     vi.spyOn(Date, 'now').mockReturnValue(now);
@@ -135,9 +137,16 @@ test.each(['verified', 'disagreement', 'unquoted'] as const)(
       const reading = mockReading(product ? raw.text : raw.untrusted_source_data, !product);
       if (product && role === 'verification' && outcome === 'disagreement') reading.amount!++;
       if (product && outcome === 'unquoted') reading.price = null;
+      if (product && outcome === 'missing_offer_price' || !product && outcome === 'missing_list_price') {
+        reading.price = null;
+        reading.amount = null;
+      }
+      if (product && outcome === 'missing_deadline') reading.deadline = null;
+      if (role === 'verification' && outcome === 'verification_unavailable') throw new Error('codex_spawn');
       const metadata = { ...emptyExtraction, seller: { value: seller, quote: seller }, offer: { value: detail, quote: detail },
         brand: { value: 'Test brand', quote: '브랜드: Test brand' }, model: { value: 'Test model', quote: '모델: Test model' } };
-      return { content: JSON.stringify(product ? { metadata, price_reading: reading } : reading), model: CODEX_MODEL, finish_reason: 'stop',
+      if (role === 'verification' && outcome === 'verification_disagrees') metadata.seller.value = 'https://other.example.com/';
+      return { content: JSON.stringify(product ? { metadata, price_reading: reading } : reading), ...PRICE_READERS[role === 'extraction' ? 0 : 1], finish_reason: 'stop',
         usage: { prompt_tokens: null, completion_tokens: null, total_tokens: null } };
     });
     const f = setup(detail, offerHtml.replace('</article>', `<a rel="seller" href="${seller}">판매처</a></article>`), complete, site);
@@ -160,23 +169,27 @@ test.each(['verified', 'disagreement', 'unquoted'] as const)(
       } else {
         expect(await db.prepare('SELECT count(*) n FROM deals').first()).toEqual({ n: 0 });
         const row = f.store.db.prepare('SELECT failures FROM offer_product_revisions').get() as { failures: string };
-        expect(JSON.parse(row.failures)).toContain(outcome === 'disagreement' ? 'offer_price_disagreement' : 'unsupported_offer_price');
-        expect(complete).toHaveBeenCalledTimes(2);
+        expect(JSON.parse(row.failures)).toContain(outcome === 'disagreement' ? 'offer_price_disagreement' :
+          outcome === 'unquoted' ? 'unsupported_offer_price' : outcome);
+        expect(complete).toHaveBeenCalledTimes(['missing_list_price', 'verification_disagrees'].includes(outcome) ? 4 : 2);
       }
+      if (outcome === 'verification_unavailable') return;
       f.advance(15 * 60_000);
       await f.runner.tick();
       expect(productCalls()).toEqual(['extraction', 'verification']);
-      expect(complete).toHaveBeenCalledTimes(outcome === 'verified' ? 4 : 2);
+      expect(complete).toHaveBeenCalledTimes(['verified', 'missing_list_price', 'verification_disagrees'].includes(outcome) ? 4 : 2);
     } finally { f.close(); close(); }
   },
 );
 
-test.each(['gpt-6.3-astra', 'gpt-6.2-sol', 'deepseek-flash'])('the runner and Worker accept two independent %s readings', async model => {
+test.each([['qwen,deepseek', 'medium'], ['deepseek,qwen', 'xhigh']] as const)(
+  'the runner and Worker publish independent Astra readings with %s and cache each role', async (chain, effort) => {
+  vi.stubEnv('VERIFICATION_PROVIDER_CHAIN', chain);
   const { db, close } = memoryD1();
   vi.spyOn(Date, 'now').mockReturnValue(now);
   const call = api(db);
   const site = testSite(db);
-  const complete = vi.fn<ProviderClients>(async (_role, input) => {
+  const complete = vi.spyOn(codex, 'codexClient').mockImplementation(options => async input => {
     const product = input.schema === PRODUCT_OUTPUT_SCHEMA;
     const raw = JSON.parse(product ? input.user : input.user.split('\n').at(-1)!);
     const reading = mockReading(product ? raw.text : raw.untrusted_source_data, !product);
@@ -184,11 +197,12 @@ test.each(['gpt-6.3-astra', 'gpt-6.2-sol', 'deepseek-flash'])('the runner and Wo
     const orders_open = product ? { start: raw.text.indexOf(open), quote: open } : null;
     const metadata = { ...emptyExtraction, seller: { value: seller, quote: seller }, offer: { value: detail, quote: detail },
       brand: { value: 'Test brand', quote: '브랜드: Test brand' }, model: { value: 'Test model', quote: '모델: Test model' } };
-    return { content: JSON.stringify(product ? { metadata, price_reading: { ...reading, orders_open } } : reading), model,
-      finish_reason: 'stop', usage: { prompt_tokens: null, completion_tokens: null, total_tokens: null } };
+    return { content: JSON.stringify(product ? { metadata, price_reading: { ...reading, orders_open } } : reading),
+      model: CODEX_MODEL, reasoning_effort: options?.reasoningEffort, finish_reason: 'stop',
+      usage: { prompt_tokens: 2, completion_tokens: 1, total_tokens: 3 } };
   });
   const f = setup(detail, offerHtml.replace('<p>공구가: 390,000원</p>', '<dl><dt>공구가:</dt><dd>390,000원</dd></dl>')
-    .replace('</article>', `<p>공구 주문 가능</p><a rel="seller" href="${seller}">판매처</a></article>`), complete, site);
+    .replace('</article>', `<p>공구 주문 가능</p><a rel="seller" href="${seller}">판매처</a></article>`), undefined, site);
   try {
     await migrate(db);
     const snapshot = catalogSnapshot(await fixtureCatalog(db))!;
@@ -199,7 +213,10 @@ test.each(['gpt-6.3-astra', 'gpt-6.2-sol', 'deepseek-flash'])('the runner and Wo
     expect(await db.prepare('SELECT deal_price_krw,list_price_krw,ends_at FROM deals').first()).toEqual({
       deal_price_krw: 390000, list_price_krw: 430000, ends_at: endsAt,
     });
-    expect(complete).toHaveBeenCalledTimes(4); // Two offer and two official reads.
+    expect(complete.mock.calls.map(([options]) => options?.reasoningEffort)).toEqual(['xhigh', effort, 'xhigh', effort]);
+    const proof = f.store.db.prepare("SELECT body FROM offer_outbox WHERE state='acked'").get()!;
+    const pair = [PRICE_READERS[0], { model: CODEX_MODEL, reasoning_effort: effort }];
+    expect(JSON.parse(String(proof.body)).price_evidence.models).toEqual({ offer: pair, official: pair });
     const rows = await publicDealIds(db, now);
     expect(rows).toHaveLength(1);
     const [{ id }] = rows;
@@ -265,14 +282,14 @@ test.each(['verified', 'missing_price', 'missing_end', 'stale'] as const)(
     const url = 'https://www.instagram.com/p/Fixture/';
     const sellerUrl = 'https://www.instagram.com/store_example';
     const site = testSite(db);
-    const complete = vi.fn<ProviderClients>(async (_role, input) => {
+    const complete = vi.fn<ProviderClients>(async (role, input) => {
       const product = input.schema === PRODUCT_OUTPUT_SCHEMA;
       const raw = JSON.parse(product ? input.user : input.user.split('\n').at(-1)!);
       const reading = mockReading(product ? raw.text : raw.untrusted_source_data, !product);
       const metadata = { ...emptyExtraction, seller: { value: sellerUrl, quote: sellerUrl },
         offer: { value: raw.source, quote: raw.source }, brand: { value: 'Test brand', quote: '브랜드: Test brand' },
         model: { value: 'Test model', quote: '모델: Test model' } };
-      return { content: JSON.stringify(product ? { metadata, price_reading: reading } : reading), model: CODEX_MODEL,
+      return { content: JSON.stringify(product ? { metadata, price_reading: reading } : reading), ...PRICE_READERS[role === 'extraction' ? 0 : 1],
         finish_reason: 'stop', usage: { prompt_tokens: null, completion_tokens: null, total_tokens: null } };
     });
     const f = setup(url, 404, complete, site);
@@ -329,13 +346,13 @@ test.each(['linked period', 'different product', 'missing sale price', 'missing 
     vi.spyOn(Date, 'now').mockReturnValue(now);
     const f = temporaryOfferStore(() => now);
     const config = offerConfig();
-    const complete = vi.fn<ProviderClients>(async (_role, input) => {
+    const complete = vi.fn<ProviderClients>(async (role, input) => {
       const product = input.schema === PRODUCT_OUTPUT_SCHEMA;
       const raw = JSON.parse(product ? input.user : input.user.split('\n').at(-1)!);
       const reading = mockReading(product ? raw.text : raw.untrusted_source_data, !product);
       const metadata = { ...emptyExtraction, seller: { value: sellerUrl, quote: '@' + handle }, offer: { value: purchase, quote: purchase },
         brand: { value: 'Test brand', quote: '브랜드: Test brand' }, model: { value: 'Test model', quote: '모델: Test model' } };
-      return { content: JSON.stringify(product ? { metadata, price_reading: reading } : reading), model: CODEX_MODEL, finish_reason: 'stop',
+      return { content: JSON.stringify(product ? { metadata, price_reading: reading } : reading), ...PRICE_READERS[role === 'extraction' ? 0 : 1], finish_reason: 'stop',
         usage: { prompt_tokens: null, completion_tokens: null, total_tokens: null } };
     });
     const transport = vi.fn<OfferTransport>(async url => {
@@ -397,7 +414,7 @@ test.each([
     const metadata = { ...emptyExtraction, seller: { value: seller, quote: seller }, offer: { value: detail, quote: detail },
       brand: { value: 'Test brand', quote: '브랜드: Test brand' }, model: { value: 'Test model', quote: '모델: Test model' } };
     return { content: JSON.stringify({ metadata, price_reading: mockReading(JSON.parse(input.user).text, false) }),
-      model: PRICE_MODELS[role === 'extraction' ? 0 : 1], finish_reason: 'stop',
+      ...PRICE_READERS[role === 'extraction' ? 0 : 1], finish_reason: 'stop',
       usage: { prompt_tokens: null, completion_tokens: null, total_tokens: null } };
   });
   const f = setup(detail, offerHtml.replace('</article>', `<a rel="seller" href="${seller}">판매처</a></article>`), complete, testSite(db));
@@ -452,7 +469,7 @@ test.each([
     const reading = { amount: scenario === 'deadline' ? 390000 : null, configuration: null, identity: null,
       price: scenario === 'deadline' ? span('공구가: 390,000원') : null,
       deadline: scenario === 'price' ? span('마감일: 2026-11-24') : null };
-    return { model: PRICE_MODELS[0], finish_reason: 'stop', usage: { total_tokens: 3, prompt_tokens: 2, completion_tokens: 1 },
+    return { ...PRICE_READERS[0], finish_reason: 'stop', usage: { total_tokens: 3, prompt_tokens: 2, completion_tokens: 1 },
       content: JSON.stringify({ metadata, price_reading: reading }) };
   });
   const f = setup(url, page, complete, async () => ({ status: 404, data: null }));
@@ -466,7 +483,7 @@ test.each([
     const failures = JSON.parse(String(row?.failures));
     expect(failures.includes('missing_offer_price')).toBe(scenario !== 'deadline');
     expect(failures.includes('missing_deadline')).toBe(scenario !== 'price');
-    expect(failures).not.toContain('qwen_unavailable');
+    expect(failures).not.toContain('verification_unavailable');
     expect(failures).not.toContain('provider_retryable');
     expect(failures.includes('missing_list_price')).toBe(scenario === 'both');
     const summary = f.runner.report!.heartbeat();
@@ -483,14 +500,14 @@ test.each(['supported', 'missing regular', 'unsupported regular', 'unsupported d
   'deferred first reading requires all three source assertions (%s)', async scenario => {
     // Simulate a missed prefilter clue while retaining the original, verifiable capture.
     const missed = vi.spyOn(evidence, 'offerClueFailures').mockReturnValueOnce(['missing_deadline']);
-    const complete = vi.fn<ProviderClients>(async (_, input) => {
+    const complete = vi.fn<ProviderClients>(async (role, input) => {
       const { text } = JSON.parse(input.user);
       const reading = mockReading(text, false);
       if (scenario === 'unsupported deadline') reading.deadline!.start++;
       const regular = scenario === 'missing regular' ? null :
         { value: scenario === 'unsupported regular' ? '1원' : '500,000원', quote: '정가: 500,000원' };
       return { content: JSON.stringify({ metadata: { ...emptyExtraction, regular }, price_reading: reading }),
-        model: CODEX_MODEL, finish_reason: 'stop', usage: { prompt_tokens: null, completion_tokens: null, total_tokens: null } };
+        ...PRICE_READERS[role === 'extraction' ? 0 : 1], finish_reason: 'stop', usage: { prompt_tokens: null, completion_tokens: null, total_tokens: null } };
     });
     const f = setup('https://shop.example.com/product/1', offerHtml.replace('<p>배송비: 3,000원</p>', ''), complete, async () => ({ status: 404, data: null }));
     try {
@@ -518,8 +535,8 @@ test.each(['empty', 'ordinary'] as const)('Pangpang distinguishes zero regions f
 });
 
 const pangpangNow = Date.parse('2026-12-23T00:51:00+09:00');
-const emptyReader = () => vi.fn<ProviderClients>(async () => ({
-  model: PRICE_MODELS[0], finish_reason: 'stop', usage: { total_tokens: 3, prompt_tokens: 2, completion_tokens: 1 },
+const emptyReader = () => vi.fn<ProviderClients>(async role => ({
+  ...PRICE_READERS[role === 'extraction' ? 0 : 1], finish_reason: 'stop', usage: { total_tokens: 3, prompt_tokens: 2, completion_tokens: 1 },
   content: JSON.stringify({ metadata: emptyExtraction,
     price_reading: { amount: null, price: null, deadline: null, configuration: null, identity: null } }),
 }));

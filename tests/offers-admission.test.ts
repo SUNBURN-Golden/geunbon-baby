@@ -11,7 +11,7 @@ import { OfferRunner } from '../crawler/src/offers/runner';
 import { storedSellerSchedule } from '../crawler/src/offers/seller-schedule';
 import { sourceIdentity } from '../crawler/src/offers/source-identity';
 import type { OfferTransport } from '../crawler/src/offers/transport';
-import { assessPriceEvidence, digest, hasLabeledPrice, PRICE_MODELS } from '../shared/deal-price-evidence';
+import { assessPriceEvidence, digest, hasLabeledPrice, PRICE_READERS } from '../shared/deal-price-evidence';
 import { temporaryOfferStore } from './helpers/offer-store';
 import { checkedAt, exampleEvidence, mockReading, offerHtml } from './helpers/verified-deal-prices';
 
@@ -124,7 +124,7 @@ function fixture(pages: Record<string, string | number>, clock = () => now, redi
     return { status: typeof page === 'number' ? page : 200, finalUrl: url, body, headers: {}, cookies: [], bytes: Buffer.from(body) };
   });
   const complete = vi.fn<ProviderClients>(async role => ({
-    model: PRICE_MODELS[role === 'extraction' ? 0 : 1], finish_reason: 'stop', usage: { total_tokens: 3, prompt_tokens: 2, completion_tokens: 1 },
+    ...PRICE_READERS[role === 'extraction' ? 0 : 1], finish_reason: 'stop', usage: { total_tokens: 3, prompt_tokens: 2, completion_tokens: 1 },
     content: JSON.stringify({ metadata: emptyExtraction,
       price_reading: { amount: null, price: null, deadline: null, configuration: null, identity: null } }),
   }));

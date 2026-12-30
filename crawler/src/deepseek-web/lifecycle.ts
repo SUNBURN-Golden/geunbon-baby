@@ -36,7 +36,7 @@ export function initialReport(mode: RunReport['mode'], now: number): RunReport {
 export type CycleContext = {
   dir: string; config: DeepSeekWebConfig; memory: RunMemory; report: RunReport;
   client: DeepSeekClient; store?: CollectorStore; checkpoint: () => Promise<void>;
-  complete: (input: Parameters<DeepSeekClient['complete']>[0], reserve: number, acknowledge?: (completion: Awaited<ReturnType<DeepSeekClient['complete']>>) => PendingResult, provider?: DeepSeekClient, providerKind?: 'codex' | 'qwen') => ReturnType<DeepSeekClient['complete']>;
+  complete: (input: Parameters<DeepSeekClient['complete']>[0], reserve: number, acknowledge?: (completion: Awaited<ReturnType<DeepSeekClient['complete']>>) => PendingResult, provider?: DeepSeekClient, effort?: 'xhigh' | 'medium') => ReturnType<DeepSeekClient['complete']>;
 };
 async function publishTerminal(dir: string, report: RunReport, now: number) {
   await writeHeartbeat(dir, report, 0, now);
@@ -163,6 +163,7 @@ export async function cycleLifecycle(options: RunnerOptions, execute: (ctx: Cycl
     report.lifetime_token_spent = memory.lifetime.token_spent;
     report.lifetime_cycles = memory.lifetime.cycles;
     report.model = profile.provider_model;
+    report.reasoning_effort = profile.reasoning_effort;
     const checkpoint = async () => {
       report.cycle_token_spent = report.token_spent = memory!.cycle.token_spent;
       report.cycle_requests_spent = report.requests_spent = memory!.cycle.requests_spent;
@@ -173,10 +174,10 @@ export async function cycleLifecycle(options: RunnerOptions, execute: (ctx: Cycl
     const client = options.client ?? (options.mode === 'dry_run' ? fixtureClient(process.env.DEEPSEEK_WEB_FIXTURE) :
       { complete: codexClient({ reasoningEffort: profile.reasoning_effort, maxOutputTokens: profile.max_completion_tokens }) });
     const ctx: CycleContext = { dir, config, memory, report, store, client, checkpoint,
-      async complete(input, reserve, acknowledge, provider = client, providerKind = 'codex') {
+      async complete(input, reserve, acknowledge, provider = client, effort = 'xhigh') {
         options.signal?.throwIfAborted();
         if (memory!.pending_result) throw new Error('pending_result_unavailable');
-        const primary = providerKind === 'codex';
+        const primary = effort === 'xhigh';
         if (primary && backoff && Date.parse(backoff.next_attempt_at) > now()) throw new DeepSeekHttpError(backoff.status);
         const priorHit = report.deepseek_prompt_cache_hit_tokens, priorMiss = report.deepseek_prompt_cache_miss_tokens, priorCompletion = report.deepseek_completion_tokens;
         cycleHold(memory!, reserve);
@@ -228,7 +229,7 @@ export async function cycleLifecycle(options: RunnerOptions, execute: (ctx: Cycl
           }
           catch { validationFailed = true; }
         }
-        memory!.active_cycle!.call = primary ? 'settled' : 'settled_qwen';
+        memory!.active_cycle!.call = primary ? 'settled' : 'settled_medium';
         if (validationFailed) report.reason = 'extraction_result_invalid';
         await checkpoint(); // Acknowledged settlement precedes parsing or queue appends.
         options.fault?.('call_settled');

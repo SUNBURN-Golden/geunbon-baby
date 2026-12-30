@@ -185,7 +185,7 @@ export type RunMemory = {
   finalized_cycle_id: string | null;
   terminal_summary: RunReport | null;
   pending_audit: Record<string, unknown> | null;
-  active_cycle: { snapshot: RunReport; call: 'in_flight' | 'settled' | 'settled_qwen' | null } | null;
+  active_cycle: { snapshot: RunReport; call: 'in_flight' | 'settled' | 'settled_medium' | 'settled_qwen' | null } | null;
   updated_at: string;
   plan_notes: string[];
   observed_urls: string[];
@@ -275,6 +275,7 @@ export type RunReport = {
   run_id: string;
   at: string;
   model: string;
+  reasoning_effort?: 'xhigh';
   mode: 'once' | 'dry_run' | 'daemon_tick';
   cycle_token_spent: number;
   cycle_requests_spent: number;
@@ -304,7 +305,7 @@ export type ModelProfile = { id: string; provider_model: string; aliases: string
 export type DeepSeekUsage = { prompt_cache_hit_tokens?: number | null; prompt_cache_miss_tokens?: number | null; prompt_tokens: number | null; completion_tokens: number | null; total_tokens: number | null; total_source?: 'reported' | 'derived' | 'unknown' };
 
 export type DeepSeekClient = {
-  complete: (input: { system: string; user: string; signal?: AbortSignal; schema?: object }) => Promise<{ content: string; usage: DeepSeekUsage; model: string; finish_reason?: string | null }>;
+  complete: (input: { system: string; user: string; signal?: AbortSignal; schema?: object }) => Promise<{ content: string; usage: DeepSeekUsage; model: string; reasoning_effort?: string; finish_reason?: string | null }>;
 };
 
 /** A suppressed invocation references existing state; it is never a synthetic collection cycle. */

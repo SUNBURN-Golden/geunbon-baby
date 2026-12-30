@@ -1,10 +1,10 @@
-import { assessPriceEvidence, offerSourceClosed, PRICE_MODELS, withoutStandaloneClosure } from '../../../shared/deal-price-evidence';
+import { assessPriceEvidence, offerSourceClosed, PRICE_READERS, withoutStandaloneClosure } from '../../../shared/deal-price-evidence';
 import { externalObservations, priceSubmission, priorPriceEvidence } from '../deal-prices/external-observation';
 import { priceRevisit } from '../deal-prices/revisit';
 import { runThreadsRevisit } from '../deal-prices/threads-schedule';
 import { closureEvidence, preparedOfferText } from '../deal-prices/verify';
 import { priceRuntime } from '../deal-prices/runtime';
-import { priceVerificationEnabled, qwenClient } from '../deal-prices/providers';
+import { priceClient, priceVerificationEnabled } from '../deal-prices/providers';
 import { queuePriceRevision, readQueuePrices, writeQueuePrices } from '../deal-prices/review-sidecar';
 import { pangpangIdentityAllowed, pangpangPost } from '../../lib/external/pangpang';
 import { join } from 'node:path';
@@ -165,14 +165,13 @@ async function executeCycle(options: RunnerOptions, ctx: CycleContext): Promise<
   }
   const verifyPrices = options.mode !== 'dry_run' && priceVerificationEnabled();
   const observations = verifyPrices ? externalObservations(process.env.AGAMAJUNG_API_URL, process.env.INGEST_TOKEN, options.fetchImpl) : null;
-  const qwen = options.priceClients?.[1] ?? qwenClient(options.fetchImpl);
-  const priceReader = options.priceClients?.[0] ?? ctx.client;
+  const priceReaders = options.priceClients ?? [ctx.client, priceClient(PRICE_READERS[1])];
   const priceVerifier = verifyPrices ? priceRuntime(async (provider, input) => {
     const admission = cycleAdmit(memory, config);
     if (!admission.ok) throw new Error(admission.reason);
-    const response = await ctx.complete(input, admission.reserve, undefined, provider ? qwen : priceReader, provider ? 'qwen' : 'codex');
+    const response = await ctx.complete(input, admission.reserve, undefined, priceReaders[provider], PRICE_READERS[provider].reasoning_effort);
     await logOutcome(dir, { run_id: runId, cycle_id: cycleId, outcome: 'price_model_call', url: "",
-      detail: { model: PRICE_MODELS[provider], total_tokens: response.usage.total_tokens } });
+      detail: { ...PRICE_READERS[provider], total_tokens: response.usage.total_tokens } });
     return response;
   }, options.store, config, registry, {
     fetcher, now: nowMs,

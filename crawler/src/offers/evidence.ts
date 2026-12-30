@@ -324,12 +324,12 @@ export function evaluateProduct(input: {
   const variant = priceEvidence?.official_approval?.variant;
   const failures = new Set<string>();
   if (!input.extraction) failures.add('extraction_unavailable');
-  if (input.extraction && !input.verification) failures.add('qwen_unavailable');
+  if (input.extraction && !input.verification) failures.add('verification_unavailable');
   if (first.failure) failures.add(first.failure);
   if (!seller) failures.add('seller_unverified');
   if (!offer || input.live !== 'live') failures.add(input.live === 'changed' ? 'source_changed' : 'source_unavailable');
   if (input.extraction?.start && !start || input.verification?.start && !second.start) failures.add('start_unverified');
-  if (input.verification && (second.model?.id !== model?.id || second.seller !== seller || second.offer !== offer || second.start !== start)) failures.add('qwen_disagrees');
+  if (input.verification && (second.model?.id !== model?.id || second.seller !== seller || second.offer !== offer || second.start !== start)) failures.add('verification_disagrees');
   if (region.truncated) failures.add('capture_truncated');
   if (priceEvidence?.offer) {
     if (priceEvidence.offer.readings.some(r => r?.amount == null || !r.price)) failures.add('missing_offer_price');

@@ -8,7 +8,8 @@ import { campaignDetail, dealSelect, type DealWithContext } from '../lib/deals';
 import { ingestVerifiedOffer, mutateVerifiedOffer, verifiedOfferReviewPage } from '../lib/verified-offers';
 import { syncOfficialPriceScopes } from '../lib/official-price-sources';
 import { CLOSE_OFFER, INVALIDATE_OFFER, offerRegionDigest, type FailedOffer } from '../shared/verified-offer';
-import { CODEX_MODEL, COLLECTOR_PRICE_VERIFIER, digest, LEGACY_PRICE_MODELS, PRICE_MODELS, PRICE_VERIFIER, type ReaderPair } from '../shared/deal-price-evidence';
+import { CODEX_MODEL, COLLECTOR_PRICE_VERIFIER, digest, LEGACY_ASTRA_PRICE_MODELS, LEGACY_CODEX_MODEL,
+  LEGACY_PRICE_MODELS, PRICE_READERS, PRICE_VERIFIER, type ReaderPair } from '../shared/deal-price-evidence';
 import { checkedAt } from './helpers/verified-deal-prices';
 import { api, execute, legacy, migrate } from './helpers/deal-timestamps';
 import { memoryD1 } from './helpers/sqlite';
@@ -235,9 +236,9 @@ test.each([PRICE_VERIFIER, COLLECTOR_PRICE_VERIFIER] as const)('checks labeled m
     await migrate(db);
     const { offer, id, scope } = await verifiedFixture();
     expect(await syncOfficialPriceScopes(db, { scopes: [scope], observed_at: checkedAt })).toBeNull();
-    const readers: ReaderPair = [CODEX_MODEL, CODEX_MODEL];
+    const readers: ReaderPair = [...PRICE_READERS];
     offer.price_evidence = verifier === PRICE_VERIFIER
-      ? { ...offer.price_evidence, verifier, models: PRICE_MODELS }
+      ? { ...offer.price_evidence, verifier, models: PRICE_READERS }
       : { ...offer.price_evidence, verifier, models: { offer: readers, official: readers } };
     const price = offer.price_evidence.offer!.readings[0]!;
     offer.metadata[0].price = { value: String(price.amount! + 1), quote: price.price!.quote };
@@ -250,6 +251,24 @@ test.each([PRICE_VERIFIER, COLLECTOR_PRICE_VERIFIER] as const)('checks labeled m
     expect((await ingestVerifiedOffer(db, valid, now)).status).toBe(202);
     const result = await mutateVerifiedOffer(db, id, await requestClaim(valid), false, now);
     expect(result.status, await result.text()).toBe(200);
+  } finally { close(); }
+});
+
+test.each([
+  [CODEX_MODEL, CODEX_MODEL], [LEGACY_CODEX_MODEL, LEGACY_CODEX_MODEL], ['deepseek-flash', 'deepseek-flash'],
+  LEGACY_ASTRA_PRICE_MODELS, LEGACY_PRICE_MODELS,
+] as const)('preserves historical collector proof from %s and %s without inferring effort', async (first, second) => {
+  const { db, close } = memoryD1();
+  try {
+    await migrate(db);
+    const { offer, id, scope } = await verifiedFixture();
+    expect(await syncOfficialPriceScopes(db, { scopes: [scope], observed_at: checkedAt })).toBeNull();
+    const readers: ReaderPair = [first, second];
+    offer.price_evidence = { ...offer.price_evidence, verifier: COLLECTOR_PRICE_VERIFIER, models: { offer: readers, official: readers } };
+    const stored = await seal(offer);
+    expect((await ingestVerifiedOffer(db, stored, now)).status).toBe(202);
+    expect((await mutateVerifiedOffer(db, id, await requestClaim(stored), false, now)).status).toBe(200);
+    expect(await db.prepare(dealSelect(now)).first()).toMatchObject({ deal_price_krw: 390000, list_price_krw: 430000 });
   } finally { close(); }
 });
 

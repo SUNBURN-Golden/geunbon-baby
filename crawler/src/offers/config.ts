@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { CODEX_MODEL, LEGACY_PRICE_MODELS, PRICE_MODELS } from '../../../shared/deal-price-evidence';
+import { CODEX_MODEL, LEGACY_PRICE_MODELS, PRICE_READERS } from '../../../shared/deal-price-evidence';
 import { providerModel } from '../../../shared/verified-offer';
 
 export type Limit = number | null;
@@ -7,7 +7,7 @@ export type Budget = { calls: Limit; tokens: Limit; cost: Limit };
 export const budgetScopes = ['run', 'cycle', 'day', 'cumulative'] as const;
 export type BudgetScope = typeof budgetScopes[number];
 export type ProviderName = 'extraction' | 'verification';
-type Profile = { endpoint?: string; model: string; max_output_tokens: number; estimated_input_tokens: number; budget: Record<BudgetScope, Budget>;
+type Profile = { endpoint?: string; model: string; reasoning_effort: string; max_output_tokens: number; estimated_input_tokens: number; budget: Record<BudgetScope, Budget>;
   rates?: { currency: string; basis: string; input_per_million: number; output_per_million: number } };
 type Limits = { max_pages: Limit; max_depth: Limit; max_queue_urls: Limit; max_details_per_cycle: Limit };
 export type OfferConfig = {
@@ -28,12 +28,9 @@ export function parseOfferConfig(raw: Partial<OfferConfig>): OfferConfig {
   const profiles = {} as OfferConfig['providers'];
   for (const name of ['extraction', 'verification'] as const) {
     const profile = raw.providers[name];
-    if (!profile || profile.model !== PRICE_MODELS[name === 'extraction' ? 0 : 1] || !integer(profile.max_output_tokens, 1) || !integer(profile.estimated_input_tokens, 1)) return invalid();
-    if (name === 'verification') {
-      if (!profile.endpoint) return invalid();
-      const endpoint = new URL(profile.endpoint);
-      if (endpoint.protocol !== 'https:' || endpoint.username || endpoint.password || endpoint.port || endpoint.hash || endpoint.search || !endpoint.pathname.endsWith('/chat/completions')) return invalid();
-    } else if (profile.endpoint !== undefined) return invalid();
+    const reader = PRICE_READERS[name === 'extraction' ? 0 : 1];
+    if (!profile || profile.model !== reader.model || profile.reasoning_effort !== reader.reasoning_effort ||
+        profile.endpoint !== undefined || !integer(profile.max_output_tokens, 1) || !integer(profile.estimated_input_tokens, 1)) return invalid();
     const budget = {} as Profile['budget'];
     for (const scope of budgetScopes) {
       const cap = profile.budget?.[scope] ?? unlimited();
@@ -43,7 +40,6 @@ export function parseOfferConfig(raw: Partial<OfferConfig>): OfferConfig {
       || configuredLimit(profile.rates.input_per_million, true) === null || configuredLimit(profile.rates.output_per_million, true) === null)) return invalid();
     profiles[name] = { ...profile, budget };
   }
-  if (profiles.extraction.model === profiles.verification.model) return invalid();
   const common = Object.fromEntries(limits.map(name => [name, configuredLimit(raw.limits?.[name])])) as Limits;
   for (const override of Object.values(raw.source_limits ?? {})) for (const name of limits)
     if (Object.hasOwn(override, name)) configuredLimit(override[name]);
@@ -59,8 +55,6 @@ export function offerConfig() {
   // without sending Codex requests or credentials to an HTTP endpoint.
   const model = process.env.DEEPSEEK_MODEL;
   if (model && ![LEGACY_PRICE_MODELS[0], 'flash', CODEX_MODEL, 'astra63'].includes(model)) return invalid();
-  if (process.env.QWEN_MODEL) raw.providers.verification.model = process.env.QWEN_MODEL;
-  if (process.env.QWEN_OFFER_ENDPOINT) raw.providers.verification.endpoint = process.env.QWEN_OFFER_ENDPOINT;
   const config = parseOfferConfig(raw);
   for (const [scope, period] of [['day', 'DAILY'], ['cycle', 'CYCLE']] as const) {
     for (const [field, unit] of [['calls', 'CALL'], ['tokens', 'TOKEN']] as const) {

@@ -1,7 +1,7 @@
-import { CODEX_MODEL } from './deal-price-evidence';
+import { CODEX_MODEL, PRICE_READERS, type PriceReader } from './deal-price-evidence';
 
-export const sellerReaders = ['codex', 'qwen'] as const;
-export type Provider = typeof sellerReaders[number];
+export const sellerReaders = ['extraction', 'verification'] as const;
+export type SellerReader = typeof sellerReaders[number];
 export type Claim = {
   brand_id: string;
   seller_id: string;
@@ -16,15 +16,16 @@ export type Claim = {
   captured_at: string;
 };
 export type Verdict = {
-  provider: Provider | 'deepseek';
+  provider: 'codex' | 'qwen' | 'deepseek';
   model: string;
+  reasoning_effort?: PriceReader['reasoning_effort'];
   run_id: string;
   verdict: 'affirmed';
   claim: Claim;
   passage_hash: string;
 };
 export type Attestation = {
-  version: 1;
+  version: 1 | 2;
   key_id: string;
   claim: Claim;
   results: [Verdict & { result_digest: string }, Verdict & { result_digest: string }];
@@ -32,7 +33,7 @@ export type Attestation = {
 export type SignedAttestation = { envelope: Attestation; digest: string; signature: string };
 export type OfficialPolicy = {
   keys: Record<string, string>;
-  models: { codex?: string[]; deepseek?: string[]; qwen: string[] };
+  models: { codex?: string[]; deepseek?: string[]; qwen?: string[] };
   brands: Record<string, { hosts: Record<string, string>; accounts: Record<string, string> }>;
 };
 
@@ -86,8 +87,10 @@ export function claimAllowed(value: unknown, policy: Pick<OfficialPolicy, 'brand
       platform === 'threads' && ['threads.net', 'threads.com'].includes(host) &&
       url.pathname.startsWith(`/@${author}/post/`) && /^\/[a-zA-Z0-9_-]+\/?$/.test(url.pathname.slice(`/@${author}/post`.length)));
 }
-export function verdictAllowed(value: unknown, provider: Verdict['provider'], claim: Claim, policy: OfficialPolicy): value is Verdict {
-  return dictionary(value) && exact(value, ['provider','model','run_id','verdict','claim','passage_hash']) &&
+export function verdictAllowed(value: unknown, provider: Verdict['provider'], claim: Claim, policy: OfficialPolicy,
+  reader?: PriceReader): value is Verdict {
+  return dictionary(value) && exact(value, ['provider','model','run_id','verdict','claim','passage_hash', ...(reader ? ['reasoning_effort'] : [])]) &&
+    (!reader || value.reasoning_effort === reader.reasoning_effort) &&
     value.provider === provider && token(value.model) && Array.isArray(policy.models[provider]) && policy.models[provider].includes(value.model) &&
     (provider !== 'codex' || value.model === CODEX_MODEL) &&
     token(value.run_id) && value.verdict === 'affirmed' && canonical(value.claim) === canonical(claim) && isDigest(value.passage_hash);
@@ -103,16 +106,19 @@ export async function verifyAttestation(packet: unknown, policy: OfficialPolicy)
   try {
     if (!dictionary(packet) || !exact(packet, ['envelope','digest','signature']) || !isDigest(packet.digest) || typeof packet.signature !== 'string') return null;
     const e = packet.envelope;
-    if (!dictionary(e) || !exact(e, ['version','key_id','claim','results']) || e.version !== 1 || !token(e.key_id) ||
+    if (!dictionary(e) || !exact(e, ['version','key_id','claim','results']) || (e.version !== 1 && e.version !== 2) || !token(e.key_id) ||
       !Object.hasOwn(policy.keys, e.key_id) || !claimAllowed(e.claim, policy) || !Array.isArray(e.results) || e.results.length !== 2) return null;
     // Preserve signatures on existing packets. Legacy models still need
     // explicit authorization in the original provider's allowlist.
-    const readers = e.results[0]?.provider === 'deepseek' ? ['deepseek', 'qwen'] as const : sellerReaders;
-    for (const [index, provider] of readers.entries()) {
+    const providers = e.version === 2 ? ['codex', 'codex'] as const :
+      e.results[0]?.provider === 'deepseek' ? ['deepseek', 'qwen'] as const : ['codex', 'qwen'] as const;
+    if (e.version === 2 && e.results[0]?.run_id === e.results[1]?.run_id) return null;
+    for (const [index, provider] of providers.entries()) {
       const result = e.results[index];
       if (!dictionary(result)) return null;
       const { result_digest, ...verdict } = result;
-      if (!verdictAllowed(verdict, provider, e.claim, policy) || !isDigest(result_digest) || await hashJson(verdict) !== result_digest) return null;
+      if (!verdictAllowed(verdict, provider, e.claim, policy, e.version === 2 ? PRICE_READERS[index] : undefined) ||
+          !isDigest(result_digest) || await hashJson(verdict) !== result_digest) return null;
     }
     if (await hashJson(e) !== packet.digest) return null;
     const key = await crypto.subtle.importKey('spki', bytes(policy.keys[e.key_id]), { name: 'Ed25519' }, false, ['verify']);

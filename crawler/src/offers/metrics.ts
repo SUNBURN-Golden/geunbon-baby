@@ -10,7 +10,7 @@ export const kstMidnight = (time: number) => (Math.floor((time + KST) / (24 * HO
 const kst = (time: number) => new Date(time + KST).toISOString().replace('Z', '+09:00');
 type Event = { id: string; at: number; kind: string; data: string };
 type FetchFailure = { code: string; hosts: Record<string, number> };
-type Usage = { error?: string | null; model: string; input: number | null; output: number | null; total: number | null; cost: number | null; currency: string | null; rate_basis: string | null };
+type Usage = { error?: string | null; model: string; reasoning_effort?: string; input: number | null; output: number | null; total: number | null; cost: number | null; currency: string | null; rate_basis: string | null };
 type EventData = {
   scan: object;
   product: { product: string };
@@ -41,8 +41,27 @@ export function recordOfferFetchFailure(store: CollectorStore, host: string, cod
   });
 }
 
+const emptyUsage = () => ({ calls: 0, input_tokens: 0, output_tokens: 0, total_tokens: 0, error_tokens: 0, success_tokens: 0,
+  unknown_usage: 0, unknown_cost: 0, costs: {} as Record<string, number> });
+type HourlyUsage = ReturnType<typeof emptyUsage>;
+function addUsage(model: HourlyUsage, usage: Usage) {
+  model.calls++;
+  model.input_tokens += usage.input ?? 0;
+  model.output_tokens += usage.output ?? 0;
+  model.total_tokens += usage.total ?? 0;
+  // Historical charges without a recorded result remain unclassified.
+  if (usage.error === null) model.success_tokens += usage.total ?? 0;
+  if (usage.error) model.error_tokens += usage.total ?? 0;
+  if (usage.input === null || usage.output === null || usage.total === null) model.unknown_usage++;
+  if (usage.cost === null || usage.currency === null || usage.rate_basis === null) model.unknown_cost++;
+  else {
+    const key = `${usage.currency}:${usage.rate_basis}`;
+    model.costs[key] = (model.costs[key] ?? 0) + usage.cost;
+  }
+}
+
 function hourRecord(events: Event[], start: number) {
-  const models: Record<string, { calls: number; input_tokens: number; output_tokens: number; total_tokens: number; error_tokens: number; success_tokens: number; unknown_usage: number; unknown_cost: number; costs: Record<string, number> }> = Object.create(null);
+  const models: Record<string, HourlyUsage & { by_effort: Record<string, HourlyUsage> }> = Object.create(null);
   const fetchFailures: Record<string, FetchFailure['hosts']> = Object.create(null);
   const quarantined: Record<string, number> = Object.create(null);
   const products = new Set<string>(), verified = new Set<string>(), rejected = new Set<string>();
@@ -72,20 +91,9 @@ function hourRecord(events: Event[], start: number) {
     }
     if (event.kind === 'model') {
       const usage = JSON.parse(event.data) as Usage;
-      const model = models[usage.model] ??= { calls: 0, input_tokens: 0, output_tokens: 0, total_tokens: 0, error_tokens: 0, success_tokens: 0, unknown_usage: 0, unknown_cost: 0, costs: {} };
-      model.calls++;
-      model.input_tokens += usage.input ?? 0;
-      model.output_tokens += usage.output ?? 0;
-      model.total_tokens += usage.total ?? 0;
-      // Historical charges without a recorded result remain unclassified.
-      if (usage.error === null) model.success_tokens += usage.total ?? 0;
-      if (usage.error) model.error_tokens += usage.total ?? 0;
-      if (usage.input === null || usage.output === null || usage.total === null) model.unknown_usage++;
-      if (usage.cost === null || usage.currency === null || usage.rate_basis === null) model.unknown_cost++;
-      else {
-        const key = `${usage.currency}:${usage.rate_basis}`;
-        model.costs[key] = (model.costs[key] ?? 0) + usage.cost;
-      }
+      const model = models[usage.model] ??= { ...emptyUsage(), by_effort: {} };
+      addUsage(model, usage);
+      if (usage.reasoning_effort) addUsage(model.by_effort[usage.reasoning_effort] ??= emptyUsage(), usage);
     }
   }
   return { id: `hour:${start}`, type: 'hour', start_kst: kst(start), end_kst: kst(start + HOUR),

@@ -15,7 +15,7 @@ import { loadRegistrySeed } from '../crawler/src/source-registry/seed';
 import { handleApi, adminDeal } from '../lib/api';
 import { activeDealCount, activeDealPreview, endedDealCount, modelDealSummaries } from '../lib/deals';
 import type { Env } from '../lib/db';
-import { PRICE_MODELS, type Configuration, type Reading } from '../shared/deal-price-evidence';
+import { PRICE_READERS, type Configuration, type Reading } from '../shared/deal-price-evidence';
 import { fixture, source } from './helpers/collector';
 import { migrate } from './helpers/deal-timestamps';
 import { memoryD1 } from './helpers/sqlite';
@@ -105,12 +105,12 @@ test('routine web verification binds option prices and refreshes active and arch
     const bodies = new Map<string, string>();
     const requests: string[] = [];
     const readings: string[] = [];
-    const clients = PRICE_MODELS.map((model, provider) => ({
+    const clients = PRICE_READERS.map((reader, provider) => ({
       complete: async ({ user }: { user: string }) => {
         const officialSide = user.startsWith('Read the manufacturer');
         const { untrusted_source_data: text } = JSON.parse(user.split('\n').at(-1)!);
-        readings.push(model + (officialSide ? ':official' : ':offer'));
-        return { model, content: JSON.stringify(readFixture(text, officialSide, wanted, disagree && provider === 1)),
+        readings.push(reader.reasoning_effort + (officialSide ? ':official' : ':offer'));
+        return { ...reader, content: JSON.stringify(readFixture(text, officialSide, wanted, disagree && provider === 1)),
           usage: { prompt_tokens: 60, completion_tokens: 60, total_tokens: 120 } };
       },
     })) as unknown as NonNullable<Parameters<typeof runDeepSeekWeb>[0]['priceClients']>;
@@ -157,7 +157,7 @@ test('routine web verification binds option prices and refreshes active and arch
     const evidence = (await adminDeal(site.db, chair))?.price_review;
     expect(evidence?.evidence.official_approval?.variant?.id, JSON.stringify({ report, readings, requests, evidence })).toBe('chair');
     expect(evidence?.result.facts).toMatchObject({ deal_price_krw: 390000, list_price_krw: 430000, ends_at: deadline, list_price_source_url: official, orders_open: true });
-    expect(readings).toEqual(['gpt-6.3-astra:offer', 'qwen4-max-preview:offer', 'gpt-6.3-astra:official', 'qwen4-max-preview:official']);
+    expect(readings).toEqual(['xhigh:offer', 'medium:offer', 'xhigh:official', 'medium:official']);
     expect(await activeDealCount(site.db, now)).toBe(0);
     await apply(chair);
     const first = (await activeDealPreview(site.db, now))[0];
@@ -283,10 +283,10 @@ test('the daemon revisits an admitted Threads post across restarts and respects 
     });
     await registerThreadsPost(dir, registry, permalink);
     const config = loadDeepSeekWebConfig();
-    const clients = PRICE_MODELS.map(model => ({
+    const clients = PRICE_READERS.map(reader => ({
       complete: async ({ user }: { user: string }) => {
         const { untrusted_source_data: text } = JSON.parse(user.split('\n').at(-1)!);
-        return { model, content: JSON.stringify(mockReading(text, false)), usage: { prompt_tokens: 10, completion_tokens: 10, total_tokens: 20 } };
+        return { ...reader, content: JSON.stringify(mockReading(text, false)), usage: { prompt_tokens: 10, completion_tokens: 10, total_tokens: 20 } };
       },
     })) as unknown as NonNullable<Parameters<typeof runDeepSeekWeb>[0]['priceClients']>;
     const fetchImpl: typeof fetch = async (url, init) => {

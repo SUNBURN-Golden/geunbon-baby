@@ -5,7 +5,7 @@ import { expect, test, vi } from 'vitest';
 import { createPriceVerifier, productText, type PriceCompletion } from '../crawler/src/deal-prices/verify';
 import { backfillApi, runPriceBackfill, type BackfillApi } from '../crawler/src/deal-prices/backfill';
 import { collectThreadsPost, fetchThreadsPost } from '../crawler/src/deal-prices/threads';
-import { assessPriceEvidence, digest, metadataStart, offerDeadlinePrecision, parsePriceEvidence, LEGACY_PRICE_MODELS, PRICE_MODELS, PRICE_VERIFIER,
+import { assessPriceEvidence, digest, metadataStart, offerDeadlinePrecision, parsePriceEvidence, LEGACY_ASTRA_PRICE_MODELS, LEGACY_PRICE_MODELS, PRICE_READERS, PRICE_VERIFIER,
   readRetailConfiguration, type Configuration, type PriceEvidence, type Reading } from '../shared/deal-price-evidence';
 import { checkedAt, endsAt, exampleEvidence, mockReading, offerHtml, officialHtml, officialUrl, officialScope } from './helpers/verified-deal-prices';
 import { preparePage } from '../crawler/src/deepseek-web/page-content';
@@ -27,7 +27,7 @@ function setup({
     const official = input.user.startsWith('Read the manufacturer');
     const reading = mockReading(sourceText(input.user), official);
     change?.(reading, index, official);
-    return { content: JSON.stringify(reading), model: PRICE_MODELS[index], usage };
+    return { content: JSON.stringify(reading), ...PRICE_READERS[index], usage };
   });
   const official = vi.fn(async () => allowed() ? {
     url: officialUrl, text: productText(comparison, officialUrl), observedAt: at,
@@ -56,17 +56,20 @@ test('both blind providers receive byte-identical privacy-filtered HTML captures
   expect(official).toHaveBeenCalledTimes(2);
 });
 
-test('historical Flash evidence stays valid but is never relabeled as a new Astra reading', async () => {
+test.each([LEGACY_PRICE_MODELS, LEGACY_ASTRA_PRICE_MODELS] as const)(
+  'historical %s / %s evidence stays valid but cannot fill a new Astra price cache', async (first, second) => {
   const source = productText(offerHtml, offer);
   const prior = await setup().verify(offer, source, at);
-  const legacy = { ...prior, verifier: PRICE_VERIFIER, models: LEGACY_PRICE_MODELS } as const;
+  const legacy = { ...prior, verifier: PRICE_VERIFIER, models: [first, second] } as const;
   expect(await parsePriceEvidence(legacy)).toEqual(legacy);
-  expect(await parsePriceEvidence({ ...legacy, models: ['unknown', PRICE_MODELS[1]] })).toBeNull();
-  expect(await parsePriceEvidence({ ...legacy, models: [PRICE_MODELS[0], PRICE_MODELS[0]] })).toBeNull();
+  expect(await parsePriceEvidence({ ...legacy, models: ['unknown', second] })).toBeNull();
+  expect(await parsePriceEvidence({ ...legacy, models: [PRICE_READERS[0], PRICE_READERS[0]] })).toBeNull();
   const { verify, complete } = setup();
   const current = await verify(offer, source, at, legacy);
   expect(complete.mock.calls.map(([reader]) => reader)).toEqual([0, 1, 0, 1]);
-  expect(current.models).toEqual(['gpt-6.3-astra', 'qwen4-max-preview']);
+  expect(current.models).toEqual(PRICE_READERS);
+  expect(await parsePriceEvidence({ ...current, models: [PRICE_READERS[1], PRICE_READERS[0]] })).toBeNull();
+  expect(await parsePriceEvidence({ ...current, models: [PRICE_READERS[0], { model: first }] })).toBeNull();
   expect(await parsePriceEvidence(current)).toEqual(current);
   expect(assessPriceEvidence(current).outcome).toBe('verified');
 });
@@ -108,7 +111,7 @@ test('zero requires an explicit whole-configuration price and successful unusabl
   expect(assessPriceEvidence(await verify(offer, whole.replace('전체 ', ''), at)).outcome).toBe('unsupported_offer_price');
   const complete = vi.fn<PriceCompletion>(async index => {
     if (!index) throw new Error('fixture provider failure');
-    return { content: '', model: PRICE_MODELS[index], usage };
+    return { content: '', ...PRICE_READERS[index], usage };
   });
   const retry = createPriceVerifier({ complete, official: async () => null });
   expect(assessPriceEvidence(await retry(offer, whole, at)).outcome).toBe('provider_retryable');
@@ -256,7 +259,7 @@ async function retailEvidence(offerLabels = '', officialLabels = offerLabels, {
   };
   const offer = await source(false);
   return {
-    verifier: PRICE_VERIFIER, models: PRICE_MODELS, offer_url: campaignUrl, offer, official: await source(true), failed: null,
+    verifier: PRICE_VERIFIER, models: PRICE_READERS, offer_url: campaignUrl, offer, official: await source(true), failed: null,
     official_approval: { id: 'a'.repeat(64), revision: 2, variant: {
       id: 'onefix', catalog_id: 'model-44', site_model_id: 'model-44', model_aliases: [], brand_aliases: [], skus: [],
       configuration: offer.readings[0]?.configuration ?? { ...unspecified, ...catalog },

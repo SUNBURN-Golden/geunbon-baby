@@ -5,8 +5,7 @@ import { safePath } from '../deepseek-web/atomic-state';
 import type { DeferredClue, ProductFamily } from './admission';
 import type { ModelOutcome } from './collector-providers';
 
-// Report the provider that produced the verification reading, not its raw
-// model ID: Codex and DeepSeek fallbacks use distinctive model names.
+// Keep the provider label stable for reports from previous deployments.
 const verificationProvider = (model: string | null) =>
   model === CODEX_MODEL || model === LEGACY_CODEX_MODEL ? 'codex' : model === LEGACY_PRICE_MODELS[0] ? 'deepseek' : model;
 
@@ -14,6 +13,17 @@ type Count = 'candidates' | 'items_extracted' | 'items_sent_to_review' | 'items_
   | 'sources_scanned' | 'sources_claimed' | 'regions_seen';
 type Counts = Record<Count, number>;
 type Usage = { attempted: number; succeeded: number; tokens: number; unknown_tokens: number; error_tokens: number; success_tokens: number };
+
+const emptyUsage = (): Usage => ({ attempted: 0, succeeded: 0, tokens: 0, unknown_tokens: 0, error_tokens: 0, success_tokens: 0 });
+function addUsage(stats: Usage, error: string | null, tokens: number | null) {
+  stats.attempted++;
+  if (!error) stats.succeeded++;
+  if (tokens === null) stats.unknown_tokens++;
+  else {
+    stats.tokens += tokens;
+    stats[error ? 'error_tokens' : 'success_tokens'] += tokens;
+  }
+}
 
 function emptyFamily() {
   return {
@@ -41,11 +51,13 @@ export class OfferReport {
   private sources = new Map<string, SourceAdmissionStats>();
   private counts: Counts = this.emptyCounts();
   private families: Partial<Record<ProductFamily, FamilyCounts>> = {};
-  private models: Record<string, Usage> = {};
+  private models: Record<string, Usage & { by_effort: Record<string, Usage> }> = {};
   private errors: Record<string, number> = {};
   private fetchErrors: Record<string, number> = {};
   private provider: string | null = null;
   private verification: string | null = null;
+  private extractionEffort: string | null = null;
+  private verificationEffort: string | null = null;
   private fallback: string | null = null;
   private verificationReason: string | null = null;
   private work = false;
@@ -80,6 +92,7 @@ export class OfferReport {
     this.models = {};
     this.errors = {};
     this.fetchErrors = {};
+    this.extractionEffort = this.verificationEffort = null;
     this.provider = this.verification = this.fallback = this.verificationReason = null;
     this.work = false;
     this.checkpointed = false;
@@ -142,17 +155,12 @@ export class OfferReport {
   }
 
   model(outcome: ModelOutcome) {
-    const { role, provider, fallback_reason, attempted, error, tokens, product, evidence, family, field, parsed, supported_price } = outcome;
+    const { role, provider, reasoning_effort, fallback_reason, attempted, error, tokens, product, evidence, family, field, parsed, supported_price } = outcome;
     this.work = true;
-    const stats = this.models[provider] ??= { attempted: 0, succeeded: 0, tokens: 0, unknown_tokens: 0, error_tokens: 0, success_tokens: 0 };
+    const stats = this.models[provider] ??= { ...emptyUsage(), by_effort: {} };
     if (attempted) {
-      stats.attempted++;
-      if (!error) stats.succeeded++;
-      if (tokens === null) stats.unknown_tokens++;
-      else {
-        stats.tokens += tokens;
-        stats[error ? 'error_tokens' : 'success_tokens'] += tokens;
-      }
+      addUsage(stats, error, tokens);
+      if (reasoning_effort) addUsage(stats.by_effort[reasoning_effort] ??= emptyUsage(), error, tokens);
       if (family) {
         const counts = this.family(family);
         if (evidence === 'official') counts[role === 'verification' ? 'official_verification_attempted' : 'official_extraction_attempted']++;
@@ -168,13 +176,13 @@ export class OfferReport {
     }
     if (error) this.errors[error] = (this.errors[error] ?? 0) + 1;
     if (role === 'extraction') {
-      if (attempted) this.provider = provider;
+      if (attempted) { this.provider = provider; this.extractionEffort = reasoning_effort ?? null; }
       this.fallback = fallback_reason ?? this.fallback;
     } else {
-      if (attempted) this.verification = provider;
+      if (attempted) { this.verification = provider; this.verificationEffort = reasoning_effort ?? null; }
       this.verificationReason = fallback_reason ?? this.verificationReason;
     }
-    this.append('outcomes.jsonl', { type: 'model_call', role, provider, fallback_reason, attempted, error, tokens, product, evidence, family, field, parsed, supported_price,
+    this.append('outcomes.jsonl', { type: 'model_call', role, provider, reasoning_effort, fallback_reason, attempted, error, tokens, product, evidence, family, field, parsed, supported_price,
       ...(role === 'verification' ? { verification_provider: verificationProvider(provider), verification_reason: fallback_reason } : {}) });
   }
 
@@ -185,6 +193,7 @@ export class OfferReport {
   private summary() {
     const totals = Object.values(this.models);
     return { cycle_id: 'offers:' + this.run + ':' + this.cycle, ...this.counts, provider: this.provider,
+      reasoning_effort: this.extractionEffort, verification_model: this.verification, verification_reasoning_effort: this.verificationEffort,
       fallback_reason: this.fallback, verification_provider: verificationProvider(this.verification),
       verification_reason: this.verificationReason, providers: structuredClone(this.models), provider_errors: { ...this.errors },
       admission_by_source: structuredClone(Object.fromEntries(this.sources)),

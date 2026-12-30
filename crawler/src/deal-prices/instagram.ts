@@ -14,8 +14,8 @@ export async function instagramPriceEvidence(source: string, text: string, at: s
   // The Instagram process keeps its existing session and browser ownership.
   const store = process.env.COLLECTOR_DB ? openRuntimeCollectorStore() : undefined;
   try {
-    const providers = priceProviders((model, usage) => health('price_model_call', {
-      model, units: usage?.total_tokens ?? null, response: usage !== null,
+    const providers = priceProviders((reader, usage) => health('price_model_call', {
+      ...reader, units: usage?.total_tokens ?? null, response: usage !== null,
     }));
     const complete: PriceCompletion = async (index, input) => {
       if (budget && !budget.provider()) throw new Error('price_budget_exhausted');

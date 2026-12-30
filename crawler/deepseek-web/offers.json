@@ -9,6 +9,7 @@
   "providers": {
     "extraction": {
       "model": "gpt-6.3-astra",
+      "reasoning_effort": "xhigh",
       "max_output_tokens": 2048,
       "estimated_input_tokens": 12000,
       "budget": {
@@ -35,8 +36,8 @@
       }
     },
     "verification": {
-      "endpoint": "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1/chat/completions",
-      "model": "qwen4-max-preview",
+      "model": "gpt-6.3-astra",
+      "reasoning_effort": "medium",
       "max_output_tokens": 2048,
       "estimated_input_tokens": 12000,
       "budget": {

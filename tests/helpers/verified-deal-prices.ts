@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { digest, PRICE_MODELS, PRICE_VERIFIER, type Configuration, type PriceEvidence, type Reading, type Span } from '../../shared/deal-price-evidence';
+import { digest, PRICE_READERS, PRICE_VERIFIER, type Configuration, type PriceEvidence, type Reading, type Span } from '../../shared/deal-price-evidence';
 import { productText } from '../../crawler/src/deal-prices/verify';
 
 const fixture = (name: string) => readFileSync(new URL(`../fixtures/verified-deal-prices/${name}.html`, import.meta.url), 'utf8');
@@ -31,7 +31,7 @@ export async function exampleEvidence(url: string, offer = 390000, list = 430000
   const offerText = productText(offerHtml, url).replace('공구가: 390,000원', `${offer === 0 ? '전체 ' : ''}공구가: ${offer.toLocaleString('ko-KR')}원`);
   const listText = productText(officialHtml, officialUrl).replace('430,000', list.toLocaleString('ko-KR'));
   const a = mockReading(offerText, false), b = mockReading(listText, true);
-  return { verifier: PRICE_VERIFIER, models: PRICE_MODELS, offer_url: url, failed: null, official_approval: officialApproval,
+  return { verifier: PRICE_VERIFIER, models: PRICE_READERS, offer_url: url, failed: null, official_approval: officialApproval,
     offer: { source: { url, text: offerText, hash: await digest(offerText), observed_at: checkedAt }, readings: [a, structuredClone(a)] },
     official: { source: { url: officialUrl, text: listText, hash: await digest(listText), observed_at: checkedAt }, readings: [b, structuredClone(b)] } };
 }
