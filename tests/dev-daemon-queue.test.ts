@@ -624,7 +624,7 @@ describe('durable review stage integration', () => {
     expect(f.daemon.state.active?.round).toBe(0);
     const clarifications = f.calls.filter(c => c.log.includes(`-${stage}-`) && c.log.includes('clarification'));
     expect(clarifications.map(c => c.bin)).toEqual(['codex']);
-    expect(clarifications[0].args).toContain('model_reasoning_effort=medium');
+    expect(clarifications[0].args).toContain('model_reasoning_effort=low');
     for (const command of clarifications) expect(command.args).toContain('read-only');
     expect(f.calls.some(c => c.bin === 'gh' || c.args.includes('commit') || (c.bin === 'npm' && c.log.includes('check-')))).toBe(false);
   });
@@ -745,7 +745,7 @@ it.each(['large patch', 'missing summary'])('blocks API fallback approvals on in
   await until(f.daemon, () => f.daemon.state.active?.stage === 'build-review');
   // Exercise the evidence-only adapters explicitly. Both deployed choices can inspect the workspace.
   vi.spyOn(stages, 'chains', 'get').mockReturnValue({ ...stages.chains,
-    'build-review': [{ model: 'astra63', effort: 'medium' }, { model: 'glm-review' }, { model: 'deepseek-flash', effort: 'high' }],
+    'build-review': [{ model: 'astra63', effort: 'low' }, { model: 'glm-review' }, { model: 'deepseek-flash', effort: 'high' }],
   });
   if (reason === 'large patch') f.setDiff('한😀'.repeat(50000));
   else delete f.daemon.state.active!.outputs.build;

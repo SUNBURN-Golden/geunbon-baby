@@ -55,8 +55,8 @@ export function promptFor(task: Task, blueprint: string, scope = reviewScope(tas
 Read the repository instructions and README, and inspect the relevant files.
 The Next.js/Cloudflare site and the Linux crawler are separate systems. Preserve that boundary.
 Base SHA: ${task.run?.base}. No live calls, production data or secrets. Preserve budgets and caps.
-Public copy must exclude 검수, 게시 and 목록. Use medium effort for all Astra development work.
-Collector extraction and verification each use an independent gpt-6.3-astra medium session.
+Public copy must exclude 검수, 게시 and 목록. Use low effort for all Astra development work.
+Collector extraction and verification each use an independent gpt-6.3-astra low session.
 Agreement on all required evidence is valid verification. Preserve checks for 공구가, 동일 구성 정가 and 확정 마감일.
 Reject disagreements and copied responses. Record the actual model and effort for each role.
 Never expose credentials. Do not push, create/merge PRs, deploy, modify queue files, or change branches.

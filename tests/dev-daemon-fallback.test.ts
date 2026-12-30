@@ -21,9 +21,9 @@ function run(results: Result[], prompt = 'task', stage: 'design' | 'build' | 'au
 
 describe('daemon fallback', () => {
   it('uses the exact requested chains and effort levels', () => {
-    const design = [{ model: 'astra63', effort: 'medium' }, { model: 'astra6', effort: 'medium' }, { model: 'astra63', effort: 'medium' }, { model: 'swe2' }];
-    const build = [{ model: 'astra63', effort: 'medium' }, { model: 'sol61', effort: 'high' }, { model: 'astra63', effort: 'medium' }, { model: 'swe2' }];
-    const review = [{ model: 'astra63', effort: 'medium' }, { model: 'astra63', effort: 'medium' }];
+    const design = [{ model: 'astra63', effort: 'low' }, { model: 'astra6', effort: 'low' }, { model: 'astra63', effort: 'low' }, { model: 'swe2' }];
+    const build = [{ model: 'astra63', effort: 'low' }, { model: 'sol61', effort: 'high' }, { model: 'astra63', effort: 'low' }, { model: 'swe2' }];
+    const review = [{ model: 'astra63', effort: 'low' }, { model: 'astra63', effort: 'low' }];
     expect(chains).toEqual({
       design,
       'design-review': review,
@@ -39,9 +39,9 @@ describe('daemon fallback', () => {
     expect(chains.audit).not.toBe(chains.design);
   });
   it.each([
-    ['design', 'astra6', 'medium'],
+    ['design', 'astra6', 'low'],
     ['build', 'sol61', 'high'],
-    ['audit', 'astra6', 'medium'],
+    ['audit', 'astra6', 'low'],
   ] as const)('tries Astra 6.3 first and retains the first %s fallback', async (stage, model, effort) => {
     const first = run([result('done')], 'task', stage);
     expect(await first.promise).toEqual({ kind: 'success', answer: 'done' });
@@ -49,7 +49,7 @@ describe('daemon fallback', () => {
     const command = modelCommand(models, chains[stage]![0], 'task', '/repo', '/logs/0.log', readOnly(stage));
     expect(first.execute).toHaveBeenCalledWith(command);
     expect(command.bin).toBe('codex');
-    expect(command.args.slice(0, 5)).toEqual(['exec', '-m', 'gpt-6.3-astra', '-c', 'model_reasoning_effort=medium']);
+    expect(command.args.slice(0, 5)).toEqual(['exec', '-m', 'gpt-6.3-astra', '-c', 'model_reasoning_effort=low']);
     expect(command.input).toEqual({ transport: 'stdin', text: 'task' });
     expect(command.args.at(-1)).toBe('-');
     expect(command.args).not.toContain('task');
@@ -186,12 +186,12 @@ describe('runner contracts', () => {
     expect(command.args).not.toContain('--model');
     expect(command.args).toContain('--dangerously-skip-permissions');
   });
-  it.each(['design-review', 'build-review', 're-review'] as const)('runs %s with Astra 6.3 medium in a read-only Codex session', stage => {
+  it.each(['design-review', 'build-review', 're-review'] as const)('runs %s with Astra 6.3 low in a read-only Codex session', stage => {
     const review = modelCommand(models, chains[stage]![0], 'review', '/repo', '/log', readOnly(stage));
     expect(review.bin).toBe('codex');
     expect(review.input).toEqual({ text: 'review', transport: 'stdin' });
     expect(review.answerFile).toBe('/log.answer');
-    expect(review.args).toEqual(['exec', '-m', 'gpt-6.3-astra', '-c', 'model_reasoning_effort=medium',
+    expect(review.args).toEqual(['exec', '-m', 'gpt-6.3-astra', '-c', 'model_reasoning_effort=low',
       '-s', 'read-only', '-c', 'approval_policy="never"', '--ephemeral', '--output-last-message', '/log.answer', '-']);
   });
   it('uses Devin print mode, skips workspace trust, and enforces read-only mounts', () => {
@@ -273,7 +273,7 @@ describe('saved real reviews (historical stream provenance retained)', () => {
     expect(verdict(data.answer)).toBe(entry.expected ?? undefined);
     if (entry.file.includes('empty-quota')) {
       const { outcome, commands } = await reviewRun([{ code: 0, output: data.diagnostics, answer: data.answer,
-        stdout: data.diagnostics, stderr: '' }], undefined, [{ model: 'astra6', effort: 'medium' }]);
+        stdout: data.diagnostics, stderr: '' }], undefined, [{ model: 'astra6', effort: 'low' }]);
       expect(outcome.kind).toBe('pause');
       expect(commands).toHaveLength(1);
     } else if (entry.expected) {
@@ -506,7 +506,7 @@ describe('restriction classification survives compact Codex checkpoints', () => 
   it('retains stderr-only quota diagnostics when restoring a code-zero partial review', async () => {
     const progress: ReviewProgress = { key: 'context', cycle: 0, attempts: [] };
     let durable = structuredClone(progress);
-    const choices: Choice[] = [{ model: 'astra6', effort: 'medium' }];
+    const choices: Choice[] = [{ model: 'astra6', effort: 'low' }];
     await expect(reviewRun([{ code: 0, answer: 'Partial review', output: '',
       stdout: 'Tool transcript', stderr: 'account limited' }], progress, choices, async () => {
       durable = structuredClone(progress);
@@ -520,18 +520,18 @@ describe('restriction classification survives compact Codex checkpoints', () => 
 
 describe('Astra effort policy', () => {
   it.each(['astra63', 'astra6'] as const)('pins %s for omitted and conflicting efforts', async model => {
-    expect(models.models[model].effort).toBe('medium');
+    expect(models.models[model].effort).toBe('low');
     const override = structuredClone(models);
     override.models[model].effort = 'high';
     const command = modelCommand(override, { model }, 'task', '/repo', '/log', false);
-    expect(command.args).toContain('model_reasoning_effort=medium');
+    expect(command.args).toContain('model_reasoning_effort=low');
     const logPath = vi.fn(() => '/log');
     await fallback({ config: override, choices: [{ model, effort: 'high' }], prompt: 'task', cwd: '/repo',
       readOnly: false, logPath, execute: async invocation => {
-        expect(invocation.args).toContain('model_reasoning_effort=medium');
+        expect(invocation.args).toContain('model_reasoning_effort=low');
         return result('done');
       } });
-    expect(logPath).toHaveBeenCalledWith({ model, effort: 'medium' }, 0, 'original', undefined);
+    expect(logPath).toHaveBeenCalledWith({ model, effort: 'low' }, 0, 'original', undefined);
   });
 
   it('preserves the Sol default and applies the Astra policy to a remapped ID', () => {
@@ -539,6 +539,6 @@ describe('Astra effort policy', () => {
     const command = () => modelCommand(override, { model: 'sol61' }, 'task', '/repo', '/log', true);
     expect(command().args).toContain('model_reasoning_effort=high');
     override.models.sol61.id = models.models.astra63.id;
-    expect(command().args).toContain('model_reasoning_effort=medium');
+    expect(command().args).toContain('model_reasoning_effort=low');
   });
 });

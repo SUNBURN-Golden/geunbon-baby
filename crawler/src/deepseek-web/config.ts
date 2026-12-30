@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { FACT_FIELDS } from '../../../shared/collection-schema';
-import { CODEX_MODEL, isPriceVariant } from '../../../shared/deal-price-evidence';
+import { CODEX_MODEL, PRICE_READERS, isPriceVariant } from '../../../shared/deal-price-evidence';
 import { canonicalUrl } from '../../../shared/privacy-rules';
 import { loadRegistrySeed } from '../source-registry/seed';
 import { registryUrl, staticEntryReason } from '../source-registry/policy';
@@ -104,7 +104,7 @@ export function cycleInterval(value = process.env.DEEPSEEK_WEB_DAEMON_MS): numbe
 export function modelProfile(config: DeepSeekWebConfig, selector = process.env.DEEPSEEK_MODEL ?? config.model.default_model) {
   const profiles = config.model?.profiles;
   const id = (v: unknown) => typeof v === 'string' && /^[a-zA-Z0-9_.-]{1,80}$/.test(v);
-  if (config.model?.provider !== 'codex' || !Array.isArray(profiles) || profiles.length < 1 || profiles.some(p => !p || !id(p.id) || p.provider_model !== CODEX_MODEL || !Array.isArray(p.aliases) || !p.aliases.every(id) || p.reasoning_effort !== 'medium' || p.max_completion_tokens !== config.budget.max_completion_tokens)) throw new Error('deepseek_model_profile_unverified');
+  if (config.model?.provider !== 'codex' || !Array.isArray(profiles) || profiles.length < 1 || profiles.some(p => !p || !id(p.id) || p.provider_model !== CODEX_MODEL || !Array.isArray(p.aliases) || !p.aliases.every(id) || p.reasoning_effort !== PRICE_READERS[0].reasoning_effort || p.max_completion_tokens !== config.budget.max_completion_tokens)) throw new Error('deepseek_model_profile_unverified');
   const matches = profiles.filter(p => p.id === selector || p.provider_model === selector || p.aliases.includes(selector));
   const p = matches[0];
   if (matches.length !== 1 || !p) throw new Error('deepseek_model_profile_unverified');

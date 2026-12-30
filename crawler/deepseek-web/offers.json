@@ -9,7 +9,7 @@
   "providers": {
     "extraction": {
       "model": "gpt-6.3-astra",
-      "reasoning_effort": "medium",
+      "reasoning_effort": "low",
       "max_output_tokens": 2048,
       "estimated_input_tokens": 12000,
       "budget": {
@@ -37,7 +37,7 @@
     },
     "verification": {
       "model": "gpt-6.3-astra",
-      "reasoning_effort": "medium",
+      "reasoning_effort": "low",
       "max_output_tokens": 2048,
       "estimated_input_tokens": 12000,
       "budget": {

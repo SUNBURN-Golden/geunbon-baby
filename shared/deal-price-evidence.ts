@@ -5,13 +5,23 @@ export const PRICE_VERIFIER = 'deal-prices@2';
 export const CODEX_MODEL = 'gpt-6.3-astra';
 export const LEGACY_CODEX_MODEL = 'gpt-6.2-sol';
 export const PRICE_READERS = [
-  { model: CODEX_MODEL, reasoning_effort: 'medium' },
-  { model: CODEX_MODEL, reasoning_effort: 'medium' },
+  { model: CODEX_MODEL, reasoning_effort: 'low' },
+  { model: CODEX_MODEL, reasoning_effort: 'low' },
 ] as const;
 export type PriceReader = typeof PRICE_READERS[number];
+export const LEGACY_MEDIUM_READER = { model: CODEX_MODEL, reasoning_effort: 'medium' } as const;
 export const LEGACY_XHIGH_READER = { model: CODEX_MODEL, reasoning_effort: 'xhigh' } as const;
-type StoredReader = PriceReader | typeof LEGACY_XHIGH_READER;
-type FixedPair = readonly [StoredReader, PriceReader];
+type VerifierReader = PriceReader | typeof LEGACY_MEDIUM_READER;
+export type StoredReader = VerifierReader | typeof LEGACY_XHIGH_READER;
+type FixedPair = readonly [StoredReader, VerifierReader];
+
+// Stored pairs can span a rollout. Only the first fixed slot ever used xhigh.
+export function storedFixedReader(index: number, effort: unknown): StoredReader | null {
+  if (index !== 0 && index !== 1) return null;
+  if (effort === PRICE_READERS[index].reasoning_effort) return PRICE_READERS[index];
+  if (effort === 'medium') return LEGACY_MEDIUM_READER;
+  return index === 0 && effort === 'xhigh' ? LEGACY_XHIGH_READER : null;
+}
 export const LEGACY_PRICE_MODELS = ['deepseek-flash', 'qwen4-max-preview'] as const;
 export const LEGACY_ASTRA_PRICE_MODELS = [CODEX_MODEL, LEGACY_PRICE_MODELS[1]] as const;
 export const COLLECTOR_PRICE_VERIFIER = 'deal-prices@3';
@@ -32,8 +42,12 @@ export function priceReader(index: number, response: { model?: unknown; reasonin
 function matchesReader(value: unknown, reader: StoredReader) {
   return record(value) && Object.keys(value).length === 2 && value.model === reader.model && value.reasoning_effort === reader.reasoning_effort;
 }
+function validFixedReader(value: unknown, index: number) {
+  const reader = record(value) && storedFixedReader(index, value.reasoning_effort);
+  return !!reader && matchesReader(value, reader);
+}
 function validCollectorReader(models: unknown[], index: number) {
-  if (matchesReader(models[index], PRICE_READERS[index])) return true;
+  if (validFixedReader(models[index], index)) return true;
   // The old chain could retry verification at xhigh after xhigh extraction.
   return matchesReader(models[index], LEGACY_XHIGH_READER) &&
     (index === 0 || models[0] === null || matchesReader(models[0], LEGACY_XHIGH_READER));
@@ -233,9 +247,9 @@ export async function parsePriceEvidence(value: unknown, takeOfferUrls = false):
   }
   if (value.verifier === PRICE_VERIFIER) {
     const models = value.models;
-    const historical = Array.isArray(models) && models.length === 2 &&
-      matchesReader(models[0], LEGACY_XHIGH_READER) && matchesReader(models[1], PRICE_READERS[1]);
-    if (!historical && !currentPriceReaders(models) && (!Array.isArray(models) || models.length !== 2 || models[1] !== LEGACY_PRICE_MODELS[1] ||
+    const fixed = Array.isArray(models) && models.length === 2 &&
+      validFixedReader(models[0], 0) && validFixedReader(models[1], 1);
+    if (!fixed && (!Array.isArray(models) || models.length !== 2 || models[1] !== LEGACY_PRICE_MODELS[1] ||
         (models[0] !== CODEX_MODEL && models[0] !== LEGACY_PRICE_MODELS[0]))) return null;
   } else if (value.verifier === COLLECTOR_PRICE_VERIFIER && takeOfferUrls && record(value.models) && Object.keys(value.models).length === 2) {
     // Stored v3 evidence predates effort tracking. Never infer an effort for it.

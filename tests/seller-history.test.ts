@@ -200,7 +200,7 @@ test.each(['brand_site','brand_account'] as const)('automatically activates %s e
   expect(inputs[0]).toBe(inputs[1]);
   expect(packet.envelope.version).toBe(2);
   expect(packet.envelope.results.map(r => [r.provider,r.model,r.reasoning_effort])).toEqual([
-    ['codex','gpt-6.3-astra','medium'], ['codex','gpt-6.3-astra','medium'],
+    ['codex','gpt-6.3-astra','low'], ['codex','gpt-6.3-astra','low'],
   ]);
   expect(await verifyAttestation(packet, { ...policy, models: { codex: policy.models.codex } })).toEqual(packet);
   const legacyPolicy = { ...policy, models: { deepseek: ['deepseek-flash'], qwen: policy.models.qwen } };
@@ -221,14 +221,18 @@ test.each(['brand_site','brand_account'] as const)('automatically activates %s e
     expect(await verifyAttestation(legacy, first === 'deepseek' ? legacyPolicy : policy)).toEqual(legacy);
     expect(await verifyAttestation(legacy, first === 'deepseek' ? policy : legacyPolicy)).toBeNull();
   }
-  const historical = structuredClone(packet);
-  const { result_digest: currentDigest, ...firstVerdict } = historical.envelope.results[0];
-  firstVerdict.reasoning_effort = 'xhigh';
-  historical.envelope.results[0] = { ...firstVerdict, result_digest: await hashJson(firstVerdict) };
-  expect(historical.envelope.results[0].result_digest).not.toBe(currentDigest);
-  historical.digest = await hashJson(historical.envelope);
-  historical.signature = Buffer.from(await crypto.subtle.sign('Ed25519', keypair.privateKey, new TextEncoder().encode(canonical(historical.envelope)))).toString('base64url');
-  expect(await verifyAttestation(historical, policy)).toEqual(historical);
+  for (const efforts of [['xhigh', 'medium'], ['medium', 'medium'], ['medium', 'low'], ['low', 'medium'], ['low', 'xhigh']] as const) {
+    const historical = structuredClone(packet);
+    for (const [index, result] of historical.envelope.results.entries()) {
+      const { result_digest, ...verdict } = result;
+      verdict.reasoning_effort = efforts[index];
+      historical.envelope.results[index] = { ...verdict, result_digest: await hashJson(verdict) };
+      if (efforts[index] !== 'low') expect(historical.envelope.results[index].result_digest).not.toBe(result_digest);
+    }
+    historical.digest = await hashJson(historical.envelope);
+    historical.signature = Buffer.from(await crypto.subtle.sign('Ed25519', keypair.privateKey, new TextEncoder().encode(canonical(historical.envelope)))).toString('base64url');
+    expect(await verifyAttestation(historical, policy)).toEqual(efforts[1] === 'xhigh' ? null : historical);
+  }
   const bad = structuredClone(packet);
   bad.envelope.results[1] = {...bad.envelope.results[0]};
   bad.digest = await hashJson(bad.envelope);

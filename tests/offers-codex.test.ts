@@ -15,6 +15,11 @@ import { offerTransport, type OfferTransport } from '../crawler/src/offers/trans
 import { createPriceVerifier, PRICE_OUTPUT_SCHEMA } from '../crawler/src/deal-prices/verify';
 import { temporaryOfferStore } from './helpers/offer-store';
 
+test('the collector launcher only accepts low for new sessions', () => {
+  expect(codexClient({ reasoningEffort: 'low' })).toBeTypeOf('function');
+  expect(() => codexClient({ reasoningEffort: 'medium' })).toThrow('invalid_codex_reasoning_effort');
+});
+
 const now = Date.parse('2026-12-01T00:00:00Z');
 const scope = { run: 'test-run', cycle: 'test-cycle' };
 const input = { system: 'Instruction', user: 'Captured text', schema: METADATA_OUTPUT_SCHEMA };
@@ -33,7 +38,7 @@ function responder(dir: string, content: object | string,
     const assert = require('node:assert/strict');
     const args = process.argv.slice(2);
     assert.deepEqual(args.slice(0, 4), ['exec', '-m', 'gpt-6.3-astra', '-c']);
-    assert.equal(args[4], 'model_reasoning_effort=medium');
+    assert.equal(args[4], 'model_reasoning_effort=low');
     assert.deepEqual(args.slice(5, 7), ['--sandbox', 'read-only']);
     assert(args.includes('--skip-git-repo-check') && !args.includes('--search'));
     assert(args.includes('--ephemeral') && args.includes('web_search=disabled') && args.includes('shell_tool'));
@@ -67,7 +72,7 @@ test.each([
   } finally { f.close(); }
 });
 
-test.each([undefined, 'codex', 'auto', 'deepseek'])('extracts at medium and verifies independently at medium (%s)', async mode => {
+test.each([undefined, 'codex', 'auto', 'deepseek'])('extracts at low and verifies independently at low (%s)', async mode => {
   const f = temporaryOfferStore(() => now);
   try {
     vi.stubEnv('EXTRACTION_PROVIDER', mode);
@@ -87,11 +92,11 @@ test.each([undefined, 'codex', 'auto', 'deepseek'])('extracts at medium and veri
     expect(transport).not.toHaveBeenCalled();
     expect(outcomes).toHaveLength(4);
     expect(outcomes).toEqual(expect.arrayContaining([
-      expect.objectContaining({ role: 'extraction', provider: CODEX_MODEL, reasoning_effort: 'medium', fallback_reason: null, error: null, tokens: 45 }),
-      expect.objectContaining({ role: 'verification', provider: CODEX_MODEL, reasoning_effort: 'medium', fallback_reason: null, error: null }),
+      expect.objectContaining({ role: 'extraction', provider: CODEX_MODEL, reasoning_effort: 'low', fallback_reason: null, error: null, tokens: 45 }),
+      expect.objectContaining({ role: 'verification', provider: CODEX_MODEL, reasoning_effort: 'low', fallback_reason: null, error: null }),
     ]));
-    expect(codexEfforts(f.dir)).toEqual(['model_reasoning_effort=medium', 'model_reasoning_effort=medium',
-      'model_reasoning_effort=medium', 'model_reasoning_effort=medium']);
+    expect(codexEfforts(f.dir)).toEqual(['model_reasoning_effort=low', 'model_reasoning_effort=low',
+      'model_reasoning_effort=low', 'model_reasoning_effort=low']);
     const prompts = readFileSync(join(f.dir, 'codex-prompts.jsonl'), 'utf8').trim().split('\n');
     expect(new Set(prompts).size).toBe(1);
   } finally { f.close(); }
@@ -147,8 +152,8 @@ test('history and standalone price readers use the selected CLI, even with old F
       expect(await prices(i, verificationInput)).toMatchObject(PRICE_READERS[i]);
       expect(usage).toHaveBeenNthCalledWith(i + 1, PRICE_READERS[i], expect.objectContaining({ total_tokens: 45 }));
     }
-    expect(codexEfforts(f.dir)).toEqual(['model_reasoning_effort=medium', 'model_reasoning_effort=medium',
-      'model_reasoning_effort=medium', 'model_reasoning_effort=medium']);
+    expect(codexEfforts(f.dir)).toEqual(['model_reasoning_effort=low', 'model_reasoning_effort=low',
+      'model_reasoning_effort=low', 'model_reasoning_effort=low']);
     expect(transport).not.toHaveBeenCalled();
   } finally { f.close(); }
 });
@@ -232,7 +237,7 @@ test('both Codex price readings are accepted as versioned offer evidence', async
     expect(await parsePriceEvidence(copied, true)).toBeNull();
     expect(await parsePriceEvidence({ ...evidence, models: { offer: [PRICE_READERS[1], { model: CODEX_MODEL, reasoning_effort: 'xhigh' }], official: null } }, true)).toBeNull();
     expect(await parsePriceEvidence({ ...evidence, models: { offer: [PRICE_READERS[0], CODEX_MODEL], official: null } }, true)).toBeNull();
-    expect(codexEfforts(f.dir)).toEqual(['model_reasoning_effort=medium', 'model_reasoning_effort=medium']);
+    expect(codexEfforts(f.dir)).toEqual(['model_reasoning_effort=low', 'model_reasoning_effort=low']);
   } finally { f.close(); }
 });
 
@@ -241,7 +246,7 @@ const priceReading = { amount: 120000, price: { start: 0, quote: priceText }, de
   configuration: null, identity: null };
 const verificationInput = { system: 'Instruction', user: priceText, schema: PRICE_OUTPUT_SCHEMA };
 
-test('qwen,deepseek uses CODEX_OFFER_BINARY for the medium slot even with Qwen credentials', async () => {
+test('qwen,deepseek uses CODEX_OFFER_BINARY for the low slot even with Qwen credentials', async () => {
   const f = temporaryOfferStore(() => now);
   try {
     vi.stubEnv('CODEX_OFFER_BINARY', responder(f.dir, priceReading));
@@ -252,9 +257,9 @@ test('qwen,deepseek uses CODEX_OFFER_BINARY for the medium slot even with Qwen c
     const complete = collectorProviders(f.store, offerConfig(), transport, row => outcomes.push(row));
     expect(await complete('verification', verificationInput, scope)).toMatchObject(PRICE_READERS[1]);
     expect(transport).not.toHaveBeenCalled();
-    expect(codexEfforts(f.dir)).toEqual(['model_reasoning_effort=medium']);
+    expect(codexEfforts(f.dir)).toEqual(['model_reasoning_effort=low']);
     expect(outcomes).toEqual([
-      expect.objectContaining({ role: 'verification', provider: CODEX_MODEL, reasoning_effort: 'medium', fallback_reason: null, error: null, tokens: 45 }),
+      expect.objectContaining({ role: 'verification', provider: CODEX_MODEL, reasoning_effort: 'low', fallback_reason: null, error: null, tokens: 45 }),
     ]);
     const rows = f.store.db.prepare("SELECT data FROM offer_metric_events WHERE kind='model'").all();
     expect(rows.map(row => JSON.parse(String(row.data)))).toEqual([
@@ -263,7 +268,7 @@ test('qwen,deepseek uses CODEX_OFFER_BINARY for the medium slot even with Qwen c
   } finally { f.close(); }
 });
 
-test('a failed medium call and its medium fallback share only the verification budget', async () => {
+test('a failed low call and its low fallback share only the verification budget', async () => {
   const f = temporaryOfferStore(() => now);
   try {
     vi.stubEnv('VERIFICATION_PROVIDER_CHAIN', 'qwen,deepseek');
@@ -274,7 +279,7 @@ test('a failed medium call and its medium fallback share only the verification b
     expect(await complete('verification', verificationInput, scope)).toMatchObject(PRICE_READERS[0]);
     await expect(complete('verification', verificationInput, scope)).rejects.toThrow('offer_provider_budget');
     expect(await complete('extraction', verificationInput, scope)).toMatchObject(PRICE_READERS[0]);
-    expect(codexEfforts(f.dir)).toEqual(['model_reasoning_effort=medium', 'model_reasoning_effort=medium', 'model_reasoning_effort=medium']);
+    expect(codexEfforts(f.dir)).toEqual(['model_reasoning_effort=low', 'model_reasoning_effort=low', 'model_reasoning_effort=low']);
   } finally { f.close(); }
 });
 
@@ -299,23 +304,23 @@ test.each([undefined, 'qwen,deepseek', 'qwen,deepseek,codex', 'qwen,codex,deepse
     const report = new OfferReport(f.dir, scope.run, scope.cycle);
     const complete = collectorProviders(f.store, offerConfig(), vi.fn(), row => { outcomes.push(row); report.model(row); });
     for (let i = 0; i < 2; i++) {
-      expect(await complete('verification', verificationInput, scope)).toMatchObject({ model: CODEX_MODEL, reasoning_effort: 'medium' });
+      expect(await complete('verification', verificationInput, scope)).toMatchObject({ model: CODEX_MODEL, reasoning_effort: 'low' });
     }
     expect(outcomes.map(row => [row.reasoning_effort, row.fallback_reason, row.error])).toEqual([
-      ['medium', null, 'codex_exit'], ['medium', 'codex_exit', null], ['medium', 'codex_exit', null],
+      ['low', null, 'codex_exit'], ['low', 'codex_exit', null], ['low', 'codex_exit', null],
     ]);
     expect(report.heartbeat()).toMatchObject({ verification_provider: 'codex', verification_model: CODEX_MODEL,
-      verification_reasoning_effort: 'medium', verification_reason: 'codex_exit', codex_calls_attempted: 3, codex_calls_succeeded: 2 });
-    expect(complete.readerFor?.('verification', scope.cycle)?.reasoning_effort).toBe('medium');
-    expect(complete.readerFor?.('verification', 'next')?.reasoning_effort).toBe('medium');
+      verification_reasoning_effort: 'low', verification_reason: 'codex_exit', codex_calls_attempted: 3, codex_calls_succeeded: 2 });
+    expect(complete.readerFor?.('verification', scope.cycle)?.reasoning_effort).toBe('low');
+    expect(complete.readerFor?.('verification', 'next')?.reasoning_effort).toBe('low');
     await complete('verification', verificationInput, { ...scope, cycle: 'next' });
-    expect(codexEfforts(f.dir)).toEqual(Array(5).fill('model_reasoning_effort=medium'));
+    expect(codexEfforts(f.dir)).toEqual(Array(5).fill('model_reasoning_effort=low'));
   } finally { f.close(); }
 });
 
 test.each([
-  ['qwen,deepseek', 75, ['medium', 'medium']],
-  ['codex', 1, ['medium']],
+  ['qwen,deepseek', 75, ['low', 'low']],
+  ['codex', 1, ['low']],
 ] as const)('verification recovers in the same cycle when all readers exit (%s, exit %i)', async (chain, exit, efforts) => {
   const f = temporaryOfferStore(() => now);
   try {
@@ -341,7 +346,7 @@ test('a missing CLI exhausts each verification slot once per cycle', async () =>
     const complete = collectorProviders(f.store, offerConfig(), vi.fn(), row => outcomes.push(row));
     for (let i = 0; i < 2; i++) await expect(complete('verification', verificationInput, scope)).rejects.toThrow('codex_spawn');
     expect(outcomes.map(row => [row.reasoning_effort, row.fallback_reason, row.error])).toEqual([
-      ['medium', null, 'codex_spawn'], ['medium', 'codex_spawn', 'codex_spawn'],
+      ['low', null, 'codex_spawn'], ['low', 'codex_spawn', 'codex_spawn'],
     ]);
     expect(complete.readerFor?.('verification', scope.cycle)).toBeUndefined();
     await expect(complete('verification', verificationInput, { ...scope, cycle: 'next' })).rejects.toThrow('codex_spawn');
@@ -354,7 +359,7 @@ test('malformed verification output cannot trigger another attempt', async () =>
   try {
     const complete = collectorProviders(f.store, offerConfig(), vi.fn(), () => {}, { binary: responder(f.dir, '{') });
     await expect(complete('verification', { ...verificationInput, user: '스토케' }, scope)).rejects.toThrow('codex_invalid_json');
-    expect(codexEfforts(f.dir)).toEqual(['model_reasoning_effort=medium']);
+    expect(codexEfforts(f.dir)).toEqual(['model_reasoning_effort=low']);
   } finally { f.close(); }
 });
 
@@ -375,12 +380,12 @@ test.each(['qwen', 'qwen,codex', 'codex', 'deepseek'])(
     vi.stubEnv('DEEPSEEK_API_KEY', 'fixture-only');
     vi.stubEnv('QWEN_API_KEY', '');
     vi.stubEnv('VERIFICATION_PROVIDER_CHAIN', chain);
-    vi.stubEnv('VERIFICATION_CODEX_REASONING_EFFORT', 'low');
+    vi.stubEnv('VERIFICATION_CODEX_REASONING_EFFORT', 'medium');
     const complete = collectorProviders(f.store, offerConfig(), vi.fn(), () => {},
-      { binary: responder(f.dir, extraction), reasoningEffort: 'low' });
+      { binary: responder(f.dir, extraction), reasoningEffort: 'medium' });
     expect(await complete('extraction', { ...input, user: '스토케' }, scope)).toMatchObject({ model: CODEX_MODEL });
     expect(await complete('verification', { ...input, user: '스토케' }, scope)).toMatchObject({ model: CODEX_MODEL });
-    expect(codexEfforts(f.dir)).toEqual(['model_reasoning_effort=medium', 'model_reasoning_effort=medium']);
+    expect(codexEfforts(f.dir)).toEqual(['model_reasoning_effort=low', 'model_reasoning_effort=low']);
   } finally { f.close(); }
 });
 

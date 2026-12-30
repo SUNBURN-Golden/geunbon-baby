@@ -213,7 +213,7 @@ test.each(['qwen,deepseek', 'deepseek,qwen'])(
     expect(await db.prepare('SELECT deal_price_krw,list_price_krw,ends_at FROM deals').first()).toEqual({
       deal_price_krw: 390000, list_price_krw: 430000, ends_at: endsAt,
     });
-    expect(complete.mock.calls.map(([options]) => options?.reasoningEffort)).toEqual(Array(4).fill('medium'));
+    expect(complete.mock.calls.map(([options]) => options?.reasoningEffort)).toEqual(Array(4).fill('low'));
     const proof = f.store.db.prepare("SELECT body FROM offer_outbox WHERE state='acked'").get()!;
     expect(JSON.parse(String(proof.body)).price_evidence.models).toEqual({ offer: PRICE_READERS, official: PRICE_READERS });
     const rows = await publicDealIds(db, now);

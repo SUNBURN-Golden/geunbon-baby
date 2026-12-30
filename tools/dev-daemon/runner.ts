@@ -24,7 +24,7 @@ export function redactor(env: Record<string, string | undefined> = process.env):
 // Apply the policy to the resolved ID too, including aliases in DEV_DAEMON_MODELS.
 export function effectiveChoice(config: ModelsConfig, choice: Choice): Choice {
   const { id, provider } = config.models[choice.model];
-  if (id === 'gpt-6.3-astra' || id === 'gpt-6-astra') return { ...choice, effort: 'medium' };
+  if (id === 'gpt-6.3-astra' || id === 'gpt-6-astra') return { ...choice, effort: 'low' };
   if (provider === 'codex' && !choice.effort) return { ...choice, effort: 'high' };
   return choice;
 }

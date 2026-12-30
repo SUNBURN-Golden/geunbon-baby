@@ -40,7 +40,7 @@ describe('deepseek-web offline runner', () => {
       await writeFile(binary, '#!' + process.execPath + '\n' + `
         const fs = require('node:fs'), assert = require('node:assert/strict');
         const args = process.argv.slice(2);
-        assert.deepEqual(args.slice(0,5), ['exec','-m','gpt-6.3-astra','-c','model_reasoning_effort=medium']);
+        assert.deepEqual(args.slice(0,5), ['exec','-m','gpt-6.3-astra','-c','model_reasoning_effort=low']);
         const schema = JSON.parse(fs.readFileSync(args[args.indexOf('--output-schema') + 1]));
         assert.equal(schema.additionalProperties, false);
         assert(schema.required.includes('in_scope') && schema.required.includes('bundle_items'));

@@ -9,7 +9,7 @@ import { ingestVerifiedOffer, mutateVerifiedOffer, verifiedOfferReviewPage } fro
 import { syncOfficialPriceScopes } from '../lib/official-price-sources';
 import { CLOSE_OFFER, INVALIDATE_OFFER, offerRegionDigest, type FailedOffer } from '../shared/verified-offer';
 import { CODEX_MODEL, COLLECTOR_PRICE_VERIFIER, digest, LEGACY_ASTRA_PRICE_MODELS, LEGACY_CODEX_MODEL,
-  LEGACY_PRICE_MODELS, LEGACY_XHIGH_READER, PRICE_READERS, PRICE_VERIFIER, type ReaderPair } from '../shared/deal-price-evidence';
+  LEGACY_PRICE_MODELS, LEGACY_MEDIUM_READER, LEGACY_XHIGH_READER, PRICE_READERS, PRICE_VERIFIER, type ReaderPair } from '../shared/deal-price-evidence';
 import { checkedAt } from './helpers/verified-deal-prices';
 import { api, execute, legacy, migrate } from './helpers/deal-timestamps';
 import { memoryD1 } from './helpers/sqlite';
@@ -232,8 +232,14 @@ test('home compares accepted exact configurations across ended, invalidated and 
 
 test.each([
   [PRICE_VERIFIER, PRICE_READERS],
+  [PRICE_VERIFIER, [LEGACY_MEDIUM_READER, LEGACY_MEDIUM_READER]],
+  [PRICE_VERIFIER, [LEGACY_XHIGH_READER, LEGACY_MEDIUM_READER]],
+  [PRICE_VERIFIER, [LEGACY_MEDIUM_READER, PRICE_READERS[1]]],
   [PRICE_VERIFIER, [LEGACY_XHIGH_READER, PRICE_READERS[1]]],
   [COLLECTOR_PRICE_VERIFIER, PRICE_READERS],
+  [COLLECTOR_PRICE_VERIFIER, [LEGACY_MEDIUM_READER, LEGACY_MEDIUM_READER]],
+  [COLLECTOR_PRICE_VERIFIER, [LEGACY_XHIGH_READER, LEGACY_MEDIUM_READER]],
+  [COLLECTOR_PRICE_VERIFIER, [LEGACY_MEDIUM_READER, PRICE_READERS[1]]],
   [COLLECTOR_PRICE_VERIFIER, [LEGACY_XHIGH_READER, PRICE_READERS[1]]],
   [COLLECTOR_PRICE_VERIFIER, [LEGACY_XHIGH_READER, LEGACY_XHIGH_READER]],
 ] as const)('checks labeled metadata on Codex offers before accepting %s proof (%#)', async (verifier, pair) => {
@@ -244,9 +250,9 @@ test.each([
     expect(await syncOfficialPriceScopes(db, { scopes: [scope], observed_at: checkedAt })).toBeNull();
     const readers: ReaderPair = [...pair];
     offer.price_evidence = verifier === PRICE_VERIFIER
-      ? { ...offer.price_evidence, verifier, models: [pair[0], PRICE_READERS[1]] }
+      ? { ...offer.price_evidence, verifier, models: pair }
       : { ...offer.price_evidence, verifier, models: { offer: readers, official: readers } };
-    if (pair[0].reasoning_effort === 'medium') {
+    if (pair[0].reasoning_effort === pair[1].reasoning_effort) {
       const [first, second] = offer.price_evidence.offer!.readings;
       first!.run_id = crypto.randomUUID();
       second!.run_id = first!.run_id;

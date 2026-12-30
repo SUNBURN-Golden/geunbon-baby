@@ -1,4 +1,4 @@
-import { CODEX_MODEL, LEGACY_XHIGH_READER, PRICE_READERS, type PriceReader } from './deal-price-evidence';
+import { CODEX_MODEL, storedFixedReader, type StoredReader } from './deal-price-evidence';
 
 export const sellerReaders = ['extraction', 'verification'] as const;
 export type SellerReader = typeof sellerReaders[number];
@@ -18,7 +18,7 @@ export type Claim = {
 export type Verdict = {
   provider: 'codex' | 'qwen' | 'deepseek';
   model: string;
-  reasoning_effort?: PriceReader['reasoning_effort'] | 'xhigh';
+  reasoning_effort?: StoredReader['reasoning_effort'];
   run_id: string;
   verdict: 'affirmed';
   claim: Claim;
@@ -88,7 +88,7 @@ export function claimAllowed(value: unknown, policy: Pick<OfficialPolicy, 'brand
       url.pathname.startsWith(`/@${author}/post/`) && /^\/[a-zA-Z0-9_-]+\/?$/.test(url.pathname.slice(`/@${author}/post`.length)));
 }
 export function verdictAllowed(value: unknown, provider: Verdict['provider'], claim: Claim, policy: OfficialPolicy,
-  reader?: PriceReader | typeof LEGACY_XHIGH_READER): value is Verdict {
+  reader?: StoredReader): value is Verdict {
   return dictionary(value) && exact(value, ['provider','model','run_id','verdict','claim','passage_hash', ...(reader ? ['reasoning_effort'] : [])]) &&
     (!reader || value.reasoning_effort === reader.reasoning_effort) &&
     value.provider === provider && token(value.model) && Array.isArray(policy.models[provider]) && policy.models[provider].includes(value.model) &&
@@ -117,8 +117,9 @@ export async function verifyAttestation(packet: unknown, policy: OfficialPolicy)
       const result = e.results[index];
       if (!dictionary(result)) return null;
       const { result_digest, ...verdict } = result;
-      const reader = index === 0 && verdict.reasoning_effort === 'xhigh' ? LEGACY_XHIGH_READER : PRICE_READERS[index];
-      if (!verdictAllowed(verdict, provider, e.claim, policy, e.version === 2 ? reader : undefined) ||
+      const reader = e.version === 2 ? storedFixedReader(index, verdict.reasoning_effort) : undefined;
+      if (reader === null) return null;
+      if (!verdictAllowed(verdict, provider, e.claim, policy, reader) ||
           !isDigest(result_digest) || await hashJson(verdict) !== result_digest) return null;
     }
     if (await hashJson(e) !== packet.digest) return null;

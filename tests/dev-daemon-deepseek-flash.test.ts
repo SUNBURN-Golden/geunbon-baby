@@ -132,7 +132,7 @@ function review(first: string, prompt = 'review') {
     if (cmd.deepseekReview) return new ProcessRunner().execute(cmd);
     return { code: 1, answer: '', output: '', stderr: first };
   });
-  return { execute, result: fallback({ config: models, choices: [{ model: 'astra63', effort: 'medium' }, { model: 'glm-review' }, { model: 'deepseek-flash', effort: 'high' }], prompt,
+  return { execute, result: fallback({ config: models, choices: [{ model: 'astra63', effort: 'low' }, { model: 'glm-review' }, { model: 'deepseek-flash', effort: 'high' }], prompt,
     review: { scope, progress: { key: 'test', cycle: 0, attempts: [] }, save: async () => {} },
     cwd: dir, logPath: () => log, readOnly: true, execute }) };
 }
