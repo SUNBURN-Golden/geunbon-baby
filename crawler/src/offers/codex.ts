@@ -3,18 +3,19 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
-import { CODEX_MODEL } from '../../../shared/deal-price-evidence';
+import { CODEX_MODEL, PRICE_READERS } from '../../../shared/deal-price-evidence';
 import { usageFrom } from '../deepseek-web/client';
 import type { DeepSeekClient } from '../deepseek-web/types';
 
 export const CODEX_TIMEOUT_MS = 10 * 60_000;
-export const DEFAULT_CODEX_EFFORT = 'xhigh';
+export const DEFAULT_CODEX_EFFORT = PRICE_READERS[0].reasoning_effort;
 export const CODEX_REASONING_EFFORTS = ['minimal', 'low', 'medium', 'high', 'xhigh'] as const;
 export type CodexReasoningEffort = typeof CODEX_REASONING_EFFORTS[number];
 const envNames = ['HOME', 'PATH', 'LANG', 'LC_ALL', 'CODEX_HOME', 'OPENAI_API_KEY', 'CODEX_API_KEY', 'SSL_CERT_FILE', 'SSL_CERT_DIR'];
 export function codexClient({ binary = process.env.CODEX_OFFER_BINARY ?? 'codex', timeout = CODEX_TIMEOUT_MS,
   reasoningEffort = DEFAULT_CODEX_EFFORT, maxOutputTokens }:
   { binary?: string; timeout?: number; reasoningEffort?: CodexReasoningEffort; maxOutputTokens?: number } = {}): DeepSeekClient['complete'] {
+  const reader = { model: CODEX_MODEL, reasoning_effort: reasoningEffort };
   return async ({ system, user, schema, signal }) => {
     if (signal?.aborted) throw new Error('offer_provider_cancelled');
     if (!schema) throw new Error('codex_schema_missing');
@@ -62,7 +63,7 @@ export function codexClient({ binary = process.env.CODEX_OFFER_BINARY ?? 'codex'
       // The CLI reports usage at turn completion. Account for excess usage,
       // but never consume an over-budget reading as successful evidence.
       if (maxOutputTokens !== undefined && usage.completion_tokens !== null && usage.completion_tokens > maxOutputTokens)
-        return { model: CODEX_MODEL, content: '', finish_reason: 'length', usage };
+        return { ...reader, content: '', finish_reason: 'length', usage };
       const content = await readFile(output, 'utf8').catch(() => '');
       try {
         const value = JSON.parse(content);
@@ -70,8 +71,8 @@ export function codexClient({ binary = process.env.CODEX_OFFER_BINARY ?? 'codex'
       } catch { throw new Error('codex_invalid_json'); }
       // Codex totals are derived only when both token counts are known.
       // Keep the ledger's existing unknown-usage charge and discard the reading.
-      if (usage.total_tokens === null) return { model: CODEX_MODEL, content: '', finish_reason: 'usage_unknown', usage };
-      return { model: CODEX_MODEL, content, finish_reason: 'stop', usage };
+      if (usage.total_tokens === null) return { ...reader, content: '', finish_reason: 'usage_unknown', usage };
+      return { ...reader, content, finish_reason: 'stop', usage };
     } finally { await rm(dir, { recursive: true, force: true }); }
   };
 }

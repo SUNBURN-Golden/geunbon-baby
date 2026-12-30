@@ -16,7 +16,7 @@ import { canonical, hashJson, verifyAttestation, type OfficialPolicy } from '../
 import { attestOfficialSeller, officialSellerAdapters, type Adapter } from '../crawler/src/history/official-verifier';
 import { collectorSnapshot, fetchInventory, reconcileHistory } from '../crawler/src/history/reconcile';
 import { ingestVerifiedOffer, mutateVerifiedOffer } from '../lib/verified-offers';
-import { digest, PRICE_MODELS } from '../shared/deal-price-evidence';
+import { digest, PRICE_READERS } from '../shared/deal-price-evidence';
 import { offerRegionDigest, type VerifiedOffer } from '../shared/verified-offer';
 import { sellersCopy } from '../lib/copy/sellers.ko';
 import { DealCard } from '../app/deals/_components';
@@ -178,37 +178,49 @@ test.each(['brand_site','brand_account'] as const)('automatically activates %s e
     observed_author:site ? null : source_identity,acquisition:'authorized_capture' as const};
   const claim = {brand_id:'Test brand',seller_id:deal.seller_id,seller_identity_url:merchant,campaign_id:deal.campaign_id!,
     relationship:'seller',source_kind,brand_binding_ref:site ? 'directory':'official-brand'} as const;
-  const adapter = (model: string): Adapter => async ({claim,untrusted_source_data}) =>
-    ({model,run_id:model,verdict:'affirmed',claim,passage:untrusted_source_data});
-  const adapters = {codex:adapter('gpt-6.3-astra'),qwen:adapter('qwen4-max-preview')};
+  const adapter = (index: 0 | 1, run_id = 'run-' + index): Adapter => async ({claim,untrusted_source_data}) =>
+    ({...PRICE_READERS[index],run_id,verdict:'affirmed',claim,passage:untrusted_source_data});
+  const adapters = {extraction:adapter(0),verification:adapter(1)};
   const signer = {key_id:'test',private_key:keypair.privateKey};
   expect(await attestOfficialSeller({...capture,text:`Thank you ${merchant}`},claim,policy,adapters,signer)).toBeNull();
   expect(await attestOfficialSeller({...capture,url:''},claim,policy,adapters,signer)).toBeNull();
-  expect(await attestOfficialSeller(capture,claim,policy,{...adapters,qwen:adapters.codex},signer)).toBeNull();
+  expect(await attestOfficialSeller(capture,claim,policy,{...adapters,verification:adapter(0,'different')},signer)).toBeNull();
+  expect(await attestOfficialSeller(capture,claim,policy,{...adapters,verification:adapter(1,'run-0')},signer)).toBeNull();
   if (!site) expect(await attestOfficialSeller({...capture,observed_author:'instagram:shop'},claim,policy,adapters,signer)).toBeNull();
   const inputs: string[] = [];
   const providers = officialSellerAdapters(async (role, request) => {
     expect(request.schema).toMatchObject({ additionalProperties: false, required: ['verdict', 'passage'] });
     inputs.push(request.user);
-    return { model: PRICE_MODELS[role === 'extraction' ? 0 : 1], finish_reason: 'stop',
+    return { ...PRICE_READERS[role === 'extraction' ? 0 : 1], finish_reason: 'stop',
       content: JSON.stringify({ verdict: 'affirmed', passage: JSON.parse(request.user).untrusted_source_data }),
       usage: { prompt_tokens: 5, completion_tokens: 2, total_tokens: 7 } };
   });
   const packet = (await attestOfficialSeller(capture,claim,policy,providers,signer))!;
   expect(inputs).toHaveLength(2);
   expect(inputs[0]).toBe(inputs[1]);
-  expect(packet.envelope.results.map(r => [r.provider,r.model])).toEqual([['codex','gpt-6.3-astra'],['qwen','qwen4-max-preview']]);
+  expect(packet.envelope.version).toBe(2);
+  expect(packet.envelope.results.map(r => [r.provider,r.model,r.reasoning_effort])).toEqual([
+    ['codex','gpt-6.3-astra','xhigh'], ['codex','gpt-6.3-astra','medium'],
+  ]);
+  expect(await verifyAttestation(packet, { ...policy, models: { codex: policy.models.codex } })).toEqual(packet);
   const legacyPolicy = { ...policy, models: { deepseek: ['deepseek-flash'], qwen: policy.models.qwen } };
   expect(await verifyAttestation(packet,legacyPolicy)).toBeNull();
-  const legacy = structuredClone(packet);
-  const { result_digest, ...original } = legacy.envelope.results[0];
-  const old = { ...original, provider: 'deepseek' as const, model: 'deepseek-flash' };
-  legacy.envelope.results[0] = { ...old, result_digest: await hashJson(old) };
-  expect(legacy.envelope.results[0].result_digest).not.toBe(result_digest);
-  legacy.digest = await hashJson(legacy.envelope);
-  legacy.signature = Buffer.from(await crypto.subtle.sign('Ed25519',keypair.privateKey,new TextEncoder().encode(canonical(legacy.envelope)))).toString('base64url');
-  expect(await verifyAttestation(legacy,legacyPolicy)).toEqual(legacy);
-  expect(await verifyAttestation(legacy,policy)).toBeNull();
+  for (const first of ['deepseek','codex'] as const) {
+    const legacy = structuredClone(packet);
+    legacy.envelope.version = 1;
+    for (const i of [0, 1] as const) {
+      const { result_digest, ...old } = legacy.envelope.results[i];
+      delete old.reasoning_effort;
+      old.provider = i === 0 ? first : 'qwen';
+      old.model = i === 1 ? 'qwen4-max-preview' : first === 'deepseek' ? 'deepseek-flash' : 'gpt-6.3-astra';
+      legacy.envelope.results[i] = { ...old, result_digest: await hashJson(old) };
+      expect(legacy.envelope.results[i].result_digest).not.toBe(result_digest);
+    }
+    legacy.digest = await hashJson(legacy.envelope);
+    legacy.signature = Buffer.from(await crypto.subtle.sign('Ed25519',keypair.privateKey,new TextEncoder().encode(canonical(legacy.envelope)))).toString('base64url');
+    expect(await verifyAttestation(legacy, first === 'deepseek' ? legacyPolicy : policy)).toEqual(legacy);
+    expect(await verifyAttestation(legacy, first === 'deepseek' ? policy : legacyPolicy)).toBeNull();
+  }
   const bad = structuredClone(packet);
   bad.envelope.results[1] = {...bad.envelope.results[0]};
   bad.digest = await hashJson(bad.envelope);
@@ -303,7 +315,7 @@ test('reconciliation verifies retained raw captures, records exclusions and resu
     const snapshot = await fetchInventory(async p => (await get(`admin/history-inventory${p.size ? `?${p}` : ''}`)).json());
     const complete: PriceCompletion = async (index,{user}) => {
       const { untrusted_source_data } = JSON.parse(user.split('\n').at(-1)!);
-      return {model:PRICE_MODELS[index],content:JSON.stringify({...mockReading(untrusted_source_data,user.startsWith('Read the manufacturer')),orders_open:null}),
+      return {...PRICE_READERS[index],content:JSON.stringify({...mockReading(untrusted_source_data,user.startsWith('Read the manufacturer')),orders_open:null}),
         usage:{prompt_tokens:1,completion_tokens:1,total_tokens:2}};
     };
     const report = await reconcileHistory(snapshot,queue,collectorSnapshot(file),{

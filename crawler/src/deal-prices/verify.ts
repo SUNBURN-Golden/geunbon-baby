@@ -1,5 +1,6 @@
-import { COLLECTOR_PRICE_VERIFIER, PRICE_MODELS, filterOfferCapture, PRICE_VERIFIER, assessPriceEvidence, configurationFields, digest, httpsSource, readProviderReading,
-  validReaderModel, type Capture, type OfficialApproval, type PriceEvidence, type PurchaseLinkEvidence, type Reading, type ReaderPair, type SourceReadings } from '../../../shared/deal-price-evidence';
+import { COLLECTOR_PRICE_VERIFIER, PRICE_READERS, filterOfferCapture, PRICE_VERIFIER, assessPriceEvidence, configurationFields, digest, httpsSource, readProviderReading,
+  currentPriceReaders, priceReader, type Capture, type OfficialApproval, type PriceEvidence, type PriceReader,
+  type PurchaseLinkEvidence, type Reading, type ReaderPair, type SourceReadings } from '../../../shared/deal-price-evidence';
 import { preparePage, type PreparedPage } from '../deepseek-web/page-content';
 import type { DeepSeekClient, DeepSeekUsage } from '../deepseek-web/types';
 import { officialProductText } from './official-product';
@@ -61,7 +62,7 @@ const capture = async (url: string, text: string, observed_at: string): Promise<
   ({ url, text, hash: await digest(text), observed_at });
 
 export function unavailablePriceEvidence(offer_url: string, failed: NonNullable<PriceEvidence['failed']>): PriceEvidence {
-  return { verifier: PRICE_VERIFIER, models: PRICE_MODELS, offer_url, offer: null, official: null, official_approval: null, failed };
+  return { verifier: PRICE_VERIFIER, models: PRICE_READERS, offer_url, offer: null, official: null, official_approval: null, failed };
 }
 
 export async function closureEvidence(url: string, text: string, at: string): Promise<PriceEvidence> {
@@ -93,12 +94,12 @@ export function createPriceVerifier(deps: VerifierDependencies) {
         if (i === 1 && !isOfficial && readings[0] && deps.shouldVerifyOffer && !deps.shouldVerifyOffer(readings[0], source)) break;
         try {
           const response = await complete(i, { system, user, schema: PRICE_OUTPUT_SCHEMA });
-          if (deps.collectorReaders ? !validReaderModel(i, response.model) : response.model !== PRICE_MODELS[i]) throw new Error('provider_model_mismatch');
+          const reader = priceReader(i, response, deps.collectorReaders);
+          if (!reader) throw new Error('provider_model_mismatch');
           if (response.finish_reason && response.finish_reason !== 'stop') throw new Error('provider_incomplete_output');
           readings[i] = readProviderReading(JSON.parse(response.content));
           if (!readings[i]) evidence.failed = 'provider_retryable';
-          else if (i === 0) models[0] = response.model as ReaderPair[0];
-          else models[1] = response.model as ReaderPair[1];
+          else models[i] = reader;
         } catch { evidence.failed = 'provider_retryable'; }
       }
       if (evidence.verifier === COLLECTOR_PRICE_VERIFIER) evidence.models[isOfficial ? 'official' : 'offer'] = models;
@@ -108,16 +109,16 @@ export function createPriceVerifier(deps: VerifierDependencies) {
       if (cache.size >= 128) cache.delete(cache.keys().next().value!);
       cache.set(key, result);
     };
-    const offerKey = JSON.stringify([offer_url, offer.hash]);
+    const offerKey = JSON.stringify([PRICE_READERS, offer_url, offer.hash]);
     // A cached reading may only be reused under its original reader pair.
-    const sameReaders = prior?.verifier === PRICE_VERIFIER && PRICE_MODELS.every((model, i) => prior.models[i] === model);
+    const sameReaders = prior?.verifier === PRICE_VERIFIER && currentPriceReaders(prior.models);
     const priorOffer = sameReaders && prior.failed !== 'provider_retryable' &&
       prior.offer?.source.hash === offer.hash && prior.offer.source.url === offer.url ? prior.offer : null;
     const cached = deps.collectorReaders ? null : priorOffer ?? offerCache.get(offerKey);
     evidence.offer = cached ? { ...cached, source: offer } : await read(offer, false);
     const first = assessPriceEvidence(evidence);
     if (first.outcome !== 'missing_official_coverage' && first.outcome !== 'configuration_mismatch') return evidence;
-    if (first.outcome === 'missing_official_coverage') remember(offerCache, offerKey, evidence.offer);
+    if (!deps.collectorReaders && first.outcome === 'missing_official_coverage') remember(offerCache, offerKey, evidence.offer);
     let comparison: OfficialPage | 'source_inaccessible' | 'configuration_mismatch' | null;
     try { comparison = await deps.official(evidence.offer, beforeRequest); }
     catch { comparison = 'source_inaccessible'; }
@@ -128,7 +129,7 @@ export function createPriceVerifier(deps: VerifierDependencies) {
       return evidence;
     }
     const official = await capture(comparison.url, captureText(comparison.text), comparison.observedAt);
-    const key = JSON.stringify([official.url, official.hash, official.observed_at, comparison.approval]);
+    const key = JSON.stringify([PRICE_READERS, official.url, official.hash, official.observed_at, comparison.approval]);
     const previous = deps.collectorReaders ? null : (sameReaders && assessPriceEvidence(prior).outcome === 'verified' &&
       prior.official?.source.url === official.url && prior.official.source.hash === official.hash &&
       prior.official.source.observed_at === comparison.observedAt && prior.official.source.observed_at >= comparison.approvedAt &&
@@ -144,4 +145,4 @@ export function createPriceVerifier(deps: VerifierDependencies) {
 }
 
 export type PriceVerifier = ReturnType<typeof createPriceVerifier>;
-export type PriceUsage = (model: typeof PRICE_MODELS[number], usage: DeepSeekUsage | null) => void;
+export type PriceUsage = (reader: PriceReader, usage: DeepSeekUsage | null) => void;

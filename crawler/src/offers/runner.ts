@@ -3,8 +3,8 @@ import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { OFFER_FRESHNESS_MS, PROMOTE_OFFER, offerRegionDigest, offerUrl, sellerHandle, type OfferPayload, type VerifiedOffer } from '../../../shared/verified-offer';
 import { digest, hasLabeledPrice, identityToken, labeledAmount, matchingVariant, purchaseListingPeriod, purchaseListingUrl,
-  readProviderReading, hasFirstReadingDeadline, supportedMetadataAmount, validPurchaseLink, validReaderModel, uniqueSellerHandle,
-  type OfficialPriceScope, type PurchaseLinkEvidence } from '../../../shared/deal-price-evidence';
+  readProviderReading, hasFirstReadingDeadline, supportedMetadataAmount, validPurchaseLink, PRICE_READERS, priceReader, uniqueSellerHandle,
+  type OfficialPriceScope, type PriceReader, type PurchaseLinkEvidence } from '../../../shared/deal-price-evidence';
 import { pangpangPost } from '../../lib/external/pangpang';
 import { RETAIL_RECHECK_POLL_MS, runRetailRecheck } from '../deal-prices/retail-recheck';
 import { priceSourceAuthority } from '../deal-prices/runtime';
@@ -51,7 +51,7 @@ type Prior = { offer_id: string | null; content_digest: string; catalog_revision
 export class OfferRunner {
   private readonly discovery = loadGeunbonCatalog();
   private readonly read: ReturnType<typeof publicReader>;
-  private readonly complete: ProviderClients;
+  private readonly complete: ProviderClients | ReturnType<typeof collectorProviders>;
   private catalog: CatalogSnapshot | null = null;
   private catalogDue = 0;
   private metricDue = 0;
@@ -214,8 +214,9 @@ export class OfferRunner {
 
   private async readCapture(index: 0 | 1, input: CompletionInput, scope: CallScope, regionDigest?: string) {
     const role = index === 0 ? 'extraction' : 'verification';
-    const key = hash([role, regionDigest, input.system, input.user]);
-    const cached = this.captureReadings.get(key);
+    const key = (reader: PriceReader) => hash([role, reader, regionDigest, input.system, input.user]);
+    const preferred = 'readerFor' in this.complete ? this.complete.readerFor(role, scope.cycle) : PRICE_READERS[index];
+    const cached = preferred && this.captureReadings.get(key(preferred));
     if (cached) {
       if (this.report && scope.family) this.report.family(scope.family).cache_hit++;
       return cached;
@@ -224,17 +225,18 @@ export class OfferRunner {
     const response = await this.complete(role, input, call);
     // Injected readers have no provider ledger or fallback observer.
     if (this.deps.complete && this.report) {
-      this.report.model({ ...call, role, provider: response.model, fallback_reason: null, tokens: response.usage.total_tokens,
+      this.report.model({ ...call, role, provider: response.model, reasoning_effort: response.reasoning_effort, fallback_reason: null, tokens: response.usage.total_tokens,
         attempted: true, parsed: true, ...inspectOutput(input, response.content) });
     }
     const reading = regionDigest ? parseProductReading(response.content) : readProviderReading(JSON.parse(response.content));
-    if (!reading || !validReaderModel(index, response.model) ||
+    const reader = priceReader(index, response, true);
+    if (!reading || !reader ||
         response.finish_reason && response.finish_reason !== 'stop') throw new Error('offer_capture_reading_invalid');
     if (index === 1 && regionDigest && scope.product) {
       offerEvent(this.deps.store, 'reading:' + randomUUID(), 'verification', { product: scope.product });
     }
     if (this.captureReadings.size >= PRODUCT_CACHE_LIMIT) this.captureReadings.delete(this.captureReadings.keys().next().value!);
-    this.captureReadings.set(key, response);
+    this.captureReadings.set(key(reader), response);
     return response;
   }
 
@@ -393,7 +395,7 @@ export class OfferRunner {
       if (missingEvidence.length) {
         // The absent second reading is intentional. Report only the first
         // reading's actual gaps instead of inferring failures from nulls.
-        gates = gates.filter(gate => !['qwen_unavailable', 'missing_offer_price', 'missing_deadline'].includes(gate));
+        gates = gates.filter(gate => !['verification_unavailable', 'missing_offer_price', 'missing_deadline'].includes(gate));
         gates.push(...missingEvidence);
       }
       if (officialModel) {

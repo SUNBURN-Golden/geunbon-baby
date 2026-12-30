@@ -36,7 +36,7 @@ test('the frontier applies an exact source override before the claim and persist
 });
 
 function fakeExtraction() {
-  const complete = vi.fn(async () => ({ model: 'gpt-6.3-astra', content: '{}', finish_reason: 'stop',
+  const complete = vi.fn(async () => ({ model: 'gpt-6.3-astra', reasoning_effort: 'xhigh', content: '{}', finish_reason: 'stop',
     usage: { prompt_tokens: 20, completion_tokens: 10, total_tokens: 30 } }));
   vi.spyOn(codex, 'codexClient').mockReturnValue(complete);
   return complete;
@@ -66,6 +66,15 @@ test('unlimited page and detail defaults exceed prior limits and a provider call
     await client('extraction', input, { ...scope, cycle: 'cycle-two' });
     expect(complete).toHaveBeenCalledTimes(2);
   } finally { f.close(); vi.unstubAllEnvs(); }
+});
+
+test('the same Astra model requires the configured effort for each role', () => {
+  const { extraction, verification } = parseOfferConfig(raw).providers;
+  expect(extraction).toMatchObject({ model: 'gpt-6.3-astra', reasoning_effort: 'xhigh' });
+  expect(verification).toMatchObject({ model: 'gpt-6.3-astra', reasoning_effort: 'medium' });
+  for (const providers of [{ extraction, verification: extraction }, { extraction: verification, verification }]) {
+    expect(() => parseOfferConfig({ ...raw, providers })).toThrow('invalid_offer_config');
+  }
 });
 
 test('shipped role budgets bound calls and tokens without requiring prices', () => {

@@ -13,8 +13,8 @@ async function main() {
   const api = backfillApi(endpoint, token);
   const store = process.env.COLLECTOR_DB ? openRuntimeCollectorStore() : undefined;
   const meter: Record<string, { attempts: number; responses: number; total: number }> = {};
-  const complete = priceProviders((model, usage) => {
-    const row = meter[model] ??= { attempts: 0, responses: 0, total: 0 };
+  const complete = priceProviders(({ model, reasoning_effort }, usage) => {
+    const row = meter[`${model}:${reasoning_effort}`] ??= { attempts: 0, responses: 0, total: 0 };
     row.attempts++;
     if (usage) row.responses++;
     row.total += usage?.total_tokens ?? 0;
