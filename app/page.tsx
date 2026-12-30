@@ -15,17 +15,18 @@ export default async function Home({ searchParams = Promise.resolve({}) }: { sea
   const { category, brand } = await searchParams;
   const filters = { category: first(category), brand: first(brand) };
   const inventory = await homeDeals(environment().DB, asOf, filters);
+  const filteredEmpty = inventory.hasActiveDeals && inventory.count === 0;
   return (
     <main className="home">
       <section className="home-hero">
         <h1>{homeCopy.tagline}</h1>
-        <p className="home-count">{homeCopy.active(inventory.count)}</p>
+        <p className="home-count">{filteredEmpty ? homeCopy.filteredEmpty : homeCopy.active(inventory.count)}</p>
         {inventory.maximum !== null && <p className="home-saving">{homeCopy.maxSaving(inventory.maximum)}</p>}
-        {inventory.count === 0 && <Link className="home-catalog" href="/models">{homeCopy.catalog}</Link>}
+        {!inventory.hasActiveDeals && <Link className="home-catalog" href="/models">{homeCopy.catalog}</Link>}
       </section>
       <HomeQuickFilters inventory={inventory} filters={filters} />
       <RefreshAtInstant nowMs={asOf} instant={inventory.nextRefreshAt} />
-      <HomeOfferSections inventory={inventory} asOf={asOf} />
+      {inventory.count > 0 && <HomeOfferSections inventory={inventory} asOf={asOf} />}
     </main>
   );
 }

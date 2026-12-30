@@ -38,7 +38,7 @@ export function HomeQuickFilters({ inventory, filters }: { inventory: HomeInvent
     <nav className="home-filters" aria-label={homeCopy.filters}>
       <div className="home-facet-rows">
         <FacetRow group="category" facets={inventory.categories} filters={filters} />
-        <FacetRow group="brand" facets={inventory.brands} filters={filters} />
+        {inventory.hasActiveDeals && <FacetRow group="brand" facets={inventory.brands} filters={filters} />}
       </div>
       {(filters.category || filters.brand) && <a className="home-clear" href={filterHref({ category: null, brand: null })}>{homeCopy.clear}</a>}
     </nav>

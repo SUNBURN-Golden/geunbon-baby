@@ -13,6 +13,7 @@ export const homeCopy = {
   categoryFilters: '카테고리 필터',
   brandFilters: '브랜드 필터',
   filters: '공구 필터',
+  filteredEmpty: '선택한 조건에 맞는 공구가 없어요.',
   clear: '필터 해제',
   catalog: '상품 둘러보기',
   sections: {
