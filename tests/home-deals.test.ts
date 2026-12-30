@@ -61,12 +61,14 @@ beforeAll(async () => {
 afterAll(() => memory.close());
 afterEach(() => { vi.restoreAllMocks(); context.db = db; });
 
-test('counts the full verified inventory, ranks ties, and keeps deadlines inclusive at KST midnight', async () => {
+test('M2-03/06 counts the full verified inventory, ranks ties, and keeps deadlines inclusive at KST midnight', async () => {
   const inventory = await homeDeals(db, now, noFilters);
-  expect(inventory).toMatchObject({ count: 6, maximum: 100, nextRefreshAt: iso(now + 1) });
+  expect(inventory).toMatchObject({ hasActiveDeals: true, count: 6, maximum: 100, nextRefreshAt: iso(now + 1) });
   expect(ids(inventory)).toEqual([['deadline', 'tie-a', 'tie-b'], [], ['zero', 'tie-a', 'tie-b'], []]);
   expect((await homeDeals(db, now + 1, noFilters)).count).toBe(5);
-  expect(ids(await homeDeals(db, midnight - 1, noFilters))[0]).toEqual([]);
+  const beforeMidnight = await homeDeals(db, midnight - 1, noFilters);
+  expect(beforeMidnight).toMatchObject({ hasActiveDeals: true, count: 3, nextRefreshAt: iso(midnight) });
+  expect(ids(beforeMidnight)[0]).toEqual([]);
   expect(ids(await homeDeals(db, midnight, noFilters))[0]).toEqual(['midnight', 'zero', 'open-no-start']);
   expect((await homeDeals(db, midnight + 1, noFilters)).count).toBe(2);
   expect((await homeDeals(db, now, noFilters)).categories.map(facet => facet.value)).toEqual(Object.keys(homeCopy.categories));
@@ -81,7 +83,7 @@ test('filters match one bundle component and count distinct deals behind other c
       ('b1','bundle',0,NULL,'Chair','model-1'),('b2','bundle',1,NULL,'Stroller','stroller'),
       ('b3','bundle',2,NULL,'Second stroller','stroller'),('b4','bundle',3,'Independent','Unmatched',NULL)`).run();
     const mismatch = await homeDeals(db, now, { category: 'high_chair', brand: 'Roll' });
-    expect(mismatch.count).toBe(0);
+    expect(mismatch).toMatchObject({ hasActiveDeals: true, count: 0 });
     expect(mismatch.categories.find(f => f.value === 'stroller')?.count).toBe(1);
     expect(mismatch.brands.find(f => f.value === 'Test brand')?.count).toBe(7);
     expect((await homeDeals(db, now, { category: null, brand: 'Independent' })).count).toBe(1);
@@ -170,7 +172,9 @@ test('home, deal list, calendar and model detail use identical shared cards', as
   for (const page of pages) expect(renderToStaticMarkup(page)).not.toMatch(/검수|게시|목록/);
   expect(home).toContain(homeCopy.active(6));
   expect(home).toContain(homeCopy.maxSaving(100));
-  expect(home).toContain('0<span>원</span>');
+  expect(home).toContain('/deals/zero');
+  expect(home).toContain('>0<span>원</span>');
+  expect(home).not.toMatch(/missing-price|missing-deadline|stale-proof|price_evidence_id|price_verification/);
   expect(home.indexOf('data-home-section="discount"')).toBeLessThan(home.indexOf('data-home-section="low"'));
 });
 
@@ -199,13 +203,79 @@ test.each([null, '', 'http://cdninstagram.com/chair.jpg', 'https://example.com/c
   expect(html).not.toContain('<img');
 });
 
-test('successful empty home has four sections and a catalog link; D1 failure propagates', async () => {
-  vi.spyOn(Date, 'now').mockReturnValue(now + 10 * day);
-  const html = renderToStaticMarkup(await Home());
+test.each([{}, { brand: 'Roll' }])('M1-01/02 globally empty home offers one catalog route with %j', async searchParams => {
+  const later = now + 10 * day;
+  vi.spyOn(Date, 'now').mockReturnValue(later);
+  expect(await homeDeals(db, later, { ...noFilters, ...searchParams })).toMatchObject({ hasActiveDeals: false, count: 0 });
+  const html = renderToStaticMarkup(await Home({ searchParams: Promise.resolve(searchParams) }));
   expect(html).toContain(homeCopy.active(0));
-  expect(html).toContain('class="home-catalog" href="/models"');
-  expect(html).not.toContain('home-saving');
-  expect(html.match(/data-home-section=/g)).toHaveLength(4);
+  expect(html.match(/href="\/models"/g)).toHaveLength(1);
+  expect(html).toContain(homeCopy.catalog);
+  expect(html).toContain(homeCopy.categoryFilters);
+  expect(html).not.toContain(homeCopy.brandFilters);
+  expect(html).not.toContain(homeCopy.filteredEmpty);
+  expect(html).not.toMatch(/home-saving|home-sections|data-home-section|deal-card|검수|게시|목록/);
+  if (searchParams.brand) expect(html).toContain('class="home-clear" href="/"');
+});
+
+test('M1-03/04 missing price stays hidden while an upcoming offer schedules a refresh', async () => {
+  vi.spyOn(Date, 'now').mockReturnValue(now);
+  await db.prepare('SAVEPOINT upcoming').run();
+  try {
+    await db.prepare("UPDATE deals SET status='withdrawn' WHERE id <> 'missing-price'").run();
+    const html = renderToStaticMarkup(await Home());
+    expect(html).toContain('class="home-catalog" href="/models"');
+    expect(html).not.toMatch(/deal-card|missing-price/);
+    await deal('future', midnight, 300_000, now + 500);
+    expect(await homeDeals(db, now, noFilters)).toMatchObject({ hasActiveDeals: false, nextRefreshAt: iso(now + 500) });
+    expect(await homeDeals(db, now + 500, noFilters)).toMatchObject({ hasActiveDeals: true, count: 1 });
+  } finally { await db.prepare('ROLLBACK TO upcoming').run(); await db.prepare('RELEASE upcoming').run(); }
+});
+
+test('M2-01/02 empty intersection keeps both selections and clears to the full home', async () => {
+  vi.spyOn(Date, 'now').mockReturnValue(now);
+  const filters = { category: 'high_chair', brand: 'Roll' };
+  expect(await homeDeals(db, now, filters)).toMatchObject({ hasActiveDeals: true, count: 0 });
+  const html = renderToStaticMarkup(await Home({ searchParams: Promise.resolve(filters) }));
+  expect(html).toContain(homeCopy.filteredEmpty);
+  expect(html.match(/aria-current="true"/g)).toHaveLength(2);
+  expect(html).toContain('aria-current="true">하이체어');
+  expect(html).toContain('aria-current="true">Roll');
+  expect(html).toContain('href="/?category=stroller&amp;brand=Roll"');
+  expect(html).toContain('class="home-clear" href="/"');
+  expect(html).not.toMatch(/home-saving|href="\/models"|home-sections|deal-card|검수|게시|목록/);
+  const cleared = renderToStaticMarkup(await Home());
+  expect(cleared).toContain(homeCopy.active(6));
+  expect(cleared).toContain('/deals/deadline');
+  expect(cleared).not.toMatch(/home-clear|home-catalog|aria-current/);
+});
+
+test('M2-04 the last active offer remains visible with its price', async () => {
+  vi.spyOn(Date, 'now').mockReturnValue(midnight + 1001);
+  const html = renderToStaticMarkup(await Home());
+  expect(html).toContain(homeCopy.active(1));
+  expect(html).toContain('/deals/open-no-start');
+  expect(html).toContain('400,000<span>원</span>');
+  expect(html).not.toContain('home-catalog');
+});
+
+test('M2-05 unknown filter values are clearable without echoing input', async () => {
+  vi.spyOn(Date, 'now').mockReturnValue(now);
+  const html = renderToStaticMarkup(await Home({ searchParams: Promise.resolve({ brand: 'unknown-value' }) }));
+  expect(html).toContain(homeCopy.filteredEmpty);
+  expect(html).toContain('class="home-clear" href="/"');
+  expect(html.replace(/href="[^"]*"/g, '')).not.toContain('unknown-value');
+});
+
+test.each([{ count: 0 }, { hasActiveDeals: 2, count: 0 }, { hasActiveDeals: 0, count: 1 }])(
+  'invalid inventory summary fails instead of presenting an empty home: %j', async summary => {
+    const results = [{ kind: 'summary', payload: JSON.stringify(summary) }];
+    context.db = { prepare: () => ({ bind: () => ({ all: async () => ({ success: true, results }) }) }) } as unknown as D1Database;
+    await expect(Home()).rejects.toThrow('Invalid home deal summary');
+  },
+);
+
+test('D1 failure propagates', async () => {
   context.db = { prepare: () => ({ bind: () => ({ all: async () => ({ success: false, results: [] }) }) }) } as unknown as D1Database;
   await expect(Home()).rejects.toThrow('Home deal query failed');
 });

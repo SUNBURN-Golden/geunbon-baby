@@ -8,6 +8,7 @@ export type SectionKey = typeof sectionKeys[number];
 export type HomeFilters = { category: string | null; brand: string | null };
 export type HomeFacet = { value: string; label: string; count: number };
 export type HomeInventory = {
+  hasActiveDeals: boolean;
   count: number;
   maximum: number | null;
   nextRefreshAt: string;
@@ -15,7 +16,10 @@ export type HomeInventory = {
   brands: HomeFacet[];
   sections: { key: SectionKey; deals: DealWithContext[] }[];
 };
-type HomeSummary = Omit<HomeInventory, 'sections'> & { sections: Record<SectionKey, string[]> };
+type HomeSummary = Omit<HomeInventory, 'sections' | 'hasActiveDeals'> & {
+  hasActiveDeals: 0 | 1;
+  sections: Record<SectionKey, string[]>;
+};
 const categoryEntries = Object.entries(homeCopy.categories);
 const cardJson = Object.entries(dealFields('clock.as_of', 'EXISTS (SELECT 1 FROM lows WHERE lows.id=d.id)')).map(([key, column]) => `'${key}', ${column}`).join(', ');
 
@@ -115,6 +119,7 @@ refresh_candidates(instant) AS (
       AND i.version=link.deal_version WHERE link.round_id=r.id)
 )
 SELECT 'summary' AS kind, json_object(
+  'hasActiveDeals', EXISTS (SELECT 1 FROM intervals),
   'count', (SELECT COUNT(*) FROM matching),
   'maximum', (SELECT MAX(discount_pct) FROM matching),
   'nextRefreshAt', (SELECT MIN(instant) FROM refresh_candidates),
@@ -145,13 +150,17 @@ export async function homeDeals(db: D1Database, asOf: number, filters: HomeFilte
     .all<{ kind: 'summary' | 'card'; payload: string }>();
   const summaryRow = result.results?.find(row => row.kind === 'summary');
   if (!result.success || !summaryRow) throw new Error('Home deal query failed');
-  const { sections, ...summary } = JSON.parse(summaryRow.payload) as HomeSummary;
+  const { sections, hasActiveDeals, ...summary } = JSON.parse(summaryRow.payload) as HomeSummary;
+  if ((hasActiveDeals !== 0 && hasActiveDeals !== 1) || (hasActiveDeals === 0 && summary.count > 0)) {
+    throw new Error('Invalid home deal summary');
+  }
   const cards = new Map(result.results.filter(row => row.kind === 'card').map(row => {
     const card = decodeDealContext(JSON.parse(row.payload) as DealContextRow, asOf);
     return [card.id, card] as const;
   }));
   return {
     ...summary,
+    hasActiveDeals: hasActiveDeals === 1,
     sections: sectionKeys.map(key => ({
       key, deals: sections[key].map(id => cards.get(id)!),
     })),

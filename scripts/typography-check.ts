@@ -60,7 +60,7 @@ const deal: DealWithContext = {
 corpus.push({ name: 'deal-detail-fixture', html: corpus[0].html.replace(/<main\b[\s\S]*?<\/main>/, renderToStaticMarkup(createElement(DealDetail, { deal, nowMs }))) });
 const brands = [...new Set(seed.models.map(model => model.brand))];
 const inventory: HomeInventory = {
-  count: 3, maximum: 9, nextRefreshAt: deal.ends_at!,
+  hasActiveDeals: true, count: 3, maximum: 9, nextRefreshAt: deal.ends_at!,
   categories: Object.entries(homeCopy.categories).map(([value, label]) => ({ value, label, count: value === 'high_chair' ? 3 : 0 })),
   brands: brands.map(label => ({ value: label, label, count: 0 })),
   sections: [
@@ -200,6 +200,14 @@ try {
             if (measure.sans.some(s => s.family.includes('Excalifont'))) failures.push(`${key}: sans scope leaked`);
             if (measure.contrast.some(c => c.ratio < 4.5)) failures.push(`${key}: accent contrast below AA`);
             if (!measure.cardLayout) failures.push(`${key}: shared card column layout`);
+            if (item.name === 'home-populated-fixture') {
+              const categories = page.getByRole('list', { name: homeCopy.categoryFilters });
+              const brandRow = page.getByRole('list', { name: homeCopy.brandFilters });
+              if (await categories.count() !== 1 || await brandRow.count() !== 1 ||
+                  await brandRow.getByRole('link').count() !== brands.length || await page.locator('.deal-card').count() !== 3) {
+                failures.push(`${key}: missing populated home filters or cards`);
+              }
+            }
             if (!measure.filterUsable) failures.push(`${key}: filter row overflow cannot scroll`);
             if (width !== 320 && measure.headings.some(h => h.lines > (width === 390 ? 3 : 2))) failures.push(`${key}: H1 lines ${JSON.stringify(measure.headings)}`);
             if (mode !== 'blocked' && (!measure.loaded.includes(HANGUL_FAMILY) || !measure.loaded.includes(LATIN_FAMILY))) failures.push(`${key}: expected font not loaded`);

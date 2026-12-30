@@ -101,6 +101,7 @@ const ready = async () => {
 const dimensions = [
   { width: 390, height: 844 },
   { width: 1280, height: 900 },
+  { width: 360, height: 844 },
   { width: 320, height: 844 },
 ];
 const themes = ['light', 'dark'] as const;
@@ -179,16 +180,27 @@ async function checkHero(page: Page, count: number) {
   await page.getByText(homeCopy.active(count), { exact: true }).waitFor();
 }
 
-async function matrix(browser: Browser, name: string, count: number, heading?: string) {
+async function matrix(browser: Browser, name: string, count: number, heading?: string, query = '') {
   for (const viewport of dimensions) for (const colorScheme of themes) {
     const context = await browser.newContext({ viewport, colorScheme });
+    await context.route('**/*', route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
     await context.route(imageURL, route => route.fulfill({ contentType: 'image/png', body: stubImage }));
     const page = await context.newPage();
-    const response = await page.goto(origin);
+    const response = await page.goto(origin + query);
     assert.equal(response?.status(), 200);
-    await checkHero(page, count);
-    assert.equal(await page.locator('.home-facet-row').first().locator('a').count(), 6);
-    assert((await page.locator('.home-facet-row').last().locator('a').count()) >= 12);
+    if (query) {
+      await page.getByText(homeCopy.filteredEmpty, { exact: true }).waitFor();
+      assert.equal(await page.locator('.home-facet-row a[aria-current="true"]').count(), 2);
+      await page.locator('.home-clear[href="/"]').click({ trial: true });
+    } else {
+      await checkHero(page, count);
+    }
+    assert.doesNotMatch(await page.locator('main').innerText(), /검수|게시|목록/);
+    assert.equal(await page.getByRole('list', { name: homeCopy.categoryFilters }).getByRole('link').count(), 6);
+    const brandRow = page.getByRole('list', { name: homeCopy.brandFilters });
+    if (count || query) assert(await brandRow.getByRole('link').count() >= 12);
+    else assert.equal(await brandRow.count(), 0);
+    assert.equal(await page.locator('main a[href="/models"]').count(), count || query ? 0 : 1);
     const facets = await page.locator('.home-facet-row').evaluateAll(rows => rows.map(row => {
       const scrollable = row.scrollWidth > row.clientWidth;
       row.scrollLeft = row.scrollWidth;
@@ -209,11 +221,16 @@ async function matrix(browser: Browser, name: string, count: number, heading?: s
     } else {
       assert.equal(await page.locator('.deal-card').count(), 0);
       assert.equal(await page.locator('.home-saving').count(), 0);
-      await page.locator('.home-catalog[href="/models"]').waitFor();
+      assert.equal(await page.locator('.home-section').count(), 0);
+      if (!query) await page.locator('.home-catalog[href="/models"]').click({ trial: true });
     }
     const key = `${name}-${viewport.width}-${colorScheme}`;
     measurements.push({ key, viewport, colorScheme, ...grid, facets, ...(count ? { firstOffer: await firstOfferPositions(page) } : {}) });
     await page.screenshot({ path: resolve(output, `${key}.png`) });
+    if (query) {
+      await page.getByRole('link', { name: homeCopy.clear }).click();
+      await checkHero(page, 3);
+    }
     await context.close();
   }
 }
@@ -462,6 +479,7 @@ try {
   const snapshotAt = Date.now();
   await applySql('fixtures.sql', fixtures(snapshotAt));
   await matrix(browser, 'populated', 3, homeCopy.sections.closing.title);
+  await matrix(browser, 'filtered-empty', 0, undefined, '/?category=car_seat&brand=Stokke');
   await navigation(browser);
   await frozenPagination(browser, kstMidnight(snapshotAt) - 500);
   await stableMedia(browser, false);
