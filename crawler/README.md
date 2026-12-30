@@ -574,7 +574,7 @@ for the read-only packet. Collection, fact checking and packet generation never 
 
 이 절의 수동 접수와 제한 설정은 기존 가격 백필 도구에 적용됩니다. 운영 공구 데몬 설정은 아래 연속 수집 절을 참고하세요.
 
-가격 검증은 Linux에서 실행합니다. Codex(`gpt-6.3-astra`)의 `xhigh`와 `medium` 세션이 같은 필터링 원문을 독립적으로 판독합니다. 공구가·마감일은 원문에서, 정가는 승인된 공식 상품 페이지에서 확인합니다. Instagram은 기존 작성자 및 permalink 확인과 캡션·OCR 필터를 거쳐 이 근거를 pending 상태로 보냅니다. 독립 로컬 수집함은 기존 건수 API를 사용합니다.
+가격 검증은 Linux에서 실행합니다. Codex(`gpt-6.3-astra`)의 두 `medium` 세션이 같은 필터링 원문을 독립적으로 판독합니다. 공구가·마감일은 원문에서, 정가는 승인된 공식 상품 페이지에서 확인합니다. Instagram은 기존 작성자 및 permalink 확인과 캡션·OCR 필터를 거쳐 이 근거를 pending 상태로 보냅니다. 독립 로컬 수집함은 기존 건수 API를 사용합니다.
 
 가격 검증 모드의 Instagram 수집기는 기존 시간당·회차별 한도 안에서 이미 알고 있는 게시물과 새 게시물을 확인 기한 순으로 다시 엽니다. 같은 캡션이라도 기한이 되면 공식 가격을 다시 확인하며 근거 ID와 revision을 접수한 뒤 캡션 해시를 갱신합니다. 사이트는 게시된 공구의 후속 관찰도 처리합니다.
 
@@ -607,7 +607,7 @@ for the read-only packet. Collection, fact checking and packet generation never 
 
 `npm run history:sellers -- inventory --out=...`로 인증된 사이트 D1 스냅샷을 읽습니다. Linux에서 `reconcile --inventory=... --queue=... --collector=... --out=...`에 검수 디렉터리와 SQLite 파일을 지정하면 연결, 보류, 제외, 확인 불가 자료를 출처별로 집계합니다. 시점이 맞는 공식 근거를 확보한 가격만 적용 패킷에 포함합니다.
 
-보관 원문을 다시 판독할 때는 `--raw-root`, `--profile`, `--artifact-policy`, `--runtime-dir`를 함께 설정합니다. 정책 파일의 `permitted`와 `maxAgeMs`가 재사용 가능한 수집 출처와 기간을 정합니다. Codex(`gpt-6.3-astra`)의 `xhigh`와 `medium` 세션이 독립적으로 판독하며, 과거 정가를 확인하는 데 보관된 동시점 근거를 사용합니다.
+보관 원문을 다시 판독할 때는 `--raw-root`, `--profile`, `--artifact-policy`, `--runtime-dir`를 함께 설정합니다. 정책 파일의 `permitted`와 `maxAgeMs`가 재사용 가능한 수집 출처와 기간을 정합니다. Codex(`gpt-6.3-astra`)의 두 `medium` 세션이 독립적으로 판독하며, 과거 정가를 확인하는 데 보관된 동시점 근거를 사용합니다.
 
 `apply --packet=... --checkpoint=...`는 확정된 D1 영수증을 체크포인트에 기록합니다. 응답을 잃거나 작업이 중단됐을 때 같은 패킷과 체크포인트로 재시도할 수 있습니다. `HISTORY_API_ORIGIN`과 `ADMIN_TOKEN`은 인증된 사이트 작업에서 사용합니다.
 

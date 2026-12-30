@@ -12,13 +12,15 @@ export type ModelOutcome = CallScope & {
 };
 
 const codexUnavailable = new Set(['codex_unavailable', 'codex_timeout', 'codex_spawn', 'codex_exit']);
-function verificationChain(): PriceReader[] {
+type VerificationSlot = 'qwen' | 'codex';
+function verificationChain(): VerificationSlot[] {
   const configured = process.env.VERIFICATION_PROVIDER_CHAIN ?? 'qwen,codex';
   const chain = configured.split(',').map(provider => provider.trim().toLowerCase());
   if (chain.some(provider => !['qwen', 'codex', 'deepseek'].includes(provider)) ||
       new Set(chain).size !== chain.length) throw new Error('invalid_verification_provider_chain');
-  // Deduplicate only aliases of the same reader, preserving the configured order.
-  return [...new Set(chain.map(provider => PRICE_READERS[provider === 'qwen' ? 1 : 0]))];
+  // These are legacy slot names. Retry state belongs to the slot, even
+  // though both now launch the same model and effort in fresh sessions.
+  return [...new Set(chain.map(provider => provider === 'qwen' ? 'qwen' : 'codex'))];
 }
 function validateVerificationCodexEffort() {
   const effort = (process.env.VERIFICATION_CODEX_REASONING_EFFORT ?? DEFAULT_CODEX_EFFORT).trim().toLowerCase();
@@ -35,7 +37,7 @@ export function collectorProviders(store: CollectorStore, config: OfferConfig, t
   validateVerificationCodexEffort();
   const read = providerClient(store, config, transport, options);
   let cycle: string | undefined;
-  const verificationSkipped = new Map<PriceReader, string>();
+  const verificationSkipped = new Map<VerificationSlot, string>();
   let queue: Promise<unknown> = Promise.resolve();
 
   const call = async (name: ProviderName, input: CompletionInput, scope: CallScope, reader: PriceReader, fallback_reason: string | null) => {
@@ -77,26 +79,26 @@ export function collectorProviders(store: CollectorStore, config: OfferConfig, t
     // Keep using a working fallback for the rest of the cycle. Each reader
     // receives only the original evidence so the readings stay independent.
     const skipped: string[] = [];
-    for (const reader of chain) {
-      const remembered = verificationSkipped.get(reader);
+    for (const slot of chain) {
+      const remembered = verificationSkipped.get(slot);
       if (remembered) { skipped.push(remembered); continue; }
       try {
-        return await call(name, input, scope, reader, skipped.length ? skipped.join('>') : null);
+        return await call(name, input, scope, PRICE_READERS[1], skipped.length ? skipped.join('>') : null);
       } catch (error) {
         if (input.signal?.aborted || !(error instanceof ProviderFailure) || !codexUnavailable.has(error.code)) throw error;
-        verificationSkipped.set(reader, error.code);
+        verificationSkipped.set(slot, error.code);
         skipped.push(error.code);
       }
     }
-    // The same CLI can exit temporarily (e.g. exit 75) for every effort.
+    // The same CLI can exit temporarily (e.g. exit 75) for both verification slots.
     // If the chain is exhausted, let the next product retry only those exits.
-    for (const [reader, reason] of verificationSkipped) {
-      if (reason === 'codex_exit') verificationSkipped.delete(reader);
+    for (const [slot, reason] of verificationSkipped) {
+      if (reason === 'codex_exit') verificationSkipped.delete(slot);
     }
     throw new ProviderFailure(skipped.at(-1) ?? 'offer_provider_unavailable', false);
   };
-  // A cached fallback must not stand in for the preferred reader on recovery.
+  // Slot identity controls retries. Both slots now have the same cache identity.
   const readerFor = (name: ProviderName, requestedCycle: string) => name === 'extraction' ? PRICE_READERS[0] :
-    chain.find(reader => cycle !== requestedCycle || !verificationSkipped.has(reader));
+    chain.some(slot => cycle !== requestedCycle || !verificationSkipped.has(slot)) ? PRICE_READERS[1] : undefined;
   return Object.assign(complete, { readerFor });
 }

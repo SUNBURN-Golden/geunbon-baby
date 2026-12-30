@@ -34,7 +34,7 @@ export function officialSellerAdapters(complete: ProviderClients): Record<Seller
     }, { run, cycle: run });
     const result = JSON.parse(response.content);
     return { model: response.model, reasoning_effort: response.reasoning_effort,
-      run_id: randomUUID(), verdict: result.verdict, passage: result.passage, claim: request.claim };
+      run_id: response.run_id ?? randomUUID(), verdict: result.verdict, passage: result.passage, claim: request.claim };
   };
   return { extraction: adapter('extraction'), verification: adapter('verification') };
 }

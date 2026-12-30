@@ -9,7 +9,7 @@
         "id": "astra63",
         "provider_model": "gpt-6.3-astra",
         "aliases": ["flash", "deepseek-flash"],
-        "reasoning_effort": "xhigh",
+        "reasoning_effort": "medium",
         "max_completion_tokens": 8192
       }
     ]

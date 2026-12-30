@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -15,9 +16,10 @@ const envNames = ['HOME', 'PATH', 'LANG', 'LC_ALL', 'CODEX_HOME', 'OPENAI_API_KE
 export function codexClient({ binary = process.env.CODEX_OFFER_BINARY ?? 'codex', timeout = CODEX_TIMEOUT_MS,
   reasoningEffort = DEFAULT_CODEX_EFFORT, maxOutputTokens }:
   { binary?: string; timeout?: number; reasoningEffort?: CodexReasoningEffort; maxOutputTokens?: number } = {}): DeepSeekClient['complete'] {
-  const reader = { model: CODEX_MODEL, reasoning_effort: reasoningEffort };
+  if (reasoningEffort !== DEFAULT_CODEX_EFFORT) throw new Error('invalid_codex_reasoning_effort');
   return async ({ system, user, schema, signal }) => {
     if (signal?.aborted) throw new Error('offer_provider_cancelled');
+    const reader = { model: CODEX_MODEL, reasoning_effort: reasoningEffort, run_id: randomUUID() };
     if (!schema) throw new Error('codex_schema_missing');
     const dir = await mkdtemp(join(tmpdir(), 'offer-codex-'));
     const schemaPath = join(dir, 'schema.json'), output = join(dir, 'out.json');

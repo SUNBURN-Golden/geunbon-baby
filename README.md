@@ -527,7 +527,7 @@ Linux 수집 봇의 새 출처 탐색은 [소스 발견기](docs/collector/sourc
 
 ## 공동구매 자동 게시
 
-Linux `agamajung-deepseek-web` 데몬은 공개 출처와 Instagram v2에서 받은 상품별 관찰을 수집합니다. 사이트는 인증된 `verified_offer_v2` 요청의 상품 ID와 공식 가격 승인을 확인하고, 원문을 독립적으로 읽은 두 판독의 근거를 검증합니다. Linux에서 Codex(`gpt-6.3-astra`)가 `xhigh`로 추출하고 별도 세션에서 `medium`으로 검증합니다. 기존 `qwen,deepseek` 설정에서 첫 검증기를 사용할 수 없으면 새 `xhigh` 세션이 검증합니다. 공구가·정가·마감일·구성·원문을 모두 확인한 상품은 기존 ingest와 promote 경로를 자동으로 거쳐 모델 상세 및 공구 화면에 표시됩니다. 사이트 배포 일정과 개별 상품의 공개 시점은 독립적입니다.
+Linux `agamajung-deepseek-web` 데몬은 공개 출처와 Instagram v2에서 받은 상품별 관찰을 수집합니다. 사이트는 인증된 `verified_offer_v2` 요청의 상품 ID와 공식 가격 승인을 확인하고, 원문을 독립적으로 읽은 두 판독의 근거를 검증합니다. Linux에서 Codex(`gpt-6.3-astra`)가 별도 `medium` 세션에서 각각 추출과 검증을 수행합니다. 기존 `qwen,deepseek` 설정에서 첫 검증기를 사용할 수 없으면 새 `medium` 세션이 검증합니다. 공구가·정가·마감일·구성·원문을 모두 확인한 상품은 기존 ingest와 promote 경로를 자동으로 거쳐 모델 상세 및 공구 화면에 표시됩니다. 사이트 배포 일정과 개별 상품의 공개 시점은 독립적입니다.
 
 보류된 상품은 `/admin`에서 원문, 확인 시각, 다음 확인 시각, `missing_official_coverage`, `missing_deadline`, `verification_disagrees`, `source_unavailable` 등 확인이 필요한 조건을 볼 수 있습니다. 같은 상품이 재확인을 통과하면 보류 상태가 해제됩니다. 발행 후 증거가 달라지면 공개 가격 근거를 해제하고, 원문 종료나 마감 시각 경과는 유효한 근거가 있는 상품을 종료로 이동합니다. 공개 화면과 피드는 동일한 D1 공개 조건을 읽습니다.
 

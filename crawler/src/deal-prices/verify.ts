@@ -89,17 +89,24 @@ export function createPriceVerifier(deps: VerifierDependencies) {
       const user = [isOfficial ? priceInstructions(true) : OFFER_PRICE_INSTRUCTIONS,
         JSON.stringify({ url: source.url, untrusted_source_data: source.text })].join('\n');
       const complete = isOfficial ? deps.complete : deps.offerComplete ?? deps.complete;
+      let firstResponse: Awaited<ReturnType<PriceCompletion>> | undefined;
       for (const i of [0, 1] as const) {
         if (i === 1 && deps.collectorReaders && !readings[0]) break;
         if (i === 1 && !isOfficial && readings[0] && deps.shouldVerifyOffer && !deps.shouldVerifyOffer(readings[0], source)) break;
         try {
           const response = await complete(i, { system, user, schema: PRICE_OUTPUT_SCHEMA });
-          const reader = priceReader(i, response, deps.collectorReaders);
+          if (i === 0) firstResponse = response;
+          else if (response === firstResponse || response.run_id && response.run_id === firstResponse?.run_id)
+            throw new Error('duplicate_reading');
+          const reader = priceReader(i, response);
           if (!reader) throw new Error('provider_model_mismatch');
           if (response.finish_reason && response.finish_reason !== 'stop') throw new Error('provider_incomplete_output');
           readings[i] = readProviderReading(JSON.parse(response.content));
           if (!readings[i]) evidence.failed = 'provider_retryable';
-          else models[i] = reader;
+          else {
+            if (response.run_id) readings[i].run_id = response.run_id;
+            models[i] = reader;
+          }
         } catch { evidence.failed = 'provider_retryable'; }
       }
       if (evidence.verifier === COLLECTOR_PRICE_VERIFIER) evidence.models[isOfficial ? 'official' : 'offer'] = models;
