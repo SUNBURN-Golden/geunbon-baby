@@ -40,16 +40,15 @@ async function main(): Promise<void> {
       if (key === 'neon' && model?.provider !== 'agy') throw new Error('Invalid Neon config');
       if (!model || !['claude', 'codex', 'glm', 'devin', 'agy', 'deepseek-api', 'zai-api'].includes(model.provider) || !model.id?.trim()) throw new Error(`Invalid model config: ${key}`);
     }
-    const daemon = new Daemon({ repo: resolve(process.env.DEV_DAEMON_REPO ?? fileURLToPath(new URL('../../', import.meta.url))), queue,
+    const once = args.includes('--once');
+    const daemon = new Daemon({ repo: resolve(process.env.DEV_DAEMON_REPO ?? fileURLToPath(new URL('../../', import.meta.url))), queue, once,
       config, execute: runner.execute, blueprint: process.env.DEV_DAEMON_BLUEPRINT,
       unknownResetMs: positiveInteger('DEV_DAEMON_UNKNOWN_RESET_MS', 15 * 60000) });
     await daemon.init();
     console.log('agamajung-dev-daemon ready');
-    let claimed = Boolean(daemon.state.active);
     while (!stopping) {
       const wait = await daemon.tick();
-      claimed ||= Boolean(daemon.state.active);
-      if (args.includes('--once') && ((claimed && !daemon.state.active) || wait > 0)) break;
+      if (once && wait > 0) break;
       if (wait > 0) await delay(Math.min(wait, 30000), undefined, { signal: abort.signal });
     }
   } catch (error) {

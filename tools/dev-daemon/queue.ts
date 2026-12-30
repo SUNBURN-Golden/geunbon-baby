@@ -4,6 +4,8 @@ import { mkdir, readFile, readdir, rename, open, stat, lstat, link, unlink } fro
 import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
+import { startRun } from './budget';
+import { holdReason } from './dependencies';
 import { redactor } from './runner';
 import type { State, Task } from './types';
 
@@ -39,7 +41,7 @@ async function archiveFile(path: string): Promise<Uint8Array | undefined> {
   } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined; throw error; }
 }
 /** Publish completed bytes exclusively. POSIX rename would overwrite a racer. */
-async function publishSummary(path: string, content: string): Promise<void> {
+export async function publishSummary(path: string, content: string): Promise<void> {
   const temp = `${path}.${randomUUID()}.tmp`;
   const handle = await open(temp, 'wx', 0o600);
   try {
@@ -62,6 +64,7 @@ export function parseTask(markdown: string, filename: string): { title: string; 
       if (!line.trim() || line.startsWith('#')) continue;
       const match = line.match(/^(title|branch):\s*(.*?)\s*$/);
       if (!match) throw new Error('Front matter supports only scalar title and branch fields');
+      if (Object.hasOwn(meta, match[1])) throw new Error('Duplicate task metadata');
       meta[match[1]] = match[2].startsWith('"') ? JSON.parse(match[2]) : match[2].replace(/^'(.*)'$/, '$1');
       if (typeof meta[match[1]] !== 'string') throw new Error('Task metadata must be text');
     }
@@ -80,36 +83,81 @@ export class Queue {
   constructor(readonly root: string) {}
   async init(): Promise<void> {
     await mkdir(this.root, { recursive: true, mode: 0o700 });
-    await Promise.all(['inbox', 'running', 'done', 'failed', 'logs', 'audits', 'worktrees'].map(dir => mkdir(join(this.root, dir), { recursive: true, mode: 0o700 })));
+    await Promise.all(['inbox', 'running', 'done', 'failed', 'logs', 'audits', 'worktrees', 'parked', 'followups'].map(dir => mkdir(join(this.root, dir), { recursive: true, mode: 0o700 })));
   }
   async load(): Promise<State> {
     if (!await exists(join(this.root, 'status.json'))) return { version: 1, mergedPrs: 0, auditedThrough: 0, updatedAt: new Date().toISOString() };
     const state = JSON.parse(await readFile(join(this.root, 'status.json'), 'utf8')) as State;
     if (state.version !== 1 || !Number.isSafeInteger(state.mergedPrs) || state.mergedPrs < 0 ||
       !Number.isSafeInteger(state.auditedThrough) || state.auditedThrough < 0) throw new Error('Invalid status.json; restore a valid checkpoint');
+    const task = state.active;
+    if (task && (!/^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$/.test(task.id) || task.file !== task.id + '.md' ||
+        task.worktree !== join(this.root, 'worktrees', task.id))) throw new Error('Invalid active task identity');
     return state;
   }
   async save(state: State): Promise<void> {
     state.updatedAt = new Date().toISOString();
     await atomicWrite(join(this.root, 'status.json'), this.scrub(JSON.stringify(state, null, 2)) + '\n');
   }
-  async claim(state: State): Promise<Task | undefined> {
+  async scan(state: State) {
+    const held: Record<string, string> = {};
+    const inbox = (await readdir(join(this.root, 'inbox'))).filter(f => f.endsWith('.md')).sort();
+    let next: string | undefined;
+    for (const file of inbox) {
+      const bytes = await archiveFile(join(this.root, 'inbox', file));
+      if (!bytes) continue;
+      let reason: string | undefined;
+      // A filename is useful for diagnostics, but cannot supply a ticket ID.
+      try { reason = holdReason(state, parseTask(Buffer.from(bytes).toString(), '')); }
+      catch { /* Malformed files are archived as failures without running. */ }
+      if (reason) held[file] = reason;
+      else next ??= file;
+    }
+    if (JSON.stringify(held) !== JSON.stringify(state.held ?? {})) {
+      state.held = held;
+      await this.save(state);
+    }
+    return next;
+  }
+  async claim(state: State, now = Date.now(), orphanOnly = false): Promise<Task | undefined> {
     if (state.active) return state.active;
     const orphaned = (await readdir(join(this.root, 'running'))).filter(f => f.endsWith('.md')).sort();
     if (orphaned.length > 1) throw new Error('Multiple running tasks; restore status.json before continuing');
-    const inbox = (await readdir(join(this.root, 'inbox'))).filter(f => f.endsWith('.md')).sort();
-    const source = orphaned[0] ?? inbox[0];
+    const source = orphaned[0] ?? (orphanOnly ? undefined : await this.scan(state));
     if (!source) return;
-    const id = orphaned.length ? source.slice(0, -3) : `${source.slice(0, -3).replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 60)}-${randomUUID().slice(0, 8)}`;
+    // Persist the clock in the same atomic rename that takes ownership. The
+    // first status.json write may fail, and file times predate acquisition.
+    const slug = source.slice(0, -3).replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 60) || 'task';
+    const id = orphaned.length ? source.slice(0, -3) : `${slug}.r2-${now}-${randomUUID().slice(0, 8)}`;
+    if (!/^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$/.test(id)) throw new Error('Unsafe running ID');
+    const startedAt = orphaned.length ? Number(/\.r2-(\d+)-[a-f0-9]{8}$/.exec(id)?.[1]) : now;
     const file = `${id}.md`;
-    // Rename first: after a crash here, the orphan is claimed on restart before any new inbox task.
-    if (!orphaned.length) await rename(join(this.root, 'inbox', source), join(this.root, 'running', file));
+    const path = join(this.root, 'running', file);
+    if (!orphaned.length) {
+      await rename(join(this.root, 'inbox', source), path);
+      await syncDirectory(dirname(path));
+      await syncDirectory(join(this.root, 'inbox'));
+    }
+    const bytes = await archiveFile(path);
+    if (!bytes) throw new Error('Missing running task');
     let parsed: ReturnType<typeof parseTask>;
     let failure: string | undefined;
-    try { parsed = parseTask(await readFile(join(this.root, 'running', file), 'utf8'), source); }
-    catch (error) { parsed = { title: source, body: '' }; failure = (error as Error).message; }
-    const task: Task = { id, file, ...parsed, branch: parsed.branch ?? `dev-daemon/${id}`, worktree: join(this.root, 'worktrees', id),
-      kind: 'task', stage: failure ? 'failed' : 'prepare', round: 0, outputs: {}, attempts: 0, summary: failure };
+    try {
+      parsed = parseTask(Buffer.from(bytes).toString(), '');
+      failure = holdReason(state, parsed);
+      parsed.title ||= source;
+    } catch (error) { parsed = { title: source, body: '' }; failure = (error as Error).message; }
+    const worktree = join(this.root, 'worktrees', id);
+    // Only a crash in the rename-to-first-checkpoint window is safe to resume.
+    // A running file with existing edits has lost its stage and review identity.
+    if (orphaned.length && (await exists(worktree) || await exists(join(this.root, 'parked', id + '.json')))) {
+      failure = 'Orphaned worktree without a checkpoint';
+    }
+    if (!Number.isSafeInteger(startedAt) || startedAt > now) failure ??= 'PARKED_TIME: unknown acquisition time';
+    const task: Task = { id, file, ...parsed, branch: parsed.branch ?? `dev-daemon/${id}`, worktree,
+      kind: 'task', stage: failure ? 'failed' : 'prepare', round: 0, outputs: {}, attempts: 0,
+      run: Number.isSafeInteger(startedAt) ? startRun(startedAt) : undefined,
+      summary: failure, lastStage: failure ? 'prepare' : undefined };
     state.active = task;
     await this.save(state);
     return task;
@@ -120,6 +168,9 @@ export class Queue {
     if (![task.id, task.file].every(name => typeof name === 'string' && name !== '.' && name !== '..' &&
       /^[a-zA-Z0-9_.-]+$/.test(name)) || task.file !== `${task.id}.md`) throw new Error('Archive conflict: unsafe task identity');
     const folder = task.stage as 'done' | 'failed';
+    if (folder === 'failed' && !task.parked && await exists(task.worktree)) {
+      throw new Error('Cannot archive a failed worktree before preservation');
+    }
     if (task.finalization && task.finalization.destination !== folder) throw new Error('Archive conflict: terminal destination changed');
     const source = join(this.root, 'running', task.file), destination = join(this.root, folder, task.file);
     const summaryPath = join(this.root, folder, `${task.id}.summary.md`);
@@ -130,6 +181,7 @@ export class Queue {
     const reviews = [...(task.reviewHistory ?? []), ...(task.reviewProgress ? [task.reviewProgress] : [])];
     let content = task.finalization?.summary ?? this.scrub(
       `# ${task.title}\n\n${task.summary ?? task.stage}\n\nBranch: ${task.branch}\nPR: ${task.pr ?? 'none'}\nWorktree: ${task.worktree}\n` +
+      (task.parked ? `\nPreservation: ${task.parked} (parked/${task.id}.json)\n` : '') +
       (task.cleanup ? `\nCleanup: ${task.cleanup.status === 'complete' ? 'complete' : 'cleanup incomplete'}\n` +
         (task.cleanup.reason ? `Reason: ${task.cleanup.reason}\nInspect directory/registration (may already be partially removed): ${task.cleanup.worktree}\nKnown directory state: ${task.cleanup.directory ?? 'unknown'}; registration requires inspection.\nDiagnostic log: ${task.cleanup.log ?? 'unavailable; see daemon diagnostic'}\n` : '') : '') +
       (reviews.length ? `\nReview attempt records:\n${reviews.flatMap(review => review.attempts).flatMap(attempt =>

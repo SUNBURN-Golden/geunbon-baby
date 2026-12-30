@@ -1,3 +1,4 @@
+import { scope, approve, changes } from './helpers/daemon-review';
 import { readFile } from 'node:fs/promises';
 import manifest from './fixtures/dev-daemon/reviews/manifest.json';
 import { describe, expect, it, vi } from 'vitest';
@@ -20,9 +21,9 @@ function run(results: Result[], prompt = 'task', stage: 'design' | 'build' | 'au
 
 describe('daemon fallback', () => {
   it('uses the exact requested chains and effort levels', () => {
-    const design = [{ model: 'astra63', effort: 'max' }, { model: 'astra6', effort: 'high' }, { model: 'astra63', effort: 'xhigh' }, { model: 'swe2' }];
-    const build = [{ model: 'astra63', effort: 'max' }, { model: 'sol61', effort: 'high' }, { model: 'astra63', effort: 'xhigh' }, { model: 'swe2' }];
-    const review = [{ model: 'astra63', effort: 'max' }, { model: 'astra63', effort: 'xhigh' }];
+    const design = [{ model: 'astra63', effort: 'medium' }, { model: 'astra6', effort: 'medium' }, { model: 'astra63', effort: 'medium' }, { model: 'swe2' }];
+    const build = [{ model: 'astra63', effort: 'medium' }, { model: 'sol61', effort: 'high' }, { model: 'astra63', effort: 'medium' }, { model: 'swe2' }];
+    const review = [{ model: 'astra63', effort: 'medium' }, { model: 'astra63', effort: 'medium' }];
     expect(chains).toEqual({
       design,
       'design-review': review,
@@ -38,9 +39,9 @@ describe('daemon fallback', () => {
     expect(chains.audit).not.toBe(chains.design);
   });
   it.each([
-    ['design', 'astra6', 'high'],
+    ['design', 'astra6', 'medium'],
     ['build', 'sol61', 'high'],
-    ['audit', 'astra6', 'high'],
+    ['audit', 'astra6', 'medium'],
   ] as const)('tries Astra 6.3 first and retains the first %s fallback', async (stage, model, effort) => {
     const first = run([result('done')], 'task', stage);
     expect(await first.promise).toEqual({ kind: 'success', answer: 'done' });
@@ -48,7 +49,7 @@ describe('daemon fallback', () => {
     const command = modelCommand(models, chains[stage]![0], 'task', '/repo', '/logs/0.log', readOnly(stage));
     expect(first.execute).toHaveBeenCalledWith(command);
     expect(command.bin).toBe('codex');
-    expect(command.args.slice(0, 5)).toEqual(['exec', '-m', 'gpt-6.3-astra', '-c', 'model_reasoning_effort=max']);
+    expect(command.args.slice(0, 5)).toEqual(['exec', '-m', 'gpt-6.3-astra', '-c', 'model_reasoning_effort=medium']);
     expect(command.input).toEqual({ transport: 'stdin', text: 'task' });
     expect(command.args.at(-1)).toBe('-');
     expect(command.args).not.toContain('task');
@@ -185,12 +186,12 @@ describe('runner contracts', () => {
     expect(command.args).not.toContain('--model');
     expect(command.args).toContain('--dangerously-skip-permissions');
   });
-  it.each(['design-review', 'build-review', 're-review'] as const)('runs %s with Astra 6.3 max in a read-only Codex session', stage => {
+  it.each(['design-review', 'build-review', 're-review'] as const)('runs %s with Astra 6.3 medium in a read-only Codex session', stage => {
     const review = modelCommand(models, chains[stage]![0], 'review', '/repo', '/log', readOnly(stage));
     expect(review.bin).toBe('codex');
     expect(review.input).toEqual({ text: 'review', transport: 'stdin' });
     expect(review.answerFile).toBe('/log.answer');
-    expect(review.args).toEqual(['exec', '-m', 'gpt-6.3-astra', '-c', 'model_reasoning_effort=max',
+    expect(review.args).toEqual(['exec', '-m', 'gpt-6.3-astra', '-c', 'model_reasoning_effort=medium',
       '-s', 'read-only', '-c', 'approval_policy="never"', '--ephemeral', '--output-last-message', '/log.answer', '-']);
   });
   it('uses Devin print mode, skips workspace trust, and enforces read-only mounts', () => {
@@ -261,7 +262,7 @@ async function reviewRun(results: Result[], progress: ReviewProgress = { key: 'c
   });
   const outcome = await fallback({ config: models, choices, prompt: 'Original task and complete diff context', cwd: '/repo', readOnly: true,
     execute, now: () => clockNow, protectedRoots: ['/repo', '/git', '/queue'],
-    review: { progress, save: onSave ?? (async () => {}) },
+    review: { scope, progress, save: onSave ?? (async () => {}) },
     logPath: (choice, index, phase, cycle) => `/logs/${index}-${choice.model}-${phase}-${cycle}.log` });
   return { outcome, commands, execute, progress };
 }
@@ -272,50 +273,62 @@ describe('saved real reviews (historical stream provenance retained)', () => {
     expect(verdict(data.answer)).toBe(entry.expected ?? undefined);
     if (entry.file.includes('empty-quota')) {
       const { outcome, commands } = await reviewRun([{ code: 0, output: data.diagnostics, answer: data.answer,
-        stdout: data.diagnostics, stderr: '' }], undefined, [{ model: 'astra6', effort: 'high' }]);
+        stdout: data.diagnostics, stderr: '' }], undefined, [{ model: 'astra6', effort: 'medium' }]);
       expect(outcome.kind).toBe('pause');
       expect(commands).toHaveLength(1);
     } else if (entry.expected) {
       const model = entry.provider === 'codex' ? 'astra6' : 'swe2';
-      const { outcome } = await reviewRun([result(data.answer)], undefined, [{ model }]);
-      expect(outcome).toMatchObject({ kind: 'success', decision: entry.expected,
-        answerSource: entry.provider === 'codex' ? 'final-answer-file' : 'stream-unknown' });
+      const { outcome } = await reviewRun([result(data.answer), result(data.answer)], undefined, [{ model }]);
+      expect(outcome.kind).toBe('failed'); // Historical verdicts lack the structured evidence.
     }
   });
 });
 
 describe('bounded review-aware fallback', () => {
-  it('clarifies once with the same model, effort, full context and read-only protections, then follows the exact chain', async () => {
-    const { outcome, commands, progress } = await reviewRun([
-      result('Inspecting now'), result('Still inspecting'), result('Narration'), result('unclear'),
-      result('Incomplete'), result('no decision'), result('Ready.\nVERDICT: **APPROVE**'),
-    ]);
-    expect(outcome).toMatchObject({ kind: 'success', decision: 'APPROVE', answer: 'Ready.\nVERDICT: **APPROVE**' });
-    expect(commands).toHaveLength(7);
-    for (const index of [0, 2, 4]) {
-      expect(commands[index + 1].bin).toBe(commands[index].bin);
-      expect(commands[index + 1].args).toEqual(commands[index].args.map(arg =>
-        arg === commands[index].answerFile ? commands[index + 1].answerFile! : arg));
-      expect(commands[index + 1].input?.text).toContain('Original task and complete diff context');
-      expect(commands[index + 1].input?.text).toContain('<original_review_json>');
-      expect(commands[index + 1].input?.text).toContain('Incomplete inspection');
-      expect(commands[index + 1].log).not.toBe(commands[index].log);
-    }
+  it('allows only one full format correction at the same effort with the complete context', async () => {
+    const { outcome, commands, progress } = await reviewRun([result('Inspecting now'), result('Still inspecting')]);
+    expect(outcome.kind).toBe('failed');
+    expect(commands).toHaveLength(2);
+    expect(commands[1].bin).toBe(commands[0].bin);
+    expect(commands[1].args).toEqual(commands[0].args);
+    expect(commands[1].input?.text).toContain('Original task and complete diff context');
+    expect(commands[1].input?.text).toContain('<original_review_json>');
+    expect(commands[1].input?.text).toContain('REVIEW_JSON:');
+    expect(commands[1].log).not.toBe(commands[0].log);
     expect(commands[0].args).toContain('Read');
-    expect(commands[2].args).toContain('medium');
-    expect(commands[4].args).toContain('model_reasoning_effort=high');
-    expect(commands[6].args).toContain('--ro-bind');
-    expect(progress.attempts.map(a => a.modelIndex)).toEqual([0, 1, 2, 3]);
+    expect(progress.attempts).toHaveLength(1);
   });
   it('returns an original valid CHANGES immediately without asking another model or clarification', async () => {
-    const { outcome, commands } = await reviewRun([result('Blocking defect.\nVERDICT: CHANGES')]);
+    const { outcome, commands } = await reviewRun([result(changes)]);
     expect(outcome).toMatchObject({ kind: 'success', decision: 'CHANGES' });
     expect(commands).toHaveLength(1);
   });
+  it.each([changes.replace('VERDICT: CHANGES', 'VERDICT: APPROVE'), approve.replace('"complete":true', '"complete":false')])(
+    'cannot erase a negative structured finding in a format correction (#%#)', async answer => {
+      const { outcome, commands } = await reviewRun([result(answer), result(approve)], undefined, chains['build-review']);
+      expect(outcome.kind).toBe('failed');
+      expect(commands).toHaveLength(2);
+      expect(commands[1].log).toContain('clarification');
+    });
+  it('does not appeal a complete negative decision after a transport error', async () => {
+    const { outcome, commands } = await reviewRun([{ ...result(changes), code: 1 }, result(approve)], undefined, chains['build-review']);
+    expect(outcome.kind).toBe('failed');
+    expect(commands).toHaveLength(1);
+  });
+  it.each(['process failed', 'quota resets in 1 hour'])('parks incomplete negative reviews even on %s and replay', async stderr => {
+    const incomplete = changes.replace('"complete":true', '"complete":false');
+    const first = await reviewRun([{ ...result(incomplete, 1), stderr }, result(approve)], undefined, chains['build-review']);
+    expect(first.outcome).toMatchObject({ kind: 'failed', summary: expect.stringContaining('PARKED_REVIEW') });
+    expect(first.commands).toHaveLength(1);
+    const replay = await reviewRun([], structuredClone(first.progress), chains['build-review']);
+    expect(replay.outcome).toEqual(first.outcome);
+    expect(replay.commands).toHaveLength(0);
+  });
   it('accepts clarification approval separately and retains the original response', async () => {
-    const { outcome, progress } = await reviewRun([result('I inspected the patch.'), result('VERDICT: APPROVE')]);
-    expect(outcome).toMatchObject({ kind: 'success', answer: 'I inspected the patch.', decision: 'APPROVE' });
-    expect(progress.attempts[0].clarification?.result?.answer).toBe('VERDICT: APPROVE');
+    const { outcome, progress } = await reviewRun([result('I inspected the patch.'), result(approve)]);
+    expect(outcome).toMatchObject({ kind: 'success', answer: approve, decision: 'APPROVE' });
+    expect(progress.attempts[0].clarification?.result?.answer).toBe(approve);
+    expect(progress.attempts[0].original.result?.answer).toBe('I inspected the patch.');
     expect(progress.attempts[0].clarification?.outcome).toBe('APPROVE');
   });
   it('terminates on clarification-only CHANGES without requesting another reviewer', async () => {
@@ -326,7 +339,7 @@ describe('bounded review-aware fallback', () => {
   it('checks print-mode restrictions before partial or even valid verdicts, skipping clarification', async () => {
     for (const answer of ['Reviewing', 'VERDICT: APPROVE']) {
       const { outcome, commands } = await reviewRun([{ code: 0, answer, output: answer, stdout: answer,
-        stderr: 'Usage limit; resets in 1 hour' }, result('VERDICT: CHANGES')]);
+        stderr: 'Usage limit; resets in 1 hour' }, result(changes)]);
       expect(outcome).toMatchObject({ kind: 'success', decision: 'CHANGES' });
       expect(commands).toHaveLength(2);
       expect(commands.every(c => !c.log.includes('clarification'))).toBe(true);
@@ -346,7 +359,7 @@ describe('bounded review-aware fallback', () => {
     const beforeWake = await reviewRun([], structuredClone(progress));
     expect(beforeWake.outcome).toEqual(first.outcome);
     expect(beforeWake.commands).toHaveLength(0);
-    const second = await reviewRun([result('VERDICT: APPROVE')], progress, undefined, undefined, now + 3600001);
+    const second = await reviewRun([result(approve)], progress, undefined, undefined, now + 3600001);
     expect(second.outcome.kind).toBe('success');
     expect(progress.cycle).toBe(1);
     expect(second.commands[0].log).toContain('-original-1.log');
@@ -356,7 +369,7 @@ describe('bounded review-aware fallback', () => {
       let durable: ReviewProgress = { key: 'context', cycle: 0, attempts: [] };
       const progress = structuredClone(durable);
       let interrupted = false;
-      const results = [result('Inspection narration'), result('VERDICT: APPROVE')];
+      const results = [result('Inspection narration'), result(approve)];
       const save = async () => {
         durable = structuredClone(progress);
         const first = progress.attempts[0];
@@ -366,10 +379,11 @@ describe('bounded review-aware fallback', () => {
         if (reached && !interrupted) { interrupted = true; throw new Error('Daemon stopping'); }
       };
       await expect(reviewRun(results, progress, undefined, save)).rejects.toThrow('Daemon stopping');
-      const restarted = await reviewRun(point === 'original-completed' ? [result('VERDICT: APPROVE')] :
-        point === 'clarification-completed' ? [] : [result('VERDICT: CHANGES')], durable);
-      expect(restarted.commands).toHaveLength(point === 'clarification-completed' ? 0 : 1);
-      if (point.endsWith('issued')) expect(restarted.commands[0].log).toContain('/1-sonnet-original');
+      const restarted = await reviewRun(point === 'original-completed' ? [result(approve)] :
+        point === 'clarification-completed' ? [] : [result(changes)], durable);
+      expect(restarted.commands).toHaveLength(point.startsWith('clarification') ? 0 : 1);
+      if (point === 'clarification-issued') expect(restarted.outcome.kind).toBe('failed');
+      if (point === 'original-issued') expect(restarted.commands[0].log).toContain('/1-sonnet-original');
       if (point === 'original-completed') expect(restarted.commands[0].log).toContain('/0-glm-clarification');
     });
   it('does not reset exhausted ambiguity or the clarification budget on restart', async () => {
@@ -421,7 +435,7 @@ describe('restriction classification survives compact Codex checkpoints', () => 
     expect(providerDiagnostics({ code: 1, output: '', answer: '', stdout: listing, stderr: listing }, '')).toBe('');
   });
   it.each(['CHANGES', 'APPROVE'])('keeps the isolated %s despite tool diagnostics and replay', async decision => {
-    const answer = 'HTTP 429 handling needs tests.\nVERDICT: ' + decision;
+    const answer = (decision === 'APPROVE' ? approve : changes).replace('static proof', 'HTTP 429 handling');
     const transcript = [listing, 'quota = 429;', 'reset();', 'error.message = "rate limit"', 'http.get("/quota")',
       'error[429] = quota;', "ERROR: You've hit your usage limit", answer].join('\n');
     const run = await reviewRun([{ code: 0, answer, output: transcript + '\n--- final answer ---\n' + answer,
@@ -433,7 +447,7 @@ describe('restriction classification survives compact Codex checkpoints', () => 
     expect(replay.outcome).toEqual(run.outcome);
   });
   it('applies the isolated verdict rule to Codex clarification as well', async () => {
-    const run = await reviewRun([result('Reviewed'), { ...result('VERDICT: APPROVE'), stderr: 'quota exceeded' }],
+    const run = await reviewRun([result('Reviewed'), { ...result(approve), stderr: 'quota exceeded' }],
       undefined, chains['build-review']);
     expect(run.outcome).toMatchObject({ kind: 'success', decision: 'APPROVE' });
     expect(run.progress.attempts[0].clarification?.outcome).toBe('APPROVE');
@@ -462,7 +476,7 @@ describe('restriction classification survives compact Codex checkpoints', () => 
     [1, '', '429 {"error":"usage_limit_reached"} Retry-After: 3600'],
     [1, '', '429 rate_limit_exceeded. Retry-After: 3600'],
     [0, 'Partial review', 'API Error: rate_limit_exceeded. Retry-After: 3600'],
-    [1, 'VERDICT: CHANGES', 'Quota exceeded. Resets in 1 hour.'],
+    [1, 'Partial review', 'Quota exceeded. Resets in 1 hour.'],
   ] as const)('retains real stderr restrictions with exit %s (#%#)', async (code, answer, error) => {
     const run = await reviewRun(chains['build-review']!.map(() => ({
       code, answer, output: '', stderr: listing + '\n' + error, stdout: 'VERDICT: APPROVE',
@@ -471,10 +485,28 @@ describe('restriction classification survives compact Codex checkpoints', () => 
     expect(run.progress.attempts.map(a => a.original.outcome)).toEqual(['restriction', 'restriction']);
     expect(run.commands).toHaveLength(2);
   });
+  it.each(['VERDICT: CHANGES', 'Blocking defect: deletes pending work.\nVERDICT: CHANGES'])(
+    'parks unstructured CHANGES on quota failure and replay (#%#)', async answer => {
+      const choices = chains['build-review'];
+      const first = await reviewRun([{ ...result(answer, 1), stderr: 'Quota exceeded. Resets in 1 hour.',
+        stdout: 'VERDICT: APPROVE' }, result(approve)], undefined, choices);
+      const replay = await reviewRun([result(approve)], structuredClone(first.progress), choices);
+      for (const run of [first, replay]) {
+        expect(run.outcome).toMatchObject({ kind: 'failed', summary: expect.stringContaining('PARKED_REVIEW') });
+      }
+      expect(first.commands).toHaveLength(1);
+      expect(replay.commands).toHaveLength(0);
+    });
+  it('allows fallback when quota interrupts a review without a negative verdict', async () => {
+    const run = await reviewRun([{ ...result('Still inspecting', 1), stderr: 'Quota exceeded.',
+      stdout: 'VERDICT: CHANGES' }, result(approve)], undefined, chains['build-review']);
+    expect(run.outcome).toMatchObject({ kind: 'success', decision: 'APPROVE' });
+    expect(run.commands).toHaveLength(2);
+  });
   it('retains stderr-only quota diagnostics when restoring a code-zero partial review', async () => {
     const progress: ReviewProgress = { key: 'context', cycle: 0, attempts: [] };
     let durable = structuredClone(progress);
-    const choices: Choice[] = [{ model: 'astra6', effort: 'high' }];
+    const choices: Choice[] = [{ model: 'astra6', effort: 'medium' }];
     await expect(reviewRun([{ code: 0, answer: 'Partial review', output: '',
       stdout: 'Tool transcript', stderr: 'account limited' }], progress, choices, async () => {
       durable = structuredClone(progress);
@@ -483,5 +515,30 @@ describe('restriction classification survives compact Codex checkpoints', () => 
     const restarted = await reviewRun([], durable, choices);
     expect(restarted.outcome.kind).toBe('pause');
     expect(restarted.commands).toHaveLength(0);
+  });
+});
+
+describe('Astra effort policy', () => {
+  it.each(['astra63', 'astra6'] as const)('pins %s for omitted and conflicting efforts', async model => {
+    expect(models.models[model].effort).toBe('medium');
+    const override = structuredClone(models);
+    override.models[model].effort = 'high';
+    const command = modelCommand(override, { model }, 'task', '/repo', '/log', false);
+    expect(command.args).toContain('model_reasoning_effort=medium');
+    const logPath = vi.fn(() => '/log');
+    await fallback({ config: override, choices: [{ model, effort: 'high' }], prompt: 'task', cwd: '/repo',
+      readOnly: false, logPath, execute: async invocation => {
+        expect(invocation.args).toContain('model_reasoning_effort=medium');
+        return result('done');
+      } });
+    expect(logPath).toHaveBeenCalledWith({ model, effort: 'medium' }, 0, 'original', undefined);
+  });
+
+  it('preserves the Sol default and applies the Astra policy to a remapped ID', () => {
+    const override = structuredClone(models);
+    const command = () => modelCommand(override, { model: 'sol61' }, 'task', '/repo', '/log', true);
+    expect(command().args).toContain('model_reasoning_effort=high');
+    override.models.sol61.id = models.models.astra63.id;
+    expect(command().args).toContain('model_reasoning_effort=medium');
   });
 });

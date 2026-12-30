@@ -31,7 +31,8 @@ function records(result: Result): string[] {
 }
 
 export async function buildReviewEvidence(options: {
-  cwd: string; execute: Execute; log: (label: string) => string; maxBytes?: number;
+  cwd: string; base?: string; execute: Execute; log: (label: string) => string; maxBytes?: number;
+  changes?: (paths: string[]) => string;
 }): Promise<ReviewEvidence> {
   const maxBytes = options.maxBytes ?? REVIEW_CONTEXT_BYTES;
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 256) throw new Error('Review context budget must be at least 256 bytes');
@@ -43,7 +44,7 @@ export async function buildReviewEvidence(options: {
   };
   // Exclude assets before asking Git for any patch. No giant SVG patch is ever
   // materialized just to remove it later. Renames deliberately become D + A.
-  const changed = await git(['diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--name-status', '-z', 'origin/main', '--'], 'review-changed-files');
+  const changed = await git(['diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--name-status', '-z', options.base ?? 'origin/main', '--'], 'review-changed-files');
   const untracked = await git(['ls-files', '--others', '--exclude-standard', '-z'], 'review-new-files');
   const fields = records(changed);
   const omissions = new Set<string>();
@@ -54,7 +55,7 @@ export async function buildReviewEvidence(options: {
   const unsafe = incompleteRecords(changed) || fields.length % 2 !== 0 || fields.some((path, i) => i % 2 && sensitive.test(path));
   if (unsafe) omissions.add('unsafe or incomplete tracked paths');
   if (incompleteRecords(untracked)) omissions.add('untracked paths truncated');
-  const patch = unsafe ? undefined : await git(['diff', '--no-ext-diff', '--no-textconv', '--no-renames', 'origin/main', '--', '.',
+  const patch = unsafe ? undefined : await git(['diff', '--no-ext-diff', '--no-textconv', '--no-renames', options.base ?? 'origin/main', '--', '.',
     ...imageExtensions.map(ext => `:(exclude,icase,glob)public/img/**/*.${ext}`)], 'review-main-diff',
   Math.max(0, maxBytes - Buffer.byteLength(omission)));
   if (patch?.stdoutTruncated) omissions.add('tracked patch truncated');
@@ -69,10 +70,14 @@ export async function buildReviewEvidence(options: {
     context += part;
     if (part !== text) omissions.add('byte limit');
   };
+  const newPaths = records(untracked);
+  if (options.changes) {
+    const paths = [...fields.filter((_, i) => i % 2), ...newPaths].filter(path => !sensitive.test(path));
+    append(options.changes(paths));
+  }
   append('\nTracked diff against origin/main (generated image patches excluded):\n');
   append(patchText);
   append('\nUntracked paths and contents:\n');
-  const newPaths = records(untracked);
   if (!fields.length && !newPaths.length && !patchText.trim()) omissions.add('no changes supplied');
   for (const path of newPaths.filter(path => !asset(path))) {
     append(JSON.stringify(path) + '\n');
@@ -113,12 +118,12 @@ export async function buildReviewEvidence(options: {
     try { info = await lstat(fullPath); }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
     if (!info) {
-      const entry = await git(['ls-tree', '-l', '-z', 'origin/main', '--', `:(literal)${path}`], 'review-deleted-image');
+      const entry = await git(['ls-tree', '-l', '-z', options.base ?? 'origin/main', '--', `:(literal)${path}`], 'review-deleted-image');
       const header = (entry.stdout ?? entry.answer).split('\t')[0].trim().split(/\s+/);
       if (header.length !== 4 || header[1] !== 'blob') throw new Error('Cannot summarize deleted review asset');
       let lines = 'n/a';
       if (/\.svg$/i.test(path) && header[0] !== '120000') {
-        const stats = await git(['diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--numstat', '-z', 'origin/main', '--', `:(literal)${path}`], 'review-deleted-image-lines');
+        const stats = await git(['diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--numstat', '-z', options.base ?? 'origin/main', '--', `:(literal)${path}`], 'review-deleted-image-lines');
         lines = (stats.stdout ?? stats.answer).split('\t')[1] ?? 'unknown';
       }
       append(`${JSON.stringify(path)} status=D bytes=${header[3]} git-blob=${header[2]} lines=${lines}${header[0] === '120000' ? ' symlink' : ''}\n`);

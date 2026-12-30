@@ -1,3 +1,4 @@
+import { ticket } from './helpers/daemon-review';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, symlink, writeFile } from 'node:fs/promises';
@@ -82,10 +83,19 @@ async function fixture(stage: 'done' | 'failed' = 'done') {
 }
 
 describe('terminal cleanup with real local Git worktrees', () => {
-  it.each(['done', 'failed'] as const)('removes only %s task A, including dirty and ignored files, and archives after prune', async stage => {
+  it.each(['done', 'failed'] as const)('only cleans successful work for %s task A, including dirty and ignored files, and archives after prune', async stage => {
     const f = await fixture(stage);
     await f.daemon.tick();
     expect(f.daemon.state.active).toBeUndefined();
+    if (stage === 'failed') {
+      expect(f.destructive()).toEqual([]);
+      expect(await readFile(join(f.target, 'tracked.txt'), 'utf8')).toContain('useful uncommitted');
+      expect(await readFile(join(f.target, 'untracked.txt'), 'utf8')).toBe('untracked\n');
+      expect(await readFile(join(f.queue.root, 'failed', 'A.summary.md'), 'utf8')).toContain('Preservation: in-place');
+      expect(await f.git(['worktree', 'list'])).toContain(f.target);
+      await expect(f.cleanup()).rejects.toThrow('preserved work');
+      return;
+    }
     await expect(lstat(f.target)).rejects.toMatchObject({ code: 'ENOENT' });
     expect(await readFile(join(f.sibling, 'tracked.txt'), 'utf8')).toContain('useful uncommitted');
     expect(await readFile(join(f.sibling, 'untracked.txt'), 'utf8')).toBe('untracked\n');
@@ -110,27 +120,32 @@ describe('terminal cleanup with real local Git worktrees', () => {
   });
 
   for (const stage of ['done', 'failed'] as const) {
-    it.each(['present', 'locked', 'missing'] as const)(`archives ${stage} once and preserves nested B when B is %s`, async condition => {
+    it.each(['present', 'locked', 'missing'] as const)(`protects nested B during ${stage} finalization when B is %s`, async condition => {
       const f = await fixture(stage);
       const nested = await f.nested();
       if (condition === 'locked') await f.git(['worktree', 'lock', nested]);
       if (condition === 'missing') await rm(nested, { recursive: true });
       const beforeList = await f.git(['worktree', 'list', '--porcelain', '-z']);
       await f.daemon.tick();
-      const note = await readFile(join(f.queue.root, stage, 'A.summary.md'), 'utf8');
-      expect(note).toContain('cleanup incomplete');
-      expect(note).toContain('another registered worktree');
-      expect(note).toContain(f.task.summary);
+      // A nested repository cannot be hashed as an ordinary untracked file.
+      const blocked = stage === 'failed' && condition !== 'missing';
+      if (!blocked) {
+        const note = await readFile(join(f.queue.root, stage, 'A.summary.md'), 'utf8');
+        expect(note).toContain(stage === 'done' ? 'cleanup incomplete' : 'Preservation: in-place');
+        if (stage === 'done') expect(note).toContain('another registered worktree');
+        expect(note).toContain(f.task.summary);
+      }
       for (const daemon of [f.daemon, new Daemon(f.daemonOptions)]) {
         if (daemon !== f.daemon) await daemon.init();
-        expect(daemon.state.active).toBeUndefined();
+        if (blocked) expect(daemon.state.active?.stage).toBe('failed');
+        else expect(daemon.state.active).toBeUndefined();
         expect(f.destructive()).toEqual([]);
         expect(await f.git(['worktree', 'list', '--porcelain', '-z'])).toBe(beforeList);
         expect(await readFile(join(f.target, 'tracked.txt'), 'utf8')).toContain('useful uncommitted');
         expect(await readFile(join(f.target, 'untracked.txt'), 'utf8')).toBe('untracked\n');
         if (condition !== 'missing') expect(await readFile(join(nested, 'untracked.txt'), 'utf8')).toBe('untracked\n');
         expect(daemon.state.mergedPrs).toBe(7);
-        expect(await readdir(join(f.queue.root, stage))).toHaveLength(2);
+        expect(await readdir(join(f.queue.root, stage))).toHaveLength(blocked ? 0 : 2);
       }
     });
   }
@@ -151,14 +166,14 @@ describe('terminal cleanup with real local Git worktrees', () => {
   });
 
   it('refuses a locked target without a second force or a filesystem fallback', async () => {
-    const f = await fixture('failed');
+    const f = await fixture('done');
     await f.git(['worktree', 'lock', f.target]);
     await f.daemon.tick();
     expect(f.destructive().filter(command => command.args[1] === 'remove').map(command => command.args))
       .toEqual([['worktree', 'remove', '--force', f.target]]);
-    expect(await readFile(join(f.queue.root, 'failed', 'A.summary.md'), 'utf8')).toContain('Validation failed');
+    expect(await readFile(join(f.queue.root, 'done', 'A.summary.md'), 'utf8')).toContain('Merged successfully');
     expect(await readFile(join(f.target, 'untracked.txt'), 'utf8')).toBe('untracked\n');
-    expect(await readdir(join(f.queue.root, 'failed'))).toHaveLength(2);
+    expect(await readdir(join(f.queue.root, 'done'))).toHaveLength(2);
   });
 
   it('refuses all deletion when another missing worktree would be pruned', async () => {
@@ -199,7 +214,7 @@ describe('terminal cleanup with real local Git worktrees', () => {
     expect(await readFile(join(f.sibling, 'untracked.txt'), 'utf8')).toBe('untracked\n');
   });
 
-  it.each(['done', 'failed'] as const)('cleans a terminal %s audit without changing its report or audit checkpoint', async stage => {
+  it.each(['done', 'failed'] as const)('archives a terminal %s audit without changing its report or audit checkpoint', async stage => {
     const f = await fixture(stage);
     f.daemon.state.active!.kind = 'audit';
     f.daemon.state.active!.auditAt = 10;
@@ -212,7 +227,11 @@ describe('terminal cleanup with real local Git worktrees', () => {
     expect(f.daemon.state.auditedThrough).toBe(10);
     expect(f.daemon.state.mergedPrs).toBe(10);
     expect(await readFile(join(f.queue.root, 'audits', 'A.md'), 'utf8')).toBe('Checkpointed audit report\n');
-    await expect(lstat(f.target)).rejects.toMatchObject({ code: 'ENOENT' });
+    if (stage === 'done') await expect(lstat(f.target)).rejects.toMatchObject({ code: 'ENOENT' });
+    else {
+      expect((await lstat(f.target)).isDirectory()).toBe(true);
+      expect(f.destructive()).toEqual([]);
+    }
   });
 
   it('preserves a completed audit result and audit checkpoint when cleanup is blocked', async () => {
@@ -378,7 +397,7 @@ describe('worktree cleanup safety failures', () => {
   });
 
   it.each(['list', 'remove', 'prune', 'signal'] as const)('preserves terminal results on %s failure', async failure => {
-    const f = await fixture('failed');
+    const f = await fixture('done');
     f.intercept(async command => {
       const match = failure === 'signal' ? command.args[1] === 'remove' : command.args[1] === failure &&
         (failure !== 'prune' || !command.args.includes('--dry-run'));
@@ -389,15 +408,15 @@ describe('worktree cleanup safety failures', () => {
     if (failure === 'signal') {
       await expect(f.daemon.tick()).rejects.toThrow('Daemon stopping');
       const saved = await f.queue.load();
-      expect(saved.active?.stage).toBe('failed');
-      expect(saved.active?.summary).toBe('Validation failed');
+      expect(saved.active?.stage).toBe('done');
+      expect(saved.active?.summary).toBe('Merged successfully');
       expect(saved.active?.cleanup).toBeUndefined();
-      expect(await readdir(join(f.queue.root, 'failed'))).toEqual([]);
+      expect(await readdir(join(f.queue.root, 'done'))).toEqual([]);
     } else {
       await f.daemon.tick();
       expect(f.daemon.state.active).toBeUndefined();
-      const note = await readFile(join(f.queue.root, 'failed', 'A.summary.md'), 'utf8');
-      expect(note).toContain('Validation failed');
+      const note = await readFile(join(f.queue.root, 'done', 'A.summary.md'), 'utf8');
+      expect(note).toContain('Merged successfully');
       expect(note).toContain('cleanup incomplete');
       const logs = await readdir(join(f.queue.root, 'logs', 'A'));
       expect(logs.some(file => basename(file).includes('worktree-cleanup-error'))).toBe(true);
@@ -413,23 +432,23 @@ describe('worktree cleanup safety failures', () => {
 
 describe('terminal progress despite deferred cleanup', () => {
   it('archives the observed prune conflict once, then claims the next inbox task', async () => {
-    const f = await fixture('failed');
+    const f = await fixture('done');
     await rm(f.sibling, { recursive: true });
-    await writeFile(join(f.queue.root, 'inbox', 'next.md'), '# Next task\nIndependent request');
+    await writeFile(join(f.queue.root, 'inbox', 'next.md'), ticket('AGMJ-05A', 'Next task'));
     f.daemon.state.active!.wakeAt = '2099-01-01T00:00:00Z';
     await f.queue.save(f.daemon.state);
     await f.daemon.tick();
     expect(f.daemon.state.active).toBeUndefined();
-    const note = await readFile(join(f.queue.root, 'failed', 'A.summary.md'), 'utf8');
-    expect(note).toContain('Validation failed');
+    const note = await readFile(join(f.queue.root, 'done', 'A.summary.md'), 'utf8');
+    expect(note).toContain('Merged successfully');
     expect(note).toContain('cleanup incomplete');
     expect(note).toContain('Prune would affect another worktree');
     expect(note).toContain('Known directory state: present');
     const cleanupCount = f.destructive().length;
     await f.daemon.tick();
-    expect(f.daemon.state.active?.title).toBe('Next task');
+    expect(f.daemon.state.active?.title).toBe('[AGMJ-05A] Next task');
     expect(f.destructive()).toHaveLength(cleanupCount);
-    expect(await readdir(join(f.queue.root, 'failed'))).toHaveLength(2);
+    expect(await readdir(join(f.queue.root, 'done'))).toHaveLength(2);
     expect(await readFile(join(f.target, 'untracked.txt'), 'utf8')).toBe('untracked\n');
   });
   it('checkpoints cleanup before archival retries and never repeats deferred cleanup', async () => {
@@ -464,5 +483,109 @@ describe('terminal progress despite deferred cleanup', () => {
     expect(restarted.state.active).toBeUndefined();
     expect(f.destructive().filter(c => c.args[1] === 'remove')).toHaveLength(1);
     expect(restarted.state.mergedPrs).toBe(7);
+  });
+});
+
+describe('in-place preservation on startup (08, 10)', () => {
+  it.each(['review-fix', 'orphan'] as const)('parks the interrupted AGMJ-02 %s and holds originals through restart', async mode => {
+    const f = await fixture('failed');
+    const id = '20261229-retry-020-agmj-p0-routing-3812c935';
+    const branch = 'dev-daemon/' + id;
+    const worktree = join(f.queue.root, 'worktrees', id);
+    await f.git(['worktree', 'move', f.target, worktree]);
+    await f.git(['branch', '-m', branch], worktree);
+    const base = (await f.git(['rev-parse', 'HEAD'], worktree)).trim();
+    await f.git(['mv', 'tracked.txt', 'renamed.txt'], worktree);
+    await writeFile(join(worktree, 'renamed.txt'), 'index version');
+    await f.git(['add', 'renamed.txt'], worktree);
+    await writeFile(join(worktree, 'renamed.txt'), 'local version');
+    await writeFile(join(worktree, 'untracked.bin'), Buffer.from([0, 255, 7, 1]), { mode: 0o700 });
+    await writeFile(join(worktree, 'new.bin'), Buffer.from([0, 23, 4]));
+    await f.git(['add', 'new.bin'], worktree);
+    // Force a stat mismatch without changing bytes. Ordinary git diff may
+    // rewrite the index in this case even with GIT_OPTIONAL_LOCKS=0.
+    await f.git(['checkout-index', '--force', 'new.bin'], worktree);
+    // Keep a tracked modification as well as staged deletion and additions.
+    await writeFile(join(worktree, '.gitignore'), 'node_modules/\nignored.txt\nmore.log\n');
+    const title = '[AGMJ-02][P0] routing';
+    const file = id + '.md';
+    const body = '# ' + title;
+    await rename(join(f.queue.root, 'running', 'A.md'), join(f.queue.root, 'running', file));
+    await writeFile(join(f.queue.root, 'running', file), `---\ntitle: "${title}"\n---\n\n${body}`);
+    const tasks = ['p0-official', 'p0-replay', 'p0-empty', 'p1-aliases'].map((slug, i) => ({
+      name: `20261229-retry-0${i + 3}0-agmj-${slug}.md`, text: `---\ntitle: "[AGMJ-0${i + 3}][P0] original"\n---\n\nlegacy`,
+    }));
+    for (const task of tasks) await writeFile(join(f.queue.root, 'inbox', task.name), task.text);
+    const checkpoint = await f.queue.load();
+    checkpoint.mergedPrs = 97; checkpoint.auditedThrough = 90;
+    checkpoint.active = mode === 'orphan' ? undefined : { id, title, file, branch, body, worktree, kind: 'task',
+      stage: 'review-fix', round: 1, attempts: 49, verdict: 'CHANGES', outputs: { design: 'plan', 'build-review': '7 issues' } };
+    await f.queue.save(checkpoint);
+    const snapshot = async () => {
+      const files = [];
+      for (const name of (await readdir(worktree, { recursive: true })).sort()) {
+        const path = join(worktree, name);
+        const info = await lstat(path);
+        files.push([name, info.mode, info.mtimeMs, info.isFile() && await readFile(path)]);
+      }
+      return { files, index: await readFile(join((await f.git(['rev-parse', '--absolute-git-dir'], worktree)).trim(), 'index')) };
+    };
+    const before = await snapshot();
+    f.calls.length = 0;
+    let record = '';
+    for (let i = 0; i < 2; i++) {
+      const daemon = new Daemon(f.daemonOptions);
+      await daemon.init();
+      for (let n = 0; n < 3; n++) await daemon.tick();
+      expect(daemon.state.active).toBeUndefined();
+      expect(daemon.state.mergedPrs).toBe(97);
+      expect(Object.keys(daemon.state.held!)).toEqual(tasks.map(t => t.name));
+      expect(await readdir(join(f.queue.root, 'running'))).toEqual([]);
+      for (const task of tasks) expect(await readFile(join(f.queue.root, 'inbox', task.name), 'utf8')).toBe(task.text);
+      const path = join(f.queue.root, 'parked', id + '.json');
+      expect((await lstat(path)).mode & 0o777).toBe(0o600);
+      const saved = await readFile(path, 'utf8');
+      if (record) expect(saved).toBe(record);
+      record = saved;
+      expect(JSON.parse(saved)).toMatchObject({ branch, base, worktree, status: 'in-place',
+        ...(mode === 'review-fix' ? { stage: mode, round: 1, outputs: { 'build-review': '7 issues' } } : {}),
+        changes: expect.arrayContaining([
+          expect.objectContaining({ path: 'tracked.txt', deleted: true, staged: true }),
+          expect.objectContaining({ path: 'renamed.txt', staged: true, unstaged: true, index: [expect.stringContaining('100644')] }),
+          expect.objectContaining({ path: '.gitignore', unstaged: true }),
+          expect.objectContaining({ path: 'untracked.bin', sha256: expect.stringMatching(/^[0-9a-f]{64}$/), untracked: true }),
+          expect.objectContaining({ path: 'new.bin', staged: true }),
+        ]) });
+      expect(saved).not.toContain('ignored.txt');
+      expect(await snapshot()).toEqual(before);
+    }
+    expect(f.destructive()).toEqual([]);
+    expect(f.calls.filter(c => c.args[0] === 'diff').every(c =>
+      c.env?.GIT_INDEX_FILE?.startsWith(join(f.queue.root, 'parked') + '/'))).toBe(true);
+    expect(f.calls.every(c => c.bin === 'git' && ['rev-parse', 'branch', 'diff', 'ls-files'].includes(c.args[0]))).toBe(true);
+  });
+
+  it.each(['EACCES', 'ENOSPC', 'Daemon stopping'])('keeps the original and stops claims on %s during preservation', async message => {
+    const f = await fixture('failed');
+    await writeFile(join(f.queue.root, 'inbox', 'next.md'), ticket());
+    const original = f.queue.save.bind(f.queue);
+    if (message === 'EACCES') f.intercept(async command => {
+      if (command.log.includes('preserve-index')) throw new Error(message);
+      return undefined;
+    });
+    else f.queue.save = async state => {
+      if (state.active?.parked) throw new Error(message); // killed after record, before active checkpoint
+      await original(state);
+    };
+    if (message === 'Daemon stopping') await expect(f.daemon.tick()).rejects.toThrow(message);
+    else for (let i = 0; i < 2; i++) expect(await f.daemon.tick()).toBe(30000);
+    expect((await f.queue.load()).active?.stage).toBe('failed');
+    expect(await readdir(join(f.queue.root, 'inbox'))).toEqual(['next.md']);
+    f.queue.save = original; f.intercept(async () => undefined);
+    const restarted = new Daemon(f.daemonOptions); await restarted.init(); await restarted.tick();
+    expect(restarted.state.active).toBeUndefined();
+    expect(await readFile(join(f.target, 'untracked.txt'), 'utf8')).toBe('untracked\n');
+    expect(f.destructive()).toEqual([]);
+    expect(await readdir(join(f.queue.root, 'parked'))).toEqual(['A.json']);
   });
 });

@@ -1,6 +1,7 @@
 import { isLimited, isDiagnosticLine, parseReset } from './limits';
-import { modelCommand } from './runner';
+import { effectiveChoice, modelCommand } from './runner';
 import { inspectVerdict, normalizeAnswer, verdict } from './stages';
+import { parseReview, reportedProblems, type ReviewScope } from './review-policy';
 import { clarificationPrompt } from './prompts';
 import type { AnswerSource, Choice, Decision, Execute, ModelsConfig, Result, ReviewInvocation, ReviewProgress } from './types';
 
@@ -46,19 +47,24 @@ export async function fallback(options: {
   config: ModelsConfig; choices: Choice[]; prompt: string; cwd: string; readOnly: boolean;
   logPath: (choice: Choice, index: number, phase?: 'original' | 'clarification', cycle?: number) => string; execute: Execute;
   protectedRoots?: string[]; now?: () => number; unknownResetMs?: number;
-  review?: { evidence?: { prompt: string; complete: boolean }; progress: ReviewProgress; save: () => Promise<void> };
+  review?: { scope: ReviewScope; evidence?: { prompt: string; complete: boolean }; progress: ReviewProgress;
+    save: (accepted?: { answer: string; decision: Decision }) => Promise<void> };
 }): Promise<FallbackResult> {
   const now = options.now ?? Date.now;
   const resets: number[] = [], failures: string[] = [];
   let allLimited = true;
   const progress = options.review?.progress;
+  const invalid = (reason: string): FallbackResult => ({ kind: 'failed', summary: 'PARKED_REVIEW: incomplete review; ' + reason });
+  const parse = (selected: ReturnType<typeof reviewAnswer>) =>
+    options.review && selected.decision && parseReview(selected.answer, options.review.scope)?.decision;
   if (progress?.quotaPause) {
     if (Date.parse(progress.quotaPause.wakeAt) > now()) return { kind: 'pause', ...progress.quotaPause };
     progress.cycle++;
     delete progress.quotaPause;
     await options.review!.save();
   }
-  for (const [index, choice] of options.choices.entries()) {
+  for (const [index, requested] of options.choices.entries()) {
+    const choice = effectiveChoice(options.config, requested);
     const provider = options.config.models[choice.model].provider;
     const source = provider === 'agy' ? 'agy-result' :
       provider === 'deepseek-api' || provider === 'zai-api' ? 'api-message' : undefined;
@@ -93,7 +99,7 @@ export async function fallback(options: {
       let result: Result;
       try { result = await options.execute(command); }
       catch (error) {
-        if (!source || (error instanceof Error && error.message === 'Daemon stopping')) throw error;
+        if (!source || (error instanceof Error && /^(Daemon stopping|PARKED_)/.test(error.message))) throw error;
         result = { code: 1, answer: '', output: '' };
       }
       if (record) {
@@ -104,12 +110,12 @@ export async function fallback(options: {
         record.result = isolated ? { code: result.code, answer: result.answer, output: '', stdout: '', stderr: diagnostics } :
           { code: result.code, answer: result.stdout === undefined && result.stderr === undefined ? result.answer : '',
             output: diagnostics, stdout: result.stdout, stderr: result.stderr };
+        if (result.stdoutTruncated) record.result.stdoutTruncated = true;
         const selected = reviewAnswer(result, prompt, isolated);
         record.answerSource = source ?? selected.source;
         record.outcome = isLimited(diagnostics) ? 'restriction' :
-          result.code !== 0 ? `exit ${result.code}` : evidence?.complete === false && selected.decision === 'APPROVE' ?
-          'context_incomplete' : selected.decision ?? 'missing/ambiguous VERDICT';
-        await options.review!.save();
+          result.code !== 0 ? `exit ${result.code}` : evidence?.complete === false ?
+          'context_incomplete' : parse(selected) || 'invalid REVIEW_JSON or VERDICT';
       }
       return result;
     };
@@ -118,6 +124,16 @@ export async function fallback(options: {
     if (!source && !options.review && result.code === 0 && result.answer.trim()) return { kind: 'success', answer: result.answer };
     const diagnostics = diagnosticsFor(result, context);
     const limited = isLimited(diagnostics);
+    const original = reviewAnswer(result, context, isolated);
+    // Checkpoint the accepted answer together with the completed invocation.
+    // A failed or contradictory invocation is never a pending decision.
+    const decision = !limited && !result.code && !result.stdoutTruncated && evidence?.complete !== false && parse(original);
+    await options.review?.save(decision ? { answer: original.answer, decision } : undefined);
+    // An explicit CHANGES blocks fallback even if quota interrupted REVIEW_JSON.
+    if (options.review && (limited || result.code !== 0) &&
+        (original.decision === 'CHANGES' || reportedProblems(original.answer))) {
+      return invalid('blocking decision from unsuccessful invocation');
+    }
     allLimited &&= limited; // Only ORIGINAL invocations determine all-quota pause.
     if (limited) {
       failures.push(`${choice.model}: quota/usage restriction`);
@@ -127,19 +143,12 @@ export async function fallback(options: {
     }
     if (result.code !== 0) { failures.push(`${choice.model}: exit ${result.code}`); continue; }
     if (source && !result.answer.trim()) { failures.push(`${choice.model}: empty answer`); continue; }
-    if (!options.review && source) {
-      const decision = verdict(result.answer);
-      if (decision) return { kind: 'success', answer: result.answer, decision, answerSource: source };
-      failures.push(`${choice.model}: missing/ambiguous VERDICT`);
-      continue;
-    }
-    if (!options.review) { failures.push(`${choice.model}: empty answer`); continue; }
-    const original = reviewAnswer(result, context, isolated);
-    if (evidence?.complete === false && original.decision !== 'CHANGES') {
-      failures.push(`${choice.model}: context_incomplete`);
-      continue;
-    }
-    if (original.decision) return { kind: 'success', answer: original.answer, decision: original.decision, answerSource: source ?? original.source };
+    if (!options.review) { failures.push(`${choice.model}: empty answer or missing review scope`); continue; }
+    if (evidence?.complete === false || result.stdoutTruncated) return invalid('context_incomplete');
+    if (decision) return { kind: 'success', answer: original.answer, decision, answerSource: source ?? original.source };
+    // A single same-model format correction is the entire budget. A
+    // malformed answer must never become an invitation to seek approval
+    // from the next reviewer, even on checkpoint replay.
     const prompt = clarificationPrompt(context, original.answer);
     if (!attempt!.clarification) {
       attempt!.clarification = { status: 'issued', log: options.logPath(choice, index, 'clarification', progress!.cycle) };
@@ -147,18 +156,22 @@ export async function fallback(options: {
     } else if (attempt!.clarification.status === 'issued') {
       attempt!.clarification.outcome = 'interrupted clarification (consumed)';
       await options.review.save();
-      failures.push(`${choice.model}: interrupted clarification (consumed)`);
-      continue;
+      return invalid('interrupted clarification (consumed)');
     }
     const clarified = await invoke(attempt!.clarification, prompt, 'clarification');
-    if (isLimited(diagnosticsFor(clarified, prompt))) { failures.push(`${choice.model}: malformed original VERDICT; restricted clarification`); continue; }
-    if (clarified.code !== 0) { failures.push(`${choice.model}: malformed original VERDICT; clarification exit ${clarified.code}`); continue; }
+    if (clarified.code || clarified.stdoutTruncated || isLimited(diagnosticsFor(clarified, prompt))) {
+      await options.review.save();
+      return invalid('clarification failed');
+    }
     const selected = reviewAnswer(clarified, prompt, isolated);
-    if (selected.decision === 'CHANGES') return { kind: 'failed', summary:
-      `${choice.model}: incomplete review; clarification-only VERDICT: CHANGES. Inspect review checkpoints and diagnostics.` };
-    if (selected.decision === 'APPROVE') return { kind: 'success', answer: original.answer,
-      decision: selected.decision, answerSource: source ?? selected.source };
-    failures.push(`${choice.model}: missing/ambiguous VERDICT after one clarification`);
+    const corrected = parse(selected);
+    if (!corrected || (corrected === 'APPROVE' && (reportedProblems(original.answer) ||
+        inspectVerdict(original.answer).decisions.includes('CHANGES')))) {
+      await options.review.save();
+      return invalid('invalid REVIEW_JSON or VERDICT after one clarification');
+    }
+    await options.review.save({ answer: selected.answer, decision: corrected });
+    return { kind: 'success', answer: selected.answer, decision: corrected, answerSource: source ?? selected.source };
   }
   const summary = failures.join('; ');
   if (allLimited && options.choices.length) {
