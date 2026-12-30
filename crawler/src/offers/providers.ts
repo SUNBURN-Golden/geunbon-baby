@@ -77,7 +77,7 @@ function ledger(store: CollectorStore, config: OfferConfig, name: ProviderName, 
     finish: () => store.db.prepare("UPDATE offer_metric_events SET data=json_set(data,'$.pending_until',NULL) WHERE id=?").run(id) };
 }
 
-// History uses the fixed pair. The offer chain can also select xhigh for verification.
+// History and offer verification use separate CLI invocations for each reading.
 export function providerClient(store: CollectorStore, config: OfferConfig, transport: OfferTransport,
   options: Parameters<typeof codexClient>[0] = {}) {
   // Retain the existing adapter signature. Neither reader uses HTTP.

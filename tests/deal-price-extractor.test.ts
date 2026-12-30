@@ -5,7 +5,7 @@ import { expect, test, vi } from 'vitest';
 import { createPriceVerifier, productText, type PriceCompletion } from '../crawler/src/deal-prices/verify';
 import { backfillApi, runPriceBackfill, type BackfillApi } from '../crawler/src/deal-prices/backfill';
 import { collectThreadsPost, fetchThreadsPost } from '../crawler/src/deal-prices/threads';
-import { assessPriceEvidence, digest, metadataStart, offerDeadlinePrecision, parsePriceEvidence, LEGACY_ASTRA_PRICE_MODELS, LEGACY_PRICE_MODELS, PRICE_READERS, PRICE_VERIFIER,
+import { assessPriceEvidence, digest, metadataStart, offerDeadlinePrecision, parsePriceEvidence, LEGACY_XHIGH_READER, LEGACY_ASTRA_PRICE_MODELS, LEGACY_PRICE_MODELS, PRICE_READERS, PRICE_VERIFIER,
   readRetailConfiguration, type Configuration, type PriceEvidence, type Reading } from '../shared/deal-price-evidence';
 import { checkedAt, endsAt, exampleEvidence, mockReading, offerHtml, officialHtml, officialUrl, officialScope } from './helpers/verified-deal-prices';
 import { preparePage } from '../crawler/src/deepseek-web/page-content';
@@ -56,6 +56,29 @@ test('both blind providers receive byte-identical privacy-filtered HTML captures
   expect(official).toHaveBeenCalledTimes(2);
 });
 
+test('historical xhigh evidence cannot supply cached medium readings', async () => {
+  const source = productText(offerHtml, offer);
+  const prior = await setup().verify(offer, source, at);
+  const legacy = { ...prior, verifier: PRICE_VERIFIER, models: [LEGACY_XHIGH_READER, PRICE_READERS[1]] } as const;
+  expect(await parsePriceEvidence(legacy)).toEqual(legacy);
+  const { verify, complete } = setup();
+  expect((await verify(offer, source, at, legacy)).models).toEqual(PRICE_READERS);
+  expect(complete).toHaveBeenCalledTimes(4);
+});
+
+test('a reused response or copied session cannot verify a price', async () => {
+  const source = productText(offerHtml, offer);
+  const response = { ...PRICE_READERS[0], usage, content: JSON.stringify(mockReading(source, false)) };
+  for (const complete of [async () => response, async () => ({ ...response, run_id: 'same' })]) {
+    const verify = createPriceVerifier({ complete, official: async () => null });
+    expect(assessPriceEvidence(await verify(offer, source, at)).outcome).toBe('provider_retryable');
+  }
+  const evidence = await setup().verify(offer, source, at);
+  evidence.official!.readings[1] = evidence.official!.readings[0];
+  expect(await parsePriceEvidence(evidence)).toBeNull();
+  expect(assessPriceEvidence(evidence).outcome).toBe('provider_retryable');
+});
+
 test.each([LEGACY_PRICE_MODELS, LEGACY_ASTRA_PRICE_MODELS] as const)(
   'historical %s / %s evidence stays valid but cannot fill a new Astra price cache', async (first, second) => {
   const source = productText(offerHtml, offer);
@@ -63,18 +86,21 @@ test.each([LEGACY_PRICE_MODELS, LEGACY_ASTRA_PRICE_MODELS] as const)(
   const legacy = { ...prior, verifier: PRICE_VERIFIER, models: [first, second] } as const;
   expect(await parsePriceEvidence(legacy)).toEqual(legacy);
   expect(await parsePriceEvidence({ ...legacy, models: ['unknown', second] })).toBeNull();
-  expect(await parsePriceEvidence({ ...legacy, models: [PRICE_READERS[0], PRICE_READERS[0]] })).toBeNull();
+  expect(await parsePriceEvidence({ ...legacy, models: [LEGACY_XHIGH_READER, LEGACY_XHIGH_READER] })).toBeNull();
   const { verify, complete } = setup();
   const current = await verify(offer, source, at, legacy);
   expect(complete.mock.calls.map(([reader]) => reader)).toEqual([0, 1, 0, 1]);
   expect(current.models).toEqual(PRICE_READERS);
-  expect(await parsePriceEvidence({ ...current, models: [PRICE_READERS[1], PRICE_READERS[0]] })).toBeNull();
+  expect(await parsePriceEvidence({ ...current, models: [PRICE_READERS[0], LEGACY_XHIGH_READER] })).toBeNull();
   expect(await parsePriceEvidence({ ...current, models: [PRICE_READERS[0], { model: first }] })).toBeNull();
   expect(await parsePriceEvidence(current)).toEqual(current);
   expect(assessPriceEvidence(current).outcome).toBe('verified');
 });
 
 test.each([
+  ['missing_offer_price', (reading: Reading, _index: number, official: boolean) => { if (!official) reading.amount = null; }],
+  ['missing_list_price', (reading: Reading, _index: number, official: boolean) => { if (official) reading.amount = null; }],
+  ['missing_deadline', (reading: Reading) => { reading.deadline = null; }],
   ['offer_price_disagreement', (reading: Reading, index: number, official: boolean) => { if (!official && index) reading.amount = 390001; }],
   ['deadline_disagreement', (reading: Reading, index: number, official: boolean) => {
     if (!official && index) reading.deadline!.quote += ' 23:59:59';

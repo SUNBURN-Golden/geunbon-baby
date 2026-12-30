@@ -27,13 +27,13 @@ function fake(dir: string, code: string) {
 }
 function responder(dir: string, content: object | string,
   usage: { input_tokens?: number; output_tokens?: number } | null = { input_tokens: 30, output_tokens: 15 },
-  unavailable?: 'medium' | 'xhigh') {
+  failedCalls: number[] = []) {
   return fake(dir, `
     const fs = require('node:fs');
     const assert = require('node:assert/strict');
     const args = process.argv.slice(2);
     assert.deepEqual(args.slice(0, 4), ['exec', '-m', 'gpt-6.3-astra', '-c']);
-    assert.match(args[4], /^model_reasoning_effort=(xhigh|medium)$/);
+    assert.equal(args[4], 'model_reasoning_effort=medium');
     assert.deepEqual(args.slice(5, 7), ['--sandbox', 'read-only']);
     assert(args.includes('--skip-git-repo-check') && !args.includes('--search'));
     assert(args.includes('--ephemeral') && args.includes('web_search=disabled') && args.includes('shell_tool'));
@@ -43,7 +43,8 @@ function responder(dir: string, content: object | string,
     assert(prompt.includes(${JSON.stringify('amount' in Object(content) ? '공구가' : '스토케')}));
     fs.appendFileSync(${JSON.stringify(join(dir, 'codex-prompts.jsonl'))}, JSON.stringify(prompt) + '\\n');
     fs.appendFileSync(${JSON.stringify(join(dir, 'codex-calls.jsonl'))}, JSON.stringify(args) + '\\n');
-    if (args[4] === 'model_reasoning_effort=' + ${JSON.stringify(unavailable)}) process.exit(1);
+    const call = fs.readFileSync(${JSON.stringify(join(dir, 'codex-calls.jsonl'))}, 'utf8').trim().split('\\n').length;
+    if (${JSON.stringify(failedCalls)}.includes(call)) process.exit(1);
     fs.writeFileSync(args[args.indexOf('-o') + 1], ${JSON.stringify(typeof content === 'string' ? content : JSON.stringify(content))});
     console.log(JSON.stringify(${JSON.stringify({ type: 'turn.completed', usage: usage ?? undefined })}));
   `);
@@ -66,7 +67,7 @@ test.each([
   } finally { f.close(); }
 });
 
-test.each([undefined, 'codex', 'auto', 'deepseek'])('extracts at xhigh and verifies independently at medium (%s)', async mode => {
+test.each([undefined, 'codex', 'auto', 'deepseek'])('extracts at medium and verifies independently at medium (%s)', async mode => {
   const f = temporaryOfferStore(() => now);
   try {
     vi.stubEnv('EXTRACTION_PROVIDER', mode);
@@ -86,10 +87,10 @@ test.each([undefined, 'codex', 'auto', 'deepseek'])('extracts at xhigh and verif
     expect(transport).not.toHaveBeenCalled();
     expect(outcomes).toHaveLength(4);
     expect(outcomes).toEqual(expect.arrayContaining([
-      expect.objectContaining({ role: 'extraction', provider: CODEX_MODEL, reasoning_effort: 'xhigh', fallback_reason: null, error: null, tokens: 45 }),
+      expect.objectContaining({ role: 'extraction', provider: CODEX_MODEL, reasoning_effort: 'medium', fallback_reason: null, error: null, tokens: 45 }),
       expect.objectContaining({ role: 'verification', provider: CODEX_MODEL, reasoning_effort: 'medium', fallback_reason: null, error: null }),
     ]));
-    expect(codexEfforts(f.dir)).toEqual(['model_reasoning_effort=xhigh', 'model_reasoning_effort=xhigh',
+    expect(codexEfforts(f.dir)).toEqual(['model_reasoning_effort=medium', 'model_reasoning_effort=medium',
       'model_reasoning_effort=medium', 'model_reasoning_effort=medium']);
     const prompts = readFileSync(join(f.dir, 'codex-prompts.jsonl'), 'utf8').trim().split('\n');
     expect(new Set(prompts).size).toBe(1);
@@ -146,8 +147,8 @@ test('history and standalone price readers use the selected CLI, even with old F
       expect(await prices(i, verificationInput)).toMatchObject(PRICE_READERS[i]);
       expect(usage).toHaveBeenNthCalledWith(i + 1, PRICE_READERS[i], expect.objectContaining({ total_tokens: 45 }));
     }
-    expect(codexEfforts(f.dir)).toEqual(['model_reasoning_effort=xhigh', 'model_reasoning_effort=medium',
-      'model_reasoning_effort=xhigh', 'model_reasoning_effort=medium']);
+    expect(codexEfforts(f.dir)).toEqual(['model_reasoning_effort=medium', 'model_reasoning_effort=medium',
+      'model_reasoning_effort=medium', 'model_reasoning_effort=medium']);
     expect(transport).not.toHaveBeenCalled();
   } finally { f.close(); }
 });
@@ -223,9 +224,15 @@ test('both Codex price readings are accepted as versioned offer evidence', async
     const evidence = await verifier(url, text, new Date(now).toISOString());
     expect(evidence).toMatchObject({ verifier: COLLECTOR_PRICE_VERIFIER, models: { offer: PRICE_READERS, official: null } });
     expect(await parsePriceEvidence(evidence, true)).toEqual(evidence);
-    expect(await parsePriceEvidence({ ...evidence, models: { offer: [PRICE_READERS[1], PRICE_READERS[0]], official: null } }, true)).toBeNull();
+    const [first, second] = evidence.offer!.readings;
+    expect(first!.run_id).toBeTruthy();
+    expect(second!.run_id).not.toEqual(first!.run_id);
+    const copied = structuredClone(evidence);
+    copied.offer!.readings[1] = structuredClone(first);
+    expect(await parsePriceEvidence(copied, true)).toBeNull();
+    expect(await parsePriceEvidence({ ...evidence, models: { offer: [PRICE_READERS[1], { model: CODEX_MODEL, reasoning_effort: 'xhigh' }], official: null } }, true)).toBeNull();
     expect(await parsePriceEvidence({ ...evidence, models: { offer: [PRICE_READERS[0], CODEX_MODEL], official: null } }, true)).toBeNull();
-    expect(codexEfforts(f.dir)).toEqual(['model_reasoning_effort=xhigh', 'model_reasoning_effort=medium']);
+    expect(codexEfforts(f.dir)).toEqual(['model_reasoning_effort=medium', 'model_reasoning_effort=medium']);
   } finally { f.close(); }
 });
 
@@ -256,18 +263,18 @@ test('qwen,deepseek uses CODEX_OFFER_BINARY for the medium slot even with Qwen c
   } finally { f.close(); }
 });
 
-test('a failed medium call and its xhigh fallback share only the verification budget', async () => {
+test('a failed medium call and its medium fallback share only the verification budget', async () => {
   const f = temporaryOfferStore(() => now);
   try {
     vi.stubEnv('VERIFICATION_PROVIDER_CHAIN', 'qwen,deepseek');
     const config = offerConfig();
     config.providers.verification.budget.cycle.calls = 2;
     const complete = collectorProviders(f.store, config, vi.fn(), () => {},
-      { binary: responder(f.dir, priceReading, undefined, 'medium') });
+      { binary: responder(f.dir, priceReading, undefined, [1]) });
     expect(await complete('verification', verificationInput, scope)).toMatchObject(PRICE_READERS[0]);
     await expect(complete('verification', verificationInput, scope)).rejects.toThrow('offer_provider_budget');
     expect(await complete('extraction', verificationInput, scope)).toMatchObject(PRICE_READERS[0]);
-    expect(codexEfforts(f.dir)).toEqual(['model_reasoning_effort=medium', 'model_reasoning_effort=xhigh', 'model_reasoning_effort=xhigh']);
+    expect(codexEfforts(f.dir)).toEqual(['model_reasoning_effort=medium', 'model_reasoning_effort=medium', 'model_reasoning_effort=medium']);
   } finally { f.close(); }
 });
 
@@ -282,38 +289,33 @@ test('the report labels a DeepSeek verification fallback as deepseek', () => {
   } finally { f.close(); }
 });
 
-test.each([
-  [undefined, 'medium', 'xhigh'],
-  ['qwen,deepseek', 'medium', 'xhigh'],
-  ['qwen,deepseek,codex', 'medium', 'xhigh'],
-  ['qwen,codex,deepseek', 'medium', 'xhigh'],
-  ['deepseek,codex,qwen', 'xhigh', 'medium'],
-] as const)('unavailable readers fall back in order and are skipped until the next cycle (%s)', async (chain, first, next) => {
+test.each([undefined, 'qwen,deepseek', 'qwen,deepseek,codex', 'qwen,codex,deepseek', 'deepseek,codex,qwen'])(
+  'unavailable readers fall back in order and are skipped until the next cycle (%s)', async chain => {
   const f = temporaryOfferStore(() => now);
   try {
     vi.stubEnv('VERIFICATION_PROVIDER_CHAIN', chain);
-    vi.stubEnv('CODEX_OFFER_BINARY', responder(f.dir, priceReading, undefined, first));
+    vi.stubEnv('CODEX_OFFER_BINARY', responder(f.dir, priceReading, undefined, [1, 4]));
     const outcomes: ModelOutcome[] = [];
     const report = new OfferReport(f.dir, scope.run, scope.cycle);
     const complete = collectorProviders(f.store, offerConfig(), vi.fn(), row => { outcomes.push(row); report.model(row); });
     for (let i = 0; i < 2; i++) {
-      expect(await complete('verification', verificationInput, scope)).toMatchObject({ model: CODEX_MODEL, reasoning_effort: next });
+      expect(await complete('verification', verificationInput, scope)).toMatchObject({ model: CODEX_MODEL, reasoning_effort: 'medium' });
     }
     expect(outcomes.map(row => [row.reasoning_effort, row.fallback_reason, row.error])).toEqual([
-      [first, null, 'codex_exit'], [next, 'codex_exit', null], [next, 'codex_exit', null],
+      ['medium', null, 'codex_exit'], ['medium', 'codex_exit', null], ['medium', 'codex_exit', null],
     ]);
     expect(report.heartbeat()).toMatchObject({ verification_provider: 'codex', verification_model: CODEX_MODEL,
-      verification_reasoning_effort: next, verification_reason: 'codex_exit', codex_calls_attempted: 3, codex_calls_succeeded: 2 });
-    expect(complete.readerFor?.('verification', scope.cycle)?.reasoning_effort).toBe(next);
-    expect(complete.readerFor?.('verification', 'next')?.reasoning_effort).toBe(first);
+      verification_reasoning_effort: 'medium', verification_reason: 'codex_exit', codex_calls_attempted: 3, codex_calls_succeeded: 2 });
+    expect(complete.readerFor?.('verification', scope.cycle)?.reasoning_effort).toBe('medium');
+    expect(complete.readerFor?.('verification', 'next')?.reasoning_effort).toBe('medium');
     await complete('verification', verificationInput, { ...scope, cycle: 'next' });
-    expect(codexEfforts(f.dir)).toEqual([first, next, next, first, next].map(effort => 'model_reasoning_effort=' + effort));
+    expect(codexEfforts(f.dir)).toEqual(Array(5).fill('model_reasoning_effort=medium'));
   } finally { f.close(); }
 });
 
 test.each([
-  ['qwen,deepseek', 75, ['medium', 'xhigh']],
-  ['codex', 1, ['xhigh']],
+  ['qwen,deepseek', 75, ['medium', 'medium']],
+  ['codex', 1, ['medium']],
 ] as const)('verification recovers in the same cycle when all readers exit (%s, exit %i)', async (chain, exit, efforts) => {
   const f = temporaryOfferStore(() => now);
   try {
@@ -331,7 +333,7 @@ test.each([
   } finally { f.close(); }
 });
 
-test('a missing CLI exhausts each distinct verification effort once per cycle', async () => {
+test('a missing CLI exhausts each verification slot once per cycle', async () => {
   const f = temporaryOfferStore(() => now);
   try {
     vi.stubEnv('VERIFICATION_PROVIDER_CHAIN', 'qwen,deepseek,codex');
@@ -339,7 +341,7 @@ test('a missing CLI exhausts each distinct verification effort once per cycle', 
     const complete = collectorProviders(f.store, offerConfig(), vi.fn(), row => outcomes.push(row));
     for (let i = 0; i < 2; i++) await expect(complete('verification', verificationInput, scope)).rejects.toThrow('codex_spawn');
     expect(outcomes.map(row => [row.reasoning_effort, row.fallback_reason, row.error])).toEqual([
-      ['medium', null, 'codex_spawn'], ['xhigh', 'codex_spawn', 'codex_spawn'],
+      ['medium', null, 'codex_spawn'], ['medium', 'codex_spawn', 'codex_spawn'],
     ]);
     expect(complete.readerFor?.('verification', scope.cycle)).toBeUndefined();
     await expect(complete('verification', verificationInput, { ...scope, cycle: 'next' })).rejects.toThrow('codex_spawn');
@@ -365,8 +367,8 @@ test.each(['', 'qwen,unknown', 'qwen,deepseek,deepseek', 'qwen,,codex'])('reject
   } finally { f.close(); }
 });
 
-test.each([['qwen', 'medium'], ['qwen,codex', 'medium'], ['codex', 'xhigh'], ['deepseek', 'xhigh']])(
-  'legacy effort settings cannot override extraction or the configured verifier (%s)', async (chain, effort) => {
+test.each(['qwen', 'qwen,codex', 'codex', 'deepseek'])(
+  'legacy effort settings cannot override extraction or the configured verifier (%s)', async chain => {
   const f = temporaryOfferStore(() => now);
   try {
     vi.stubEnv('EXTRACTION_PROVIDER', 'auto');
@@ -378,7 +380,7 @@ test.each([['qwen', 'medium'], ['qwen,codex', 'medium'], ['codex', 'xhigh'], ['d
       { binary: responder(f.dir, extraction), reasoningEffort: 'low' });
     expect(await complete('extraction', { ...input, user: '스토케' }, scope)).toMatchObject({ model: CODEX_MODEL });
     expect(await complete('verification', { ...input, user: '스토케' }, scope)).toMatchObject({ model: CODEX_MODEL });
-    expect(codexEfforts(f.dir)).toEqual(['model_reasoning_effort=xhigh', 'model_reasoning_effort=' + effort]);
+    expect(codexEfforts(f.dir)).toEqual(['model_reasoning_effort=medium', 'model_reasoning_effort=medium']);
   } finally { f.close(); }
 });
 

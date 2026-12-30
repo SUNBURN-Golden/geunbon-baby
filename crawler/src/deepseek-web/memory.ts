@@ -39,7 +39,7 @@ function validate(raw: RunMemory & { version: number }) {
       || !(r.last_cycle === null || record(r.last_cycle) && Array.isArray(r.last_cycle.categories) && r.last_cycle.categories.every(c => typeof c === 'string' && categories.has(c)) && count(r.last_cycle.official) && count(r.last_cycle.pages))) throw new Error();
   }
   if (raw.lifetime !== undefined && (!record(raw.lifetime) || ![raw.lifetime.token_spent, raw.lifetime.requests, raw.lifetime.cycles, raw.lifetime.model_calls].every(count))) throw new Error();
-  if (raw.active_cycle != null && (!validHeartbeat(raw.active_cycle.snapshot) || !raw.cycle || raw.active_cycle.snapshot.cycle_id !== raw.cycle.cycle_id || !['in_flight', 'settled', 'settled_medium', 'settled_qwen', null].includes(raw.active_cycle.call))) throw new Error();
+  if (raw.active_cycle != null && (!validHeartbeat(raw.active_cycle.snapshot) || !raw.cycle || raw.active_cycle.snapshot.cycle_id !== raw.cycle.cycle_id || !['in_flight', 'settled', 'settled_verification', 'settled_medium', 'settled_qwen', null].includes(raw.active_cycle.call))) throw new Error();
   if (raw.terminal_summary != null && (!validHeartbeat(raw.terminal_summary) || raw.terminal_summary.cycle_id !== raw.finalized_cycle_id || raw.terminal_summary.outcome === 'running')) throw new Error();
   if (raw.pending_audit != null && (!record(raw.pending_audit) || raw.pending_audit.cycle_id !== raw.finalized_cycle_id || raw.pending_audit.lifetime_token_spent !== raw.lifetime?.token_spent || raw.pending_audit.lifetime_cycles !== raw.lifetime?.cycles)) throw new Error();
   if (raw.version >= 2) {
@@ -47,7 +47,7 @@ function validate(raw: RunMemory & { version: number }) {
     if (![raw.cycle.token_spent, raw.cycle.requests_spent, raw.cycle.tokens_reserved, raw.cycle.requests_reserved, raw.lifetime.token_spent, raw.lifetime.requests, raw.lifetime.cycles, raw.lifetime.model_calls].every(count)) throw new Error();
   } else if (![raw.token_spent ?? 0, raw.requests_spent ?? 0].every(count)) throw new Error();
   if (raw.version >= 3) {
-    if (raw.active_cycle && (!validHeartbeat(raw.active_cycle.snapshot) || !raw.active_cycle.snapshot || raw.active_cycle.snapshot.cycle_id !== raw.cycle.cycle_id || !['in_flight', 'settled', 'settled_medium', 'settled_qwen', null].includes(raw.active_cycle.call))) throw new Error();
+    if (raw.active_cycle && (!validHeartbeat(raw.active_cycle.snapshot) || !raw.active_cycle.snapshot || raw.active_cycle.snapshot.cycle_id !== raw.cycle.cycle_id || !['in_flight', 'settled', 'settled_verification', 'settled_medium', 'settled_qwen', null].includes(raw.active_cycle.call))) throw new Error();
     if (!raw.active_cycle && (raw.cycle.token_spent || raw.cycle.requests_spent || raw.cycle.tokens_reserved || raw.cycle.requests_reserved)) throw new Error();
     if (raw.terminal_summary !== null && (!validHeartbeat(raw.terminal_summary) || raw.terminal_summary.cycle_id !== raw.finalized_cycle_id || raw.terminal_summary.outcome === 'running')) throw new Error();
     if (raw.finalized_cycle_id !== null && typeof raw.finalized_cycle_id !== 'string') throw new Error();

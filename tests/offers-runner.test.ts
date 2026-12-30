@@ -182,8 +182,8 @@ test.each(['verified', 'disagreement', 'unquoted', 'missing_offer_price', 'missi
   },
 );
 
-test.each([['qwen,deepseek', 'medium'], ['deepseek,qwen', 'xhigh']] as const)(
-  'the runner and Worker publish independent Astra readings with %s and cache each role', async (chain, effort) => {
+test.each(['qwen,deepseek', 'deepseek,qwen'])(
+  'the runner and Worker publish independent Astra readings with %s and cache each role', async chain => {
   vi.stubEnv('VERIFICATION_PROVIDER_CHAIN', chain);
   const { db, close } = memoryD1();
   vi.spyOn(Date, 'now').mockReturnValue(now);
@@ -213,10 +213,9 @@ test.each([['qwen,deepseek', 'medium'], ['deepseek,qwen', 'xhigh']] as const)(
     expect(await db.prepare('SELECT deal_price_krw,list_price_krw,ends_at FROM deals').first()).toEqual({
       deal_price_krw: 390000, list_price_krw: 430000, ends_at: endsAt,
     });
-    expect(complete.mock.calls.map(([options]) => options?.reasoningEffort)).toEqual(['xhigh', effort, 'xhigh', effort]);
+    expect(complete.mock.calls.map(([options]) => options?.reasoningEffort)).toEqual(Array(4).fill('medium'));
     const proof = f.store.db.prepare("SELECT body FROM offer_outbox WHERE state='acked'").get()!;
-    const pair = [PRICE_READERS[0], { model: CODEX_MODEL, reasoning_effort: effort }];
-    expect(JSON.parse(String(proof.body)).price_evidence.models).toEqual({ offer: pair, official: pair });
+    expect(JSON.parse(String(proof.body)).price_evidence.models).toEqual({ offer: PRICE_READERS, official: PRICE_READERS });
     const rows = await publicDealIds(db, now);
     expect(rows).toHaveLength(1);
     const [{ id }] = rows;

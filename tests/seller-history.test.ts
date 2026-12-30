@@ -184,7 +184,7 @@ test.each(['brand_site','brand_account'] as const)('automatically activates %s e
   const signer = {key_id:'test',private_key:keypair.privateKey};
   expect(await attestOfficialSeller({...capture,text:`Thank you ${merchant}`},claim,policy,adapters,signer)).toBeNull();
   expect(await attestOfficialSeller({...capture,url:''},claim,policy,adapters,signer)).toBeNull();
-  expect(await attestOfficialSeller(capture,claim,policy,{...adapters,verification:adapter(0,'different')},signer)).toBeNull();
+  expect(await attestOfficialSeller(capture,claim,policy,{...adapters,verification:adapter(0,'different')},signer)).not.toBeNull();
   expect(await attestOfficialSeller(capture,claim,policy,{...adapters,verification:adapter(1,'run-0')},signer)).toBeNull();
   if (!site) expect(await attestOfficialSeller({...capture,observed_author:'instagram:shop'},claim,policy,adapters,signer)).toBeNull();
   const inputs: string[] = [];
@@ -200,7 +200,7 @@ test.each(['brand_site','brand_account'] as const)('automatically activates %s e
   expect(inputs[0]).toBe(inputs[1]);
   expect(packet.envelope.version).toBe(2);
   expect(packet.envelope.results.map(r => [r.provider,r.model,r.reasoning_effort])).toEqual([
-    ['codex','gpt-6.3-astra','xhigh'], ['codex','gpt-6.3-astra','medium'],
+    ['codex','gpt-6.3-astra','medium'], ['codex','gpt-6.3-astra','medium'],
   ]);
   expect(await verifyAttestation(packet, { ...policy, models: { codex: policy.models.codex } })).toEqual(packet);
   const legacyPolicy = { ...policy, models: { deepseek: ['deepseek-flash'], qwen: policy.models.qwen } };
@@ -221,9 +221,19 @@ test.each(['brand_site','brand_account'] as const)('automatically activates %s e
     expect(await verifyAttestation(legacy, first === 'deepseek' ? legacyPolicy : policy)).toEqual(legacy);
     expect(await verifyAttestation(legacy, first === 'deepseek' ? policy : legacyPolicy)).toBeNull();
   }
+  const historical = structuredClone(packet);
+  const { result_digest: currentDigest, ...firstVerdict } = historical.envelope.results[0];
+  firstVerdict.reasoning_effort = 'xhigh';
+  historical.envelope.results[0] = { ...firstVerdict, result_digest: await hashJson(firstVerdict) };
+  expect(historical.envelope.results[0].result_digest).not.toBe(currentDigest);
+  historical.digest = await hashJson(historical.envelope);
+  historical.signature = Buffer.from(await crypto.subtle.sign('Ed25519', keypair.privateKey, new TextEncoder().encode(canonical(historical.envelope)))).toString('base64url');
+  expect(await verifyAttestation(historical, policy)).toEqual(historical);
   const bad = structuredClone(packet);
   bad.envelope.results[1] = {...bad.envelope.results[0]};
   bad.digest = await hashJson(bad.envelope);
+  bad.signature = Buffer.from(await crypto.subtle.sign('Ed25519', keypair.privateKey, new TextEncoder().encode(canonical(bad.envelope)))).toString('base64url');
+  expect(await verifyAttestation(bad, policy)).toBeNull();
   await expect(manageOfficialSeller(memory.db,{action:'store',packet:bad},canonical(policy))).rejects.toMatchObject({code:'invalid_attestation'});
   const wrongClaim: typeof claim = {...claim,campaign_id:'unrelated-round'};
   const wrong = await attestOfficialSeller(capture,wrongClaim,policy,adapters,signer);

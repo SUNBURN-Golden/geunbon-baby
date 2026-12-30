@@ -229,7 +229,7 @@ export class OfferRunner {
         attempted: true, parsed: true, ...inspectOutput(input, response.content) });
     }
     const reading = regionDigest ? parseProductReading(response.content) : readProviderReading(JSON.parse(response.content));
-    const reader = priceReader(index, response, true);
+    const reader = priceReader(index, response);
     if (!reading || !reader ||
         response.finish_reason && response.finish_reason !== 'stop') throw new Error('offer_capture_reading_invalid');
     if (index === 1 && regionDigest && scope.product) {

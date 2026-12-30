@@ -1,9 +1,9 @@
-import { PRICE_VERIFIER, type PriceReader } from '../../shared/deal-price-evidence';
+import { PRICE_VERIFIER, type ReaderPair } from '../../shared/deal-price-evidence';
 import { verifiedDealsCopy } from '../../lib/copy/deals.ko';
 import { money } from '../../lib/data';
 import type { PriceReview } from '../../lib/deal-price-review';
 
-const readerLabel = (reader?: string | PriceReader | null) =>
+const readerLabel = (reader?: ReaderPair[number]) =>
   !reader ? '—' : typeof reader === 'string' ? reader : `${reader.model} (${reader.reasoning_effort})`;
 
 export function PriceEvidenceReview({ proof, fallback = 'legacy' }: { proof?: PriceReview | null; fallback?: 'legacy' | 'withdrawn' }) {

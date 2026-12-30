@@ -169,7 +169,7 @@ async function executeCycle(options: RunnerOptions, ctx: CycleContext): Promise<
   const priceVerifier = verifyPrices ? priceRuntime(async (provider, input) => {
     const admission = cycleAdmit(memory, config);
     if (!admission.ok) throw new Error(admission.reason);
-    const response = await ctx.complete(input, admission.reserve, undefined, priceReaders[provider], PRICE_READERS[provider].reasoning_effort);
+    const response = await ctx.complete(input, admission.reserve, undefined, priceReaders[provider], provider === 0 ? 'extraction' : 'verification');
     await logOutcome(dir, { run_id: runId, cycle_id: cycleId, outcome: 'price_model_call', url: "",
       detail: { ...PRICE_READERS[provider], total_tokens: response.usage.total_tokens } });
     return response;

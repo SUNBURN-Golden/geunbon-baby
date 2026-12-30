@@ -5,10 +5,13 @@ export const PRICE_VERIFIER = 'deal-prices@2';
 export const CODEX_MODEL = 'gpt-6.3-astra';
 export const LEGACY_CODEX_MODEL = 'gpt-6.2-sol';
 export const PRICE_READERS = [
-  { model: CODEX_MODEL, reasoning_effort: 'xhigh' },
+  { model: CODEX_MODEL, reasoning_effort: 'medium' },
   { model: CODEX_MODEL, reasoning_effort: 'medium' },
 ] as const;
 export type PriceReader = typeof PRICE_READERS[number];
+export const LEGACY_XHIGH_READER = { model: CODEX_MODEL, reasoning_effort: 'xhigh' } as const;
+type StoredReader = PriceReader | typeof LEGACY_XHIGH_READER;
+type FixedPair = readonly [StoredReader, PriceReader];
 export const LEGACY_PRICE_MODELS = ['deepseek-flash', 'qwen4-max-preview'] as const;
 export const LEGACY_ASTRA_PRICE_MODELS = [CODEX_MODEL, LEGACY_PRICE_MODELS[1]] as const;
 export const COLLECTOR_PRICE_VERIFIER = 'deal-prices@3';
@@ -16,22 +19,27 @@ export const COLLECTOR_PRICE_VERIFIER = 'deal-prices@3';
 // reader independently, including previous deployments and verifier fallbacks.
 type Extractor = typeof CODEX_MODEL | typeof LEGACY_CODEX_MODEL | typeof LEGACY_PRICE_MODELS[0];
 export type Reader = Extractor | typeof LEGACY_PRICE_MODELS[1];
-export type ReaderPair = [Extractor | PriceReader | null, Reader | PriceReader | null];
+export type ReaderPair = [Extractor | StoredReader | null, Reader | StoredReader | null];
 export function validReaderModel(index: number, model: unknown): model is Reader {
   return (index === 0 || index === 1) && (model === CODEX_MODEL || model === LEGACY_CODEX_MODEL ||
     model === LEGACY_PRICE_MODELS[0] || index === 1 && model === LEGACY_PRICE_MODELS[1]);
 }
-// Only the offer chain can fall back to a fresh xhigh verification session.
-export function priceReader(index: number, response: { model?: unknown; reasoning_effort?: unknown }, collector = false) {
-  if (response.model !== CODEX_MODEL || (index !== 0 && index !== 1)) return null;
-  if (response.reasoning_effort === PRICE_READERS[index].reasoning_effort) return PRICE_READERS[index];
-  return collector && index === 1 && response.reasoning_effort === PRICE_READERS[0].reasoning_effort ? PRICE_READERS[0] : null;
+// Live responses and cache hits must match the active profile exactly.
+export function priceReader(index: number, response: { model?: unknown; reasoning_effort?: unknown }) {
+  const reader = PRICE_READERS[index];
+  return reader && response.model === reader.model && response.reasoning_effort === reader.reasoning_effort ? reader : null;
 }
-function validReader(index: number, value: unknown, collector = false) {
-  return record(value) && Object.keys(value).length === 2 && !!priceReader(index, value, collector);
+function matchesReader(value: unknown, reader: StoredReader) {
+  return record(value) && Object.keys(value).length === 2 && value.model === reader.model && value.reasoning_effort === reader.reasoning_effort;
+}
+function validCollectorReader(models: unknown[], index: number) {
+  if (matchesReader(models[index], PRICE_READERS[index])) return true;
+  // The old chain could retry verification at xhigh after xhigh extraction.
+  return matchesReader(models[index], LEGACY_XHIGH_READER) &&
+    (index === 0 || models[0] === null || matchesReader(models[0], LEGACY_XHIGH_READER));
 }
 export function currentPriceReaders(models: unknown): models is typeof PRICE_READERS {
-  return Array.isArray(models) && models.length === 2 && validReader(0, models[0]) && validReader(1, models[1]);
+  return Array.isArray(models) && models.length === 2 && PRICE_READERS.every((reader, i) => matchesReader(models[i], reader));
 }
 export const OFFICIAL_PRICE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 export const PRICE_TEXT_LIMIT = 3600;
@@ -58,7 +66,8 @@ export type Capture = { url: string; text: string; hash: string; observed_at: st
 export type PurchaseLinkEvidence = {
   listing: Capture; link_url: string; listing_title: string; purchase_title: string; seller_handle: string; period_quote: string | null;
 };
-export type SourceReadings = { source: Capture; readings: [Reading | null, Reading | null] };
+type StoredReading = Reading & { run_id?: string };
+export type SourceReadings = { source: Capture; readings: [StoredReading | null, StoredReading | null] };
 export type PriceVariant = {
   id: string; catalog_id: string; site_model_id?: string; configuration: Configuration; brand_aliases: string[]; model_aliases: string[]; skus: string[];
 };
@@ -73,7 +82,7 @@ export type PriceOutcome = 'verified' | 'missing_offer_price' | 'offer_price_dis
   'missing_official_coverage' | 'missing_list_price' | 'list_price_disagreement' | 'unsupported_list_price' |
   'source_inaccessible' | 'expired_story' | 'provider_retryable';
 export type PriceEvidence = ({
-  verifier: typeof PRICE_VERIFIER; models: typeof PRICE_READERS | typeof LEGACY_PRICE_MODELS | typeof LEGACY_ASTRA_PRICE_MODELS;
+  verifier: typeof PRICE_VERIFIER; models: FixedPair | typeof LEGACY_PRICE_MODELS | typeof LEGACY_ASTRA_PRICE_MODELS;
 } | {
   verifier: typeof COLLECTOR_PRICE_VERIFIER; models: { offer: ReaderPair | null; official: ReaderPair | null };
 }) & {
@@ -160,10 +169,23 @@ async function isCapture(value: unknown, offer: boolean): Promise<boolean> {
   return httpsSource(url, offer) && clean(text, PRICE_TEXT_LIMIT) &&
     instant(observed_at) && hash === await digest(text);
 }
+// Only the launcher supplies run IDs. Older captures have none. Equal facts
+// and quotes are expected, but the same session cannot supply both readings.
+function isStoredReading(value: unknown): value is StoredReading {
+  if (!record(value) || !Object.hasOwn(value, 'run_id')) return isReading(value);
+  const { run_id, ...reading } = value;
+  return typeof run_id === 'string' && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(run_id) && isReading(reading);
+}
+function independent([a, b]: (StoredReading | null)[]) {
+  if (!a || !b) return true;
+  if (a === b) return false;
+  if (a.run_id === undefined) return b.run_id === undefined;
+  return !!b.run_id && a.run_id !== b.run_id;
+}
 async function isSource(value: unknown, offer: boolean): Promise<boolean> {
   return value === null || record(value) && Object.keys(value).length === 2 && Array.isArray(value.readings) &&
-    value.readings.length === 2 && value.readings.every(reading => reading === null || isReading(reading)) &&
-    await isCapture(value.source, offer);
+    value.readings.length === 2 && value.readings.every(reading => reading === null || isStoredReading(reading)) &&
+    independent(value.readings) && await isCapture(value.source, offer);
 }
 export const isSocialOfferHost = (hostname: string) =>
   /(?:^|\.)(?:instagram\.com|cdninstagram\.com|fbcdn\.net|threads\.(?:com|net))\.?$/i.test(hostname);
@@ -211,7 +233,9 @@ export async function parsePriceEvidence(value: unknown, takeOfferUrls = false):
   }
   if (value.verifier === PRICE_VERIFIER) {
     const models = value.models;
-    if (!currentPriceReaders(models) && (!Array.isArray(models) || models.length !== 2 || models[1] !== LEGACY_PRICE_MODELS[1] ||
+    const historical = Array.isArray(models) && models.length === 2 &&
+      matchesReader(models[0], LEGACY_XHIGH_READER) && matchesReader(models[1], PRICE_READERS[1]);
+    if (!historical && !currentPriceReaders(models) && (!Array.isArray(models) || models.length !== 2 || models[1] !== LEGACY_PRICE_MODELS[1] ||
         (models[0] !== CODEX_MODEL && models[0] !== LEGACY_PRICE_MODELS[0]))) return null;
   } else if (value.verifier === COLLECTOR_PRICE_VERIFIER && takeOfferUrls && record(value.models) && Object.keys(value.models).length === 2) {
     // Stored v3 evidence predates effort tracking. Never infer an effort for it.
@@ -220,7 +244,7 @@ export async function parsePriceEvidence(value: unknown, takeOfferUrls = false):
       const source = evidence[kind], models = value.models[kind];
       if (source === null ? models !== null : !Array.isArray(models) || models.length !== 2 ||
         models.some((model, i) => source.readings[i] === null ? model !== null :
-          legacy ? !validReaderModel(i, model) : !validReader(i, model, true))) return null;
+          legacy ? !validReaderModel(i, model) : !validCollectorReader(models, i))) return null;
     }
   } else return null;
   if (evidence.offer && evidence.offer.source.url !== evidence.offer_url ||
@@ -671,6 +695,7 @@ function ordersOpen(source: Capture, a: Reading, b: Reading) {
 export function assessPriceEvidence(evidence: PriceEvidence, catalog?: CatalogIdentity): PriceResult {
   if (evidence.failed === 'provider_retryable' || !evidence.offer) return { outcome: evidence.failed ?? 'source_inaccessible' };
   const { offer, official } = evidence;
+  if (!independent(offer.readings) || official && !independent(official.readings)) return { outcome: 'provider_retryable' };
   const [a, b] = offer.readings;
   if (!a || !b || a.amount === null || b.amount === null) return { outcome: 'missing_offer_price' };
   if (a.amount !== b.amount || a.price?.start !== b.price?.start || a.price?.quote !== b.price?.quote) return { outcome: 'offer_price_disagreement' };
