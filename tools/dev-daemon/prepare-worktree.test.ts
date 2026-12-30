@@ -1,3 +1,4 @@
+import { startRun } from './budget';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
@@ -43,7 +44,7 @@ async function fixture(existing = false) {
   const latest = (await git(['rev-parse', 'HEAD'], origin)).trim();
   const queue = new Queue(join(root, 'queue'));
   await queue.init();
-  const task: Task = { id: 'A', file: 'A.md', title: 'Retry worktree', body: 'Preserve previous commits.',
+  const task: Task = { id: 'A', file: 'A.md', title: '[AGMJ-05A] Retry worktree', body: '- M1 Preserve previous commits.', run: startRun(NOW),
     branch: 'dev-daemon/retry', worktree: join(queue.root, 'worktrees', 'A'), kind: 'task', stage: 'prepare',
     round: 0, attempts: 0, outputs: {} };
   if (existing) await git(['branch', task.branch, original]);
@@ -317,12 +318,15 @@ describe('preparing real local Git worktrees', () => {
 
   it('advances audits without npm installation', async () => {
     const f = await fixture(); f.task.kind = 'audit';
+    f.task.auditAt = f.daemon.state.mergedPrs = 10;
+    f.task.id = 'audit-000010'; f.task.file = f.task.id + '.md';
+    f.task.worktree = join(f.queue.root, 'worktrees', f.task.id);
     await f.daemon.tick();
     expect(f.task.stage).toBe('audit');
     expect(f.calls.some(command => command.bin === 'npm')).toBe(false); expect(f.prs()).toEqual([]);
   });
 
-  it('archives blocked preparation once, preserving nested worktree edits across restart', async () => {
+  it('keeps blocked preparation active if worktree identity cannot be verified', async () => {
     const f = await fixture(true);
     const other = join(f.task.worktree, 'nested');
     await mkdir(f.task.worktree);
@@ -330,17 +334,12 @@ describe('preparing real local Git worktrees', () => {
     await writeFile(join(other, 'tracked.txt'), 'keep nested edits\n');
     await f.daemon.tick();
     expect(f.task.stage).toBe('failed');
-    const summary = f.task.summary;
-    await f.daemon.tick();
-    expect(f.daemon.state.active).toBeUndefined();
-    const note = await readFile(join(f.queue.root, 'failed', 'A.summary.md'), 'utf8');
-    expect(note).toContain(summary);
-    expect(note).toContain('cleanup incomplete');
-    expect(note).toContain('another registered worktree');
-    const restarted = new Daemon(f.daemonOptions); await restarted.init(); await restarted.tick();
-    expect(restarted.state.active).toBeUndefined();
+    expect(await f.daemon.tick()).toBe(30000);
+    expect(f.daemon.state.active?.stage).toBe('failed');
+    const restarted = new Daemon(f.daemonOptions); await restarted.init();
+    expect(await restarted.tick()).toBe(30000);
     expect(await readFile(join(other, 'tracked.txt'), 'utf8')).toBe('keep nested edits\n');
-    expect(await readFile(join(f.queue.root, 'failed', 'A.summary.md'), 'utf8')).toBe(note);
+    expect(await readdir(join(f.queue.root, 'failed'))).toEqual([]);
   });
 
   it('applies the queue scrubber to preservation logs and archived summaries', async () => {

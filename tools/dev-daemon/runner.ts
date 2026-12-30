@@ -21,8 +21,17 @@ export function redactor(env: Record<string, string | undefined> = process.env):
   };
 }
 
-export function modelCommand(config: ModelsConfig, choice: Choice, prompt: string, cwd: string,
+// Apply the policy to the resolved ID too, including aliases in DEV_DAEMON_MODELS.
+export function effectiveChoice(config: ModelsConfig, choice: Choice): Choice {
+  const { id, provider } = config.models[choice.model];
+  if (id === 'gpt-6.3-astra' || id === 'gpt-6-astra') return { ...choice, effort: 'medium' };
+  if (provider === 'codex' && !choice.effort) return { ...choice, effort: 'high' };
+  return choice;
+}
+
+export function modelCommand(config: ModelsConfig, requested: Choice, prompt: string, cwd: string,
   log: string, readOnly: boolean, protectedRoots: string[] = []): Command {
+  const choice = effectiveChoice(config, requested);
   const model = config.models[choice.model];
   if (model.provider === 'zai-api') {
     return { bin: 'zai-api', args: [], cwd, log, zaiReview: { prompt, readOnly, model: model.id } };
@@ -43,7 +52,7 @@ export function modelCommand(config: ModelsConfig, choice: Choice, prompt: strin
   }
   if (model.provider === 'codex') return {
     bin: 'codex', cwd, log, env, input: { text: prompt, transport: 'stdin' }, answerFile: `${log}.answer`,
-    args: ['exec', '-m', model.id, '-c', `model_reasoning_effort=${choice.effort ?? 'high'}`,
+    args: ['exec', '-m', model.id, '-c', `model_reasoning_effort=${choice.effort}`,
       ...(readOnly ? ['-s', 'read-only', '-c', 'approval_policy="never"'] : ['--dangerously-bypass-approvals-and-sandbox']),
       '--ephemeral', '--output-last-message', `${log}.answer`, '-'],
   };
@@ -93,13 +102,10 @@ export class ProcessRunner {
     await mkdir(dirname(command.log), { recursive: true, mode: 0o700 });
     if (command.answerFile) await rm(command.answerFile, { force: true });
     if (this.stopped) throw new Error('Daemon stopping');
-    if (command.zaiReview) {
-      const result = await runZaiReview(command.zaiReview, command.log, this.scrub, this.shutdown.signal);
-      if (this.stopped) throw new Error('Daemon stopping');
-      return result;
-    }
-    if (command.deepseekReview) {
-      const result = await runDeepSeek(command.deepseekReview, command.log, this.scrub, this.shutdown.signal);
+    if (command.zaiReview || command.deepseekReview) {
+      const signal = AbortSignal.any([this.shutdown.signal, AbortSignal.timeout(Math.min(this.timeoutMs, command.timeoutMs ?? Infinity))]);
+      const result = command.zaiReview ? await runZaiReview(command.zaiReview, command.log, this.scrub, signal)
+        : await runDeepSeek(command.deepseekReview!, command.log, this.scrub, signal);
       if (this.stopped) throw new Error('Daemon stopping');
       return result;
     }
@@ -205,7 +211,7 @@ export class ProcessRunner {
         const timer = setTimeout(() => {
           timedOut = true; this.kill('SIGTERM', child.pid);
           const force = setTimeout(() => this.kill('SIGKILL', child.pid), 5000); force.unref();
-        }, this.timeoutMs);
+        }, Math.min(this.timeoutMs, command.timeoutMs ?? Infinity));
         child.on('error', error => record(`Runner error: ${error.message}\n`));
         child.on('close', exit => { clearTimeout(timer); this.child = undefined; resolve(exit ?? 1); });
         if (stdin) {

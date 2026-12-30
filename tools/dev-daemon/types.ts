@@ -1,8 +1,31 @@
+import type { Review } from './review-policy';
+
+export interface Run {
+  policy: 'agmj-r2';
+  startedAt: number;
+  quotaMs: number;
+  waitSince?: number;
+  warnedAt?: number;
+  calls: number;
+  writing?: Stage;
+  checks: { label: string; log: string; code?: number }[];
+  fixes?: { round: number; summary: string }[];
+  reviews: Review[];
+  reviewedPaths?: Record<string, string>;
+  designRevisions: number;
+  designReview?: Review;
+  base?: string;
+  originalBase?: string;
+  pendingBase?: string;
+  remoteHead?: string;
+  approval?: { base: string; key: string; fingerprint: string; version: string };
+}
+
 export type Provider = 'claude' | 'codex' | 'glm' | 'devin' | 'agy' | 'deepseek-api' | 'zai-api';
 export type Stage = 'prepare' | 'design' | 'design-review' | 'design-revise' | 'build' |
   'build-review' | 'review-fix' | 're-review' | 'validate' | 'commit' | 'publish' | 'merge' | 'audit' | 'audit-enqueue' | 'done' | 'failed';
 export type ModelKey = 'fable' | 'astra63' | 'astra6' | 'opus55' | 'sol61' | 'sonnet' | 'glm' | 'swe2' | 'neon' | 'glm-review' | 'deepseek-flash';
-export interface Model { provider: Provider; id: string; note?: string }
+export interface Model { provider: Provider; id: string; effort?: Choice['effort']; note?: string }
 export interface Choice { model: ModelKey; effort?: 'medium' | 'high' | 'xhigh' | 'max' }
 export interface ModelsConfig { models: Record<ModelKey, Model> }
 export interface Task {
@@ -17,6 +40,9 @@ export interface Task {
   round: number;
   outputs: Partial<Record<Stage, string>>;
   attempts: number;
+  run?: Run;
+  lastStage?: Stage;
+  parked?: string;
   wakeAt?: string;
   summary?: string;
   verdict?: 'APPROVE' | 'CHANGES';
@@ -36,9 +62,15 @@ export interface State {
   mergedPrs: number;
   auditedThrough: number;
   active?: Task;
+  held?: Record<string, string>;
+  merged?: Record<string, {
+    policy: 'agmj-r2'; ticket: string; state: 'MERGED'; base: 'main'; baseOid: string; review: string;
+    tree: string; commit: string; head: string; mergeCommit: string; pr: string;
+  }>;
   updatedAt: string;
 }
 export interface Command {
+  timeoutMs?: number;
   bin: string;
   args: string[];
   cwd: string;
@@ -75,6 +107,8 @@ export interface ReviewAttempt {
 export interface ReviewProgress {
   key: string;
   cycle: number;
+  pending?: { version: string; decision: Decision; answer: string; reviewedPaths?: Run['reviewedPaths'] };
+  applied?: boolean;
   quotaPause?: { wakeAt: string; summary: string };
   attempts: ReviewAttempt[];
 }

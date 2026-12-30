@@ -1,3 +1,4 @@
+import { scope, approve, changes } from './helpers/daemon-review';
 import { EventEmitter, once } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { mkdtemp, readFile, writeFile, rm, stat } from 'node:fs/promises';
@@ -205,14 +206,14 @@ describe('Neon headless contract (synthetic events)', () => {
   });
 
   it.each(['APPROVE', 'CHANGES'])('preserves Neon SUCCESS %s across restart with non-limiting stderr', async decision => {
-    const answer = 'Review complete\nVERDICT: ' + decision;
+    const answer = decision === 'APPROVE' ? approve : changes;
     const warning = 'Error: optional telemetry unavailable';
     const execute = vi.fn(() => runNeon(event(answer), warning));
     let checkpoint = '';
     const review = (progress: ReviewProgress) => fallback({
       config: config as ModelsConfig, choices: [{ model: 'neon' }], prompt: 'task',
       cwd: '/repo', readOnly: true, logPath: () => 'review.log', execute,
-      review: { progress, save: async () => { checkpoint = JSON.stringify(progress); } },
+      review: { scope, progress, save: async () => { checkpoint = JSON.stringify(progress); } },
     });
     const expected = { kind: 'success', answer, decision, answerSource: 'agy-result' };
     expect(await review({ key: 'test', cycle: 0, attempts: [] })).toEqual(expected);

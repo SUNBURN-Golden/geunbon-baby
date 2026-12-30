@@ -1,3 +1,4 @@
+import { scope, approve } from './helpers/daemon-review';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -13,7 +14,7 @@ const key = 'fake-zai-key.123';
 const message = {
   role: 'assistant',
   reasoning_content: 'Private reasoning\nVERDICT: CHANGES',
-  content: 'Review complete\nVERDICT: APPROVE',
+  content: approve,
 };
 const choice = { finish_reason: 'stop', message };
 const data = { model: 'glm-5.3', choices: [choice] };
@@ -104,8 +105,8 @@ it('uses the evidence for GLM after Codex fails and records approval without cal
     return { code: 1, answer: '', output: '', stderr: 'permission denied' };
   });
   const result = await fallback({
-    config: models, choices: [{ model: 'astra63', effort: 'max' }, { model: 'glm-review' }], prompt: 'Generic prompt', cwd: dir,
-    logPath: () => log, readOnly: true, execute, review: { evidence, progress, save: async () => {} },
+    config: models, choices: [{ model: 'astra63', effort: 'medium' }, { model: 'glm-review' }], prompt: 'Generic prompt', cwd: dir,
+    logPath: () => log, readOnly: true, execute, review: { scope, evidence, progress, save: async () => {} },
   });
   expect(execute.mock.calls.map(([cmd]) => cmd.bin)).toEqual(['codex', 'zai-api']);
   expect(execute.mock.calls[0][0].input).toEqual({ transport: 'stdin', text: 'Generic prompt' });

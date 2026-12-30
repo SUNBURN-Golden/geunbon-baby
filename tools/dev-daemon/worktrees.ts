@@ -30,7 +30,7 @@ async function physical(path: string): Promise<string> {
   return join(await physical(parent), path.slice(parent.length + (parent.endsWith(sep) ? 0 : 1)));
 }
 
-async function checkTargetPath(target: string): Promise<boolean> {
+export async function checkTargetPath(target: string): Promise<boolean> {
   let present = false;
   for (let path = target; ; path = dirname(path)) {
     const entry = await info(path);
@@ -67,7 +67,7 @@ export function registrations(output: string): Registration[] {
 /** Only the active terminal task may be removed. The caller records deferred cleanup independently of archival. */
 export async function cleanupWorktree(options: CleanupOptions): Promise<void> {
   const { task } = options;
-  if (task.stage !== 'done' && task.stage !== 'failed') throw new Error('Cannot clean an unfinished task');
+  if (task.stage !== 'done' || task.parked) throw new Error('Cannot clean an unfinished task or preserved work');
   if (typeof task.id !== 'string' || !task.id || task.id === '.' || task.id === '..' ||
     ['/', '\\', '\0'].some(character => task.id.includes(character))) {
     throw new Error('Unsafe task ID for worktree cleanup');

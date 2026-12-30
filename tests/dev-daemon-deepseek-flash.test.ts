@@ -1,3 +1,4 @@
+import { scope, approve, changes } from './helpers/daemon-review';
 import { tmpdir } from 'node:os';
 import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -11,7 +12,7 @@ import type { Command, ModelsConfig } from '../tools/dev-daemon/types';
 const models = config as ModelsConfig;
 const key = 'fake-test-key';
 const version = 'DeepSeek-V4.1-Flash-1214';
-const message = { role: 'assistant', content: 'VERDICT: APPROVE' };
+const message = { role: 'assistant', content: approve };
 const choice = { finish_reason: 'stop', message };
 const usage = { prompt_tokens: 11, completion_tokens: 2, total_tokens: 13 };
 const data = { model: 'deepseek-flash', choices: [choice], usage };
@@ -131,8 +132,8 @@ function review(first: string, prompt = 'review') {
     if (cmd.deepseekReview) return new ProcessRunner().execute(cmd);
     return { code: 1, answer: '', output: '', stderr: first };
   });
-  return { execute, result: fallback({ config: models, choices: [{ model: 'astra63', effort: 'max' }, { model: 'glm-review' }, { model: 'deepseek-flash', effort: 'high' }], prompt,
-    review: { progress: { key: 'test', cycle: 0, attempts: [] }, save: async () => {} },
+  return { execute, result: fallback({ config: models, choices: [{ model: 'astra63', effort: 'medium' }, { model: 'glm-review' }, { model: 'deepseek-flash', effort: 'high' }], prompt,
+    review: { scope, progress: { key: 'test', cycle: 0, attempts: [] }, save: async () => {} },
     cwd: dir, logPath: () => log, readOnly: true, execute }) };
 }
 
@@ -155,7 +156,7 @@ it('treats 402 as failure and persists the block even across months', async () =
 
 const reply = (content: string) => Response.json({ ...data, choices: [{ ...choice, message: { ...message, content } }] });
 it.each(['APPROVE', 'CHANGES'])('accepts alias_only with a final %s after permission denial', async decision => {
-  request.mockResolvedValueOnce(reply('Details\nVERDICT: ' + decision));
+  request.mockResolvedValueOnce(reply(decision === 'APPROVE' ? approve : changes));
   const attempt = review('permission_denied_command');
   expect(await attempt.result).toMatchObject({ kind: 'success', decision, answerSource: 'api-message' });
   expect(attempt.execute.mock.calls.map(([cmd]) => cmd.bin)).toEqual(['codex', 'zai-api', 'deepseek-api']);
@@ -167,7 +168,8 @@ it.each([
   ['malformed', 'VERDICT: PASS'], ['not_final', 'VERDICT: APPROVE\nmore'],
 ])('diagnoses %s and asks once with the full response as untrusted JSON', async (status, original) => {
   request.mockResolvedValueOnce(reply(original));
-  expect(await review('denied').result).toMatchObject({ kind: 'success', decision: 'APPROVE', answer: original });
+  expect(await review('denied').result).toMatchObject(status === 'conflicting' ? { kind: 'failed' } :
+    { kind: 'success', decision: 'APPROVE', answer: approve });
   expect(request).toHaveBeenCalledTimes(2);
   const prompt = JSON.parse(String(request.mock.calls[1][1]?.body)).messages[0].content;
   expect(prompt).toContain(JSON.stringify(original));

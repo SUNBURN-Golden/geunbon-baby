@@ -1,3 +1,5 @@
+import { dependencies } from '../tools/dev-daemon/dependencies';
+import { approve, changes, reply, report, ticket } from './helpers/daemon-review';
 import { mkdtemp, mkdir, readFile, readdir, rm, writeFile, link, unlink, rename, lstat, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, basename } from 'node:path';
@@ -22,7 +24,9 @@ afterEach(() => {
 const temps: string[] = [];
 afterEach(async () => { await Promise.all(temps.splice(0).map(path => rm(path, { recursive: true, force: true }))); });
 const ok = (answer = ''): Result => ({ code: 0, output: answer, answer });
-async function fixture(options: { answers?: Partial<Record<Stage, (string | Result)[]>>; failCheck?: string; failPrepare?: boolean } = {}) {
+async function fixture(options: { now?: () => number; lostResponse?: boolean; editDuringCheck?: boolean;
+  mergedParent?: string; mergedTree?: string; foreignPr?: boolean;
+  answers?: Partial<Record<Stage, (string | Result)[]>>; failCheck?: string; failPrepare?: boolean } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'dev-daemon-test-')); temps.push(root);
   const queue = new Queue(join(root, 'queue'));
   await queue.init();
@@ -34,7 +38,9 @@ async function fixture(options: { answers?: Partial<Record<Stage, (string | Resu
   const calls: Command[] = [];
   const worktrees = new Map<string, string>();
   let extraFiles = '';
-  let branch = '', prCreated = false, merged = false, dirty = false, head = 'abc123', diff = 'diff --git a/file.ts b/file.ts\n+reviewed content';
+  const base = 'a'.repeat(40);
+  let main = base, pushed = '', parent = base;
+  let branch = '', prCreated = false, merged = false, dirty = false, head = base, diff = 'diff --git a/file.ts b/file.ts\n+reviewed content';
   const answers = options.answers ?? {};
   const stages = ['design-review', 'design-revise', 'build-review', 'review-fix', 're-review', 'design', 'build', 'audit'] as Stage[];
   const execute: Execute = vi.fn(async command => {
@@ -56,6 +62,7 @@ async function fixture(options: { answers?: Partial<Record<Stage, (string | Resu
             await mkdir(admin, { recursive: true });
             await writeFile(join(path, '.git'), `gitdir: ${admin}\n`);
             await writeFile(join(admin, 'gitdir'), join(path, '.git') + '\n');
+            await writeFile(join(admin, 'index'), 'mock index');
             worktrees.set(path, admin);
             await writeFile(join(path, 'file.ts'), 'reviewed content'); return ok();
           }
@@ -69,21 +76,33 @@ async function fixture(options: { answers?: Partial<Record<Stage, (string | Resu
           default: throw new Error('Unexpected worktree command');
         }
       }
+      if (args.includes('--ff-only')) { head = pushed; return ok(); }
+      if (args.includes('commit')) { parent = head; head = 'c'.repeat(40); return ok(); }
+      if (args[0] === 'push') { pushed = head; return { ...ok(), code: options.lostResponse ? 1 : 0 }; }
+      if (args[0] === 'ls-remote') return ok(pushed ? pushed + '\trefs/heads/' + branch : '');
       if (args[0] === 'branch') return ok(branch);
-      if (args[0] === 'write-tree' || args[1] === 'HEAD^{tree}') return ok('tree123');
+      if (args[0] === 'show') return ok((options.mergedParent ?? main) + ' ' + (options.mergedTree ?? 'b'.repeat(40)));
+      if (args[0] === 'write-tree' || args[1] === 'HEAD^{tree}') return ok('b'.repeat(40));
       if (args[0] === 'rev-parse') {
         if (args[1] === '--show-toplevel') return ok(gitCwd);
         if (args[1] === '--absolute-git-dir') return ok(worktrees.get(gitCwd) ?? common);
-        return ok(args[1] === 'HEAD^' ? 'abc123' : head);
+        if (args.includes('MERGE_HEAD')) return { ...ok(), code: 1 };
+        if (args.includes('--verify')) return ok(main);
+        return ok(args[1] === 'HEAD^' ? parent : head);
       }
       if (args[0] === 'rev-list') return ok('1');
       if (args.includes('--quiet')) return { ...ok(), code: args.includes('--cached') ? 1 : 0 };
+      if (label.includes('preserve-') && args[0] === 'diff') return ok(args.includes('--cached') ? '' : 'file.ts\0');
       if (args[0] === 'diff') return ok(args.includes('--name-status') ? 'M\0file.ts\0' : diff);
       if ((args[0] === 'ls-files' && args.includes('--cached')) || args[0] === 'ls-tree') return ok('file.ts\0' + extraFiles);
       if (args[0] === 'status') return ok(dirty ? ' M file.ts' : '');
       return ok();
     }
     if (command.bin === 'npm') {
+      if (options.editDuringCheck && label.includes('check-test')) {
+        options.editDuringCheck = false;
+        await writeFile(join(command.cwd, 'file.ts'), 'changed by test');
+      }
       if (label.includes(`check-${options.failCheck ?? 'never'}`)) return { ...ok('check failed'), code: 1 };
       return ok();
     }
@@ -91,23 +110,27 @@ async function fixture(options: { answers?: Partial<Record<Stage, (string | Resu
       if (args[1] === 'create') prCreated = true;
       if (args[1] === 'merge') merged = true;
       if (args[1] === 'list') return ok(JSON.stringify(prCreated ? [{ url: 'https://github.com/SUNBURN-Golden/geunbon-baby/pull/42',
-        state: merged ? 'MERGED' : 'OPEN', headRefOid: head, baseRefName: 'main' }] : []));
-      return ok();
+        headRefName: branch, isCrossRepository: options.foreignPr ?? false,
+        state: merged ? 'MERGED' : 'OPEN', headRefOid: pushed, baseRefName: 'main', baseRefOid: main, mergeCommit: merged ? { oid: 'e'.repeat(40) } : null }] : []));
+      return { ...ok(), code: options.lostResponse ? 1 : 0 };
     }
     const stage = stages.find(s => new RegExp(`-${s}-\\d+-\\d+-`).test(label));
     if (!stage) throw new Error(`Unexpected mocked command: ${command.bin}`);
     if (answers[stage] && !answers[stage]!.length) throw new Error(`Unexpected extra model call for ${stage}`);
-    const answer = answers[stage]?.shift() ?? (stage.includes('review') ? 'No issues.\nVERDICT: APPROVE' :
+    const answer = answers[stage]?.shift() ?? (['design-review', 'build-review', 're-review'].includes(stage) ? approve :
       stage === 'audit' ? '# Audit\n\n```json\n{"fixes":[]}\n```' : 'Task completed.');
-    return typeof answer === 'string' ? ok(answer) : answer;
+    const version = /Version to echo: (\w+)/.exec(command.input?.text ?? '')?.[1] ?? '';
+    const bind = (value: string) => value.replace('"version":"fixture"', '"version":"' + version + '"');
+    return typeof answer === 'string' ? ok(bind(answer)) : { ...answer, answer: bind(answer.answer) };
   });
-  const daemonOptions = { repo, queue, config: config as ModelsConfig, execute, blueprint, now: () => Date.parse('2026-10-21T00:00:00Z') };
+  const daemonOptions = { repo, queue, config: config as ModelsConfig, execute, blueprint, now: options.now ?? (() => Date.parse('2026-10-21T00:00:00Z')) };
   const daemon = new Daemon(daemonOptions);
   await daemon.init();
-  return { root, queue, calls, daemon, daemonOptions, setDirty: () => { dirty = true; }, setMerged: () => { merged = true; },
+  return { root, queue, calls, daemon, daemonOptions, setMain: (oid: string) => { main = oid; }, setRemote: (oid: string) => { pushed = oid; },
+    setDirty: () => { dirty = true; }, setMerged: () => { merged = true; },
     setFiles: (value: string) => { extraFiles = value; }, setHead: (value: string) => { head = value; }, setDiff: (value: string) => { diff = value; } };
 }
-async function enqueue(queue: Queue, body = '# Improve site\n\nMake a scoped change.', file = '001-task.md') {
+async function enqueue(queue: Queue, body = ticket(), file = '001-task.md') {
   await writeFile(join(queue.root, 'inbox', file), body);
 }
 async function until(daemon: Daemon, predicate: () => boolean) {
@@ -129,11 +152,11 @@ describe('task queue', () => {
   });
   it('claims sorted inbox tasks atomically, maintains one active task, and archives summaries', async () => {
     const { queue } = await fixture();
-    await enqueue(queue, '# B\nbody', '002.md');
-    await enqueue(queue, '# A\nbody', '001.md');
+    await enqueue(queue, ticket('AGMJ-05A', 'B'), '002.md');
+    await enqueue(queue, ticket('AGMJ-05A', 'A'), '001.md');
     const state = await queue.load();
     const task = (await queue.claim(state))!;
-    expect(task.title).toBe('A');
+    expect(task.title).toBe('[AGMJ-05A] A');
     expect(await queue.claim(state)).toBe(task);
     expect((await readdir(join(queue.root, 'inbox')))).toEqual(['002.md']);
     task.stage = 'failed'; task.summary = 'Expected test failure'; await queue.save(state);
@@ -142,13 +165,40 @@ describe('task queue', () => {
     expect(await readdir(join(queue.root, 'running'))).toEqual([]);
     expect(await readFile(join(queue.root, 'failed', `${task.id}.summary.md`), 'utf8')).toContain('Expected test failure');
   });
-  it('recovers a task renamed to running before its first checkpoint', async () => {
+  it('recovers an untagged orphan for parking when its acquisition time is unknown', async () => {
     const { queue } = await fixture();
-    await writeFile(join(queue.root, 'running', 'orphan.md'), '# Orphan\nbody');
+    await writeFile(join(queue.root, 'running', 'orphan.md'), ticket('AGMJ-05A', 'Orphan'));
     await enqueue(queue);
     const state = await queue.load();
-    expect((await queue.claim(state))?.id).toBe('orphan');
+    expect(await queue.claim(state)).toMatchObject({ id: 'orphan', stage: 'failed', summary: expect.stringContaining('PARKED_TIME') });
     expect(await readdir(join(queue.root, 'inbox'))).toHaveLength(1);
+  });
+  it.each([5, 200])('keeps the acquisition time after a failed first checkpoint and %i minutes offline', async minutes => {
+    const startedAt = Date.parse('2026-10-21T00:00:00Z');
+    let now = startedAt;
+    const f = await fixture({ now: () => now });
+    await enqueue(f.queue);
+    await enqueue(f.queue, ticket('AGMJ-01A'), '002.md');
+    const save = f.queue.save.bind(f.queue);
+    f.queue.save = async state => {
+      if (state.active) throw new Error('ENOSPC');
+      await save(state);
+    };
+    await expect(f.daemon.tick()).rejects.toThrow('ENOSPC');
+    expect(await readdir(join(f.queue.root, 'running'))).toHaveLength(1);
+    expect((await f.queue.load()).active).toBeUndefined();
+    f.queue.save = save;
+    now += minutes * 60_000;
+    const restarted = new Daemon(f.daemonOptions);
+    await restarted.init();
+    await restarted.tick();
+    expect(restarted.state.active?.stage).toBe(minutes === 5 ? 'design' : 'failed');
+    expect(restarted.state.active?.run?.startedAt).toBe(startedAt);
+    if (minutes === 200) {
+      expect(restarted.state.active?.summary).toContain('PARKED_TIMEOUT');
+      expect(f.calls.every(c => c.args.includes('--git-common-dir'))).toBe(true);
+    }
+    expect(await readdir(join(f.queue.root, 'inbox'))).toEqual(['002.md']);
   });
   it('archives invalid tasks as failed without invoking any model', async () => {
     const { queue, daemon, calls } = await fixture();
@@ -184,8 +234,8 @@ describe('daemon state machine with offline runners', () => {
   });
   it('revises the design once, fixes/re-reviews, validates, then publishes and counts a confirmed merge', async () => {
     const { queue, daemon, calls } = await fixture({ answers: {
-      'design-review': ['Needs detail.\nVERDICT: CHANGES'], 'build-review': ['Bug.\nVERDICT: CHANGES'],
-      're-review': ['Still a bug.\nVERDICT: CHANGES', 'Fixed.\nVERDICT: APPROVE'],
+      'design-review': [changes, reply(report(0, 1))], 'build-review': [changes],
+      're-review': [reply(report(1, 1)), reply(report(0, 1))],
     } });
     await enqueue(queue);
     await until(daemon, () => daemon.state.active?.stage === 'done');
@@ -209,12 +259,11 @@ describe('daemon state machine with offline runners', () => {
     expect(await readdir(join(queue.root, 'done'))).toHaveLength(2);
   });
   it('fails after exactly two fix/re-review rounds and never pushes', async () => {
-    const changes = 'Bug.\nVERDICT: CHANGES';
-    const { queue, daemon, calls } = await fixture({ answers: { 'build-review': [changes], 're-review': [changes, changes] } });
+    const { queue, daemon, calls } = await fixture({ answers: { 'build-review': [changes], 're-review': [reply(report(1, 1)), reply(report(1, 1))] } });
     await enqueue(queue);
     await until(daemon, () => daemon.state.active?.stage === 'failed');
     expect(daemon.state.active?.round).toBe(2);
-    expect(daemon.state.active?.summary).toContain('two fix/re-review');
+    expect(daemon.state.active?.summary).toContain('PARKED_REDESIGN');
     expect(calls.some(c => c.bin === 'git' && c.args[0] === 'push')).toBe(false);
   });
   it('fails a missing final verdict without publishing', async () => {
@@ -223,7 +272,7 @@ describe('daemon state machine with offline runners', () => {
     await until(daemon, () => daemon.state.active?.stage === 'failed');
     expect(daemon.state.active?.summary).toContain('VERDICT');
     expect(calls.some(c => c.bin === 'gh' || (c.bin === 'npm' && c.args[0] !== 'ci') || c.args.includes('commit'))).toBe(false);
-    expect(calls.filter(c => basename(c.log).includes('clarification'))).toHaveLength(2);
+    expect(calls.filter(c => basename(c.log).includes('clarification'))).toHaveLength(1);
     await daemon.tick();
     expect(daemon.state.active).toBeUndefined();
   });
@@ -237,7 +286,7 @@ describe('daemon state machine with offline runners', () => {
     const task = daemon.state.active!;
     await daemon.tick();
     expect(daemon.state.active).toBeUndefined();
-    await expect(readFile(join(task.worktree, 'file.ts'))).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await readFile(join(task.worktree, 'file.ts'), 'utf8')).toBe('reviewed content');
     expect(await readFile(join(queue.root, 'failed', `${task.id}.summary.md`), 'utf8')).toContain(`check-${failCheck}`);
   });
   it('archives a prepare failure safely when no task worktree was created', async () => {
@@ -288,7 +337,7 @@ describe('daemon state machine with offline runners', () => {
     await enqueue(queue);
     await until(daemon, () => daemon.state.active?.stage === 'publish');
     setDirty(); await daemon.tick();
-    expect(daemon.state.active?.stage).toBe('failed');
+    expect(daemon.state.active?.stage).toBe('re-review');
     expect(calls.some(c => c.bin === 'git' && c.args[0] === 'push')).toBe(false);
   });
   it('blocks validation if content changed after the final review', async () => {
@@ -296,7 +345,7 @@ describe('daemon state machine with offline runners', () => {
     await enqueue(queue);
     await until(daemon, () => daemon.state.active?.stage === 'validate');
     await writeFile(join(daemon.state.active!.worktree, 'file.ts'), 'unreviewed content'); await daemon.tick();
-    expect(daemon.state.active?.stage).toBe('failed');
+    expect(daemon.state.active?.stage).toBe('re-review');
     expect(daemon.state.active?.summary).toContain('changed after final review');
     expect(calls.some(c => c.bin === 'git' && c.args[0] === 'push')).toBe(false);
   });
@@ -313,17 +362,17 @@ describe('daemon state machine with offline runners', () => {
     expect(task.stage).toBe('validate');
     await writeFile(path, '<svg>' + 'y'.repeat(400 * 1024) + '</svg>');
     await daemon.tick();
-    expect(task.stage).toBe('failed'); expect(task.summary).toContain('changed after final review');
+    expect(task.stage).toBe('re-review'); expect(task.summary).toContain('changed after final review');
     expect(calls.some(c => c.bin === 'git' && c.args[0] === 'push')).toBe(false);
   });
   it('resumes after a commit completed before its publish checkpoint, without committing twice', async () => {
     const { queue, daemon, daemonOptions, calls, setHead } = await fixture();
     await enqueue(queue);
     await until(daemon, () => daemon.state.active?.stage === 'commit');
-    setHead('new-commit');
+    setHead('c'.repeat(40));
     const restarted = new Daemon(daemonOptions); await restarted.init(); await restarted.tick();
     expect(restarted.state.active?.stage).toBe('publish');
-    expect(restarted.state.active?.commit).toBe('new-commit');
+    expect(restarted.state.active?.commit).toBe('c'.repeat(40));
     expect(calls.some(c => c.bin === 'git' && c.args.includes('commit'))).toBe(false);
   });
   it.each(['build-review', 're-review'] as const)('includes bounded review context in %s stdin', async stage => {
@@ -378,7 +427,7 @@ describe('daemon state machine with offline runners', () => {
 
 async function terminalFixture() {
   const f = await fixture();
-  await enqueue(f.queue, '# Terminal task\nOriginal request');
+  await enqueue(f.queue, ticket('AGMJ-05A', 'Terminal task'));
   await f.daemon.tick();
   const task = f.daemon.state.active!;
   task.stage = 'failed'; task.summary = 'Original review failure';
@@ -396,7 +445,7 @@ describe('restart-safe no-clobber archival', () => {
     else await writeFile(target, 'conflicting contents');
     const before = await readFile(join(f.queue.root, 'status.json'), 'utf8');
     await expect(f.queue.finish(f.daemon.state)).rejects.toThrow('Archive conflict');
-    expect(await readFile(f.source, 'utf8')).toBe('# Terminal task\nOriginal request');
+    expect(await readFile(f.source, 'utf8')).toBe(ticket('AGMJ-05A', 'Terminal task'));
     expect(await readFile(join(f.queue.root, 'status.json'), 'utf8')).toBe(before);
     if (conflict === 'symlink') expect((await lstat(target)).isSymbolicLink()).toBe(true);
     else if (conflict !== 'directory') expect(await readFile(target, 'utf8')).toBe('conflicting contents');
@@ -425,7 +474,7 @@ describe('restart-safe no-clobber archival', () => {
     });
     await expect(f.queue.finish(f.daemon.state)).rejects.toThrow('Archive conflict');
     expect(await readFile(target === 'summary' ? f.summary : f.destination, 'utf8')).toBe('appeared concurrently');
-    expect(await readFile(f.source, 'utf8')).toBe('# Terminal task\nOriginal request');
+    expect(await readFile(f.source, 'utf8')).toBe(ticket('AGMJ-05A', 'Terminal task'));
     expect((await f.queue.load()).active?.finalization).toBeDefined();
   });
   it.each(['intent', 'summary', 'link', 'unlink', 'clear-active'] as const)('recovers interruption after %s without duplicate archival', async point => {
@@ -456,7 +505,7 @@ describe('restart-safe no-clobber archival', () => {
     expect((await f.queue.load()).active).toBeUndefined();
     expect(await readdir(join(f.queue.root, 'failed'))).toEqual([f.task.file, `${f.task.id}.summary.md`].sort());
     expect(await readdir(join(f.queue.root, 'running'))).toEqual([]);
-    expect(await readFile(f.destination, 'utf8')).toBe('# Terminal task\nOriginal request');
+    expect(await readFile(f.destination, 'utf8')).toBe(ticket('AGMJ-05A', 'Terminal task'));
   });
   it('retains active in memory and on disk if the final checkpoint cannot be written', async () => {
     const f = await terminalFixture();
@@ -484,7 +533,7 @@ describe('restart-safe no-clobber archival', () => {
   });
   it('retains a terminal task on archival I/O failure, retries in-process, and never claims the next task', async () => {
     const f = await terminalFixture();
-    await enqueue(f.queue, '# Next\nNext request', '002.md');
+    await enqueue(f.queue, ticket('AGMJ-01A', 'Next'), '002.md');
     // All renames, including diagnostic log publication, fail with full storage.
     vi.mocked(rename).mockRejectedValue(Object.assign(new Error('disk full'), { code: 'ENOSPC' }));
     for (let i = 0; i < 3; i++) expect(await f.daemon.tick()).toBe(30000);
@@ -495,20 +544,75 @@ describe('restart-safe no-clobber archival', () => {
     await f.daemon.tick();
     expect(f.daemon.state.active).toBeUndefined();
     await f.daemon.tick();
-    expect(f.daemon.state.active?.title).toBe('Next');
+    expect(f.daemon.state.active?.title).toBe('[AGMJ-01A] Next');
   });
   it('blocks queue progress on archive conflicts without overwriting either side', async () => {
     const f = await terminalFixture();
-    await enqueue(f.queue, '# Next\nNext request', '002.md');
+    await enqueue(f.queue, ticket('AGMJ-01A', 'Next'), '002.md');
     await writeFile(f.destination, 'foreign task');
     for (let i = 0; i < 2; i++) expect(await f.daemon.tick()).toBe(30000);
     expect(await readFile(f.destination, 'utf8')).toBe('foreign task');
-    expect(await readFile(f.source, 'utf8')).toBe('# Terminal task\nOriginal request');
+    expect(await readFile(f.source, 'utf8')).toBe(ticket('AGMJ-05A', 'Terminal task'));
     expect(await readdir(join(f.queue.root, 'inbox'))).toEqual(['002.md']);
   });
 });
 
 describe('durable review stage integration', () => {
+  it('cannot discard an incomplete negative review on restart with a new config', async () => {
+    const failed = { ...ok(reply({ ...report(1), complete: false })), code: 1 };
+    const f = await fixture({ answers: { 'build-review': [failed, approve] } });
+    await enqueue(f.queue);
+    await until(f.daemon, () => f.daemon.state.active?.stage === 'build-review');
+    const save = f.queue.save.bind(f.queue);
+    f.queue.save = async state => {
+      await save(state);
+      if (state.active?.reviewProgress?.attempts.at(-1)?.original.result?.code === 1) throw new Error('Daemon stopping');
+    };
+    await expect(f.daemon.tick()).rejects.toThrow('Daemon stopping');
+    f.queue.save = save;
+    const config = structuredClone(f.daemonOptions.config);
+    config.models.astra63.note = 'updated config';
+    const restarted = new Daemon({ ...f.daemonOptions, config });
+    await restarted.init();
+    await restarted.tick();
+    expect(restarted.state.active?.stage).toBe('failed');
+    expect(restarted.state.active?.summary).toContain('PARKED_REVIEW');
+    expect(f.calls.filter(c => c.log.includes('-build-review-'))).toHaveLength(1);
+  });
+  it.each(['base', 'config', 'clarification'])('retains checkpointed CHANGES across a changed review key (%s)', async change => {
+    const f = await fixture({ answers: {
+      'build-review': [...(change === 'clarification' ? ['Format error'] : []), changes, approve],
+      're-review': [approve, approve],
+    } });
+    await enqueue(f.queue);
+    await until(f.daemon, () => f.daemon.state.active?.stage === 'build-review');
+    const save = f.queue.save.bind(f.queue);
+    f.queue.save = async state => {
+      await save(state);
+      const attempt = state.active?.reviewProgress?.attempts.at(-1);
+      if ((attempt?.clarification ?? attempt?.original)?.outcome === 'CHANGES') throw new Error('Daemon stopping');
+    };
+    await expect(f.daemon.tick()).rejects.toThrow('Daemon stopping');
+    f.queue.save = save;
+    if (change === 'base') f.setMain('f'.repeat(40));
+    else {
+      f.daemonOptions.config = structuredClone(f.daemonOptions.config);
+      f.daemonOptions.config.models.astra63.note = 'updated config';
+    }
+    const restarted = new Daemon(f.daemonOptions);
+    await restarted.init();
+    await restarted.tick();
+    expect(restarted.state.active?.stage).toBe('review-fix');
+    expect(restarted.state.active?.run?.reviews).toHaveLength(1);
+    expect(restarted.state.active?.run?.reviews[0].blockers).toEqual(report(1).blockers);
+    await restarted.tick();
+    await restarted.tick();
+    expect(f.calls.find(c => c.log.includes('-review-fix-'))?.input?.text).toContain('exceeds cap');
+    expect(f.calls.find(c => c.log.includes('-re-review-'))?.input?.text).toContain('replay fixture 0');
+    expect(restarted.state.active?.stage).toBe('failed'); // Both approvals omitted the prior case.
+    expect(restarted.state.active?.summary).toContain('PARKED_REVIEW');
+    expect(f.calls.some(c => c.log.includes('check-lint'))).toBe(false);
+  });
   it.each(['design-review', 'build-review', 're-review'] as const)('exhausted %s ambiguity cannot reach checks, commit or publication', async stage => {
     const f = await fixture({ answers: { [stage]: Array.from({ length: 4 }, () => 'Inspection in progress') } });
     await enqueue(f.queue);
@@ -519,9 +623,8 @@ describe('durable review stage integration', () => {
     expect(f.daemon.state.active?.stage).toBe('failed');
     expect(f.daemon.state.active?.round).toBe(0);
     const clarifications = f.calls.filter(c => c.log.includes(`-${stage}-`) && c.log.includes('clarification'));
-    expect(clarifications.map(c => c.bin)).toEqual(['codex', 'codex']);
-    expect(clarifications[0].args).toContain('model_reasoning_effort=max');
-    expect(clarifications[1].args).toContain('model_reasoning_effort=xhigh');
+    expect(clarifications.map(c => c.bin)).toEqual(['codex']);
+    expect(clarifications[0].args).toContain('model_reasoning_effort=medium');
     for (const command of clarifications) expect(command.args).toContain('read-only');
     expect(f.calls.some(c => c.bin === 'gh' || c.args.includes('commit') || (c.bin === 'npm' && c.log.includes('check-')))).toBe(false);
   });
@@ -535,8 +638,8 @@ describe('durable review stage integration', () => {
     expect(f.calls.some(c => c.log.includes('-review-fix-'))).toBe(false);
   });
   it.each([false, true])('reuses completed review only with unchanged content (changed=%s)', async changed => {
-    const approval = { ...ok('VERDICT: APPROVE'), stdout: 'VERDICT: CHANGES' };
-    const f = await fixture({ answers: { 'build-review': changed ? [approval, 'VERDICT: CHANGES'] : [approval] } });
+    const approval = { ...ok(approve), stdout: 'VERDICT: CHANGES' };
+    const f = await fixture({ answers: { 'build-review': [approval], 're-review': [changes] } });
     await enqueue(f.queue);
     await until(f.daemon, () => f.daemon.state.active?.stage === 'build-review');
     const task = f.daemon.state.active!;
@@ -554,11 +657,18 @@ describe('durable review stage integration', () => {
     if (changed) await writeFile(join(task.worktree, 'file.ts'), 'Changed after review');
     f.queue.save = save;
     const restarted = new Daemon(f.daemonOptions); await restarted.init(); await restarted.tick();
+    expect(restarted.state.active?.run?.reviews).toHaveLength(1);
+    if (changed) {
+      expect(restarted.state.active?.stage).toBe('re-review');
+      expect(restarted.state.active?.run?.approval).toBeUndefined();
+      await restarted.tick();
+      expect(restarted.state.active?.run?.reviews).toHaveLength(2);
+      expect(restarted.state.active?.reviewProgress?.key).not.toBe(before.reviewProgress?.key);
+    }
     expect(restarted.state.active?.stage).toBe(changed ? 'review-fix' : 'validate');
-    expect(f.calls.filter(c => /-build-review-\d+-\d+-/.test(c.log))).toHaveLength(changed ? 2 : 1);
-    if (changed) expect(restarted.state.active?.reviewProgress?.key).not.toBe(before.reviewProgress?.key);
+    expect(f.calls.filter(c => /-(build-review|re-review)-\d+-\d+-/.test(c.log))).toHaveLength(changed ? 2 : 1);
   });
-  it('resumes consumed clarification after daemon restart with distinct logs and no extra same-model call', async () => {
+  it('parks an interrupted clarification after restart without seeking another approval', async () => {
     const f = await fixture({ answers: { 'build-review': ['Inspection in progress', 'VERDICT: APPROVE'] } });
     await enqueue(f.queue);
     await until(f.daemon, () => f.daemon.state.active?.stage === 'build-review');
@@ -573,15 +683,9 @@ describe('durable review stage integration', () => {
     await expect(f.daemon.tick()).rejects.toThrow('Daemon stopping');
     f.queue.save = save;
     const restarted = new Daemon(f.daemonOptions); await restarted.init(); await restarted.tick();
-    expect(restarted.state.active?.stage).toBe('validate');
-    const invocations = f.calls.filter(c => /-build-review-\d+-\d+-/.test(c.log));
-    expect(invocations).toHaveLength(2);
-    expect(invocations[0].bin).toBe('codex');
-    expect(invocations[0].args).toContain('gpt-6.3-astra');
-    expect(invocations[1].bin).toBe('codex');
-    expect(invocations[1].args).toContain('model_reasoning_effort=xhigh');
+    expect(restarted.state.active?.stage).toBe('failed');
+    expect(f.calls.filter(c => /-build-review-\d+-\d+-/.test(c.log))).toHaveLength(1);
     expect(restarted.state.active?.reviewProgress?.attempts[0].clarification?.outcome).toContain('consumed');
-    expect(new Set(invocations.map(c => c.log)).size).toBe(2);
   });
 });
 
@@ -601,7 +705,7 @@ describe('legacy archival compatibility', () => {
     f.task.branch = 'custom/branch';
     await f.queue.save(f.daemon.state);
     await expect(f.queue.finish(f.daemon.state)).rejects.toThrow('legacy task identity');
-    expect(await readFile(f.destination, 'utf8')).toBe('# Terminal task\nOriginal request');
+    expect(await readFile(f.destination, 'utf8')).toBe(ticket('AGMJ-05A', 'Terminal task'));
   });
 });
 
@@ -641,13 +745,483 @@ it.each(['large patch', 'missing summary'])('blocks API fallback approvals on in
   await until(f.daemon, () => f.daemon.state.active?.stage === 'build-review');
   // Exercise the evidence-only adapters explicitly. Both deployed choices can inspect the workspace.
   vi.spyOn(stages, 'chains', 'get').mockReturnValue({ ...stages.chains,
-    'build-review': [{ model: 'astra63', effort: 'max' }, { model: 'glm-review' }, { model: 'deepseek-flash', effort: 'high' }],
+    'build-review': [{ model: 'astra63', effort: 'medium' }, { model: 'glm-review' }, { model: 'deepseek-flash', effort: 'high' }],
   });
   if (reason === 'large patch') f.setDiff('한😀'.repeat(50000));
   else delete f.daemon.state.active!.outputs.build;
   await f.daemon.tick();
   expect(f.daemon.state.active).toMatchObject({ stage: 'failed', summary: expect.stringContaining('context_incomplete') });
   expect(f.daemon.state.active?.reviewProgress?.attempts.map(a => a.original.outcome))
-    .toEqual(['exit 1', 'context_incomplete', 'context_incomplete']);
+    .toEqual(['exit 1', 'context_incomplete']);
   expect(f.calls.some(c => c.log.includes('check-lint'))).toBe(false);
+});
+
+describe('r2 decisions, budget and publication', () => {
+  const min = 60_000;
+  const modelCalls = (calls: Command[], stage: Stage) => calls.filter(c => new RegExp(`-${stage}-\\d+-\\d+-`).test(c.log));
+  const suggestions = Array.from({ length: 6 }, (_, index) =>
+    ({ id: 'F' + index, location: 'file.ts:5', impact: 'style', next: 'private optional polish ' + index }));
+
+  it('01/11 approves three MUSTs with six private follow-ups and merges the UI ticket once', async () => {
+    const response = reply({ ...report(), followups: suggestions });
+    const f = await fixture({ answers: { 'design-review': [response], 'build-review': [response] } });
+    await enqueue(f.queue);
+    await until(f.daemon, () => f.daemon.state.active?.stage === 'done');
+    const task = f.daemon.state.active!;
+    const path = join(f.queue.root, 'followups', task.id + '.json');
+    expect(JSON.parse(await readFile(path, 'utf8'))).toEqual(suggestions);
+    expect((await lstat(path)).mode & 0o777).toBe(0o600);
+    expect(await readdir(join(f.queue.root, 'inbox'))).toEqual([]);
+    expect(await readFile(join(f.queue.root, 'logs', task.id, 'pr-body.md'), 'utf8')).not.toContain('private optional');
+    expect(task.run?.checks.map(c => c.label)).toEqual(['lint', 'typecheck', 'test', 'build']);
+    expect(f.calls.filter(c => c.args[1] === 'merge')).toHaveLength(1);
+    expect((await f.queue.load()).merged?.['AGMJ-05A']).toMatchObject({ state: 'MERGED', head: task.commit, tree: task.validatedTree });
+  });
+
+  it('02/04 treats a P2 budget overrun as blocking, ignores line 429 and excludes suggestions from fixes', async () => {
+    const f = await fixture({ answers: { 'build-review': [{ ...ok(reply({ ...report(1), followups: suggestions })),
+      stderr: '429: const limit = 3;\nHTTP 429 in quoted tools' }] } });
+    await enqueue(f.queue);
+    await until(f.daemon, () => f.daemon.state.active?.stage === 're-review');
+    expect(modelCalls(f.calls, 'build-review')).toHaveLength(1);
+    const fix = modelCalls(f.calls, 'review-fix')[0].input!.text;
+    expect(fix).toContain('exceeds cap');
+    expect(fix).not.toContain('private optional');
+  });
+
+  it.each(['incomplete', 'contradiction', 'one line', 'duplicate JSON', 'wrong version', 'missing MUST', 'unknown', 'extra key'])(
+    '03 parks %s after one full correction, without a fix or alternate approval', async kind => {
+      const invalid = {
+        incomplete: reply({ ...report(), complete: false }), contradiction: changes.replace('CHANGES', 'APPROVE'),
+        'one line': 'VERDICT: APPROVE', 'duplicate JSON': approve + '\n' + approve,
+        'wrong version': approve.replace('fixture', 'other'), 'missing MUST': reply({ ...report(), must: report().must.slice(1) }),
+        unknown: approve.replace('PASS', 'UNKNOWN'), 'extra key': approve.replace('"complete":true', '"complete":false,"complete":true'),
+      }[kind]!;
+      const f = await fixture({ answers: { 'build-review': [invalid, invalid, approve] } });
+      await enqueue(f.queue);
+      await until(f.daemon, () => f.daemon.state.active?.stage === 'failed');
+      expect(f.daemon.state.active?.summary).toContain('PARKED_REVIEW');
+      expect(modelCalls(f.calls, 'build-review')).toHaveLength(2);
+      expect(modelCalls(f.calls, 'review-fix')).toHaveLength(0);
+      expect(f.calls.some(c => c.bin === 'gh')).toBe(false);
+    });
+
+  it('05 persists progress across restarts and allows only four fixes and five build decisions', async () => {
+    const f = await fixture({ answers: { 'build-review': [reply(report(4))],
+      're-review': [3, 2, 1, 0].map(n => reply(report(n, n + 1))) } });
+    await enqueue(f.queue);
+    let daemon = f.daemon;
+    for (let n = 1; n <= 4; n++) {
+      await until(daemon, () => daemon.state.active?.stage === 'review-fix' && daemon.state.active.round === n);
+      daemon = new Daemon(f.daemonOptions); await daemon.init();
+      expect(daemon.state.active?.run?.reviews).toHaveLength(n);
+    }
+    await until(daemon, () => daemon.state.active?.stage === 'done');
+    expect(modelCalls(f.calls, 'review-fix')).toHaveLength(4);
+    expect(daemon.state.active?.run?.fixes?.map(fix => fix.round)).toEqual([1, 2, 3, 4]);
+    expect(daemon.state.active?.run?.reviews).toHaveLength(5);
+    expect(daemon.state.active?.run?.calls).toBe(12);
+  });
+
+  it.each(['new root', 'design', 'no reduction', 'limit'])('06 stops on %s and preserves evidence', async reason => {
+    const last = report(2, 3);
+    if (reason === 'new root') last.blockers.push({ ...report(1).blockers[0], id: 'new', severity: 'P1' });
+    if (reason === 'design') last.designChange = true;
+    const reviews = reason === 'limit' ? [4, 3, 2, 1].map(n => reply(report(n, n + 1))) :
+      [reply(report(3, 4)), reply(reason === 'no reduction' ? report(3, 3) : last)];
+    const f = await fixture({ answers: { 'build-review': [reply(report(reason === 'limit' ? 5 : 4))], 're-review': reviews } });
+    await enqueue(f.queue);
+    await until(f.daemon, () => f.daemon.state.active?.stage === 'failed');
+    const task = f.daemon.state.active!;
+    expect(task.summary).toContain(reason === 'limit' ? 'PARKED_LIMIT' : 'PARKED_SPLIT');
+    expect(task.round).toBe(reason === 'limit' ? 4 : 2);
+    await f.daemon.tick();
+    expect(await readFile(join(f.queue.root, 'parked', task.id + '.json'), 'utf8')).toContain('exceeds cap');
+    expect(f.calls.some(c => c.args[0] === 'push')).toBe(false);
+  });
+
+  it('08 parks the exact interrupted edit checkpoint before starting another model', async () => {
+    const f = await fixture();
+    await enqueue(f.queue);
+    await until(f.daemon, () => f.daemon.state.active?.stage === 'build');
+    const task = f.daemon.state.active!;
+    const execute = f.daemon.options.execute;
+    // The runner can be interrupted between writing the code and returning a response.
+    f.daemonOptions.execute = async command => {
+      if (command.log.includes('-build-0-')) {
+        await writeFile(join(task.worktree, 'file.ts'), 'partial implementation');
+        throw new Error('Daemon stopping');
+      }
+      return execute(command);
+    };
+    await expect(f.daemon.tick()).rejects.toThrow('Daemon stopping');
+    expect((await f.queue.load()).active?.run?.writing).toBe('build');
+    f.daemonOptions.execute = execute;
+    const restarted = new Daemon(f.daemonOptions);
+    await restarted.init();
+    expect(restarted.state.active).toBeUndefined();
+    expect(await readFile(join(task.worktree, 'file.ts'), 'utf8')).toBe('partial implementation');
+    const record = JSON.parse(await readFile(join(f.queue.root, 'parked', task.id + '.json'), 'utf8'));
+    expect(record.summary).toContain('interrupted model write');
+    expect(record.run.calls).toBe(3);
+    expect(f.calls.some(c => c.args[1] === 'remove')).toBe(false);
+  });
+
+  it('counts startup parking toward --once even with another eligible ticket', async () => {
+    const f = await fixture();
+    await enqueue(f.queue);
+    await enqueue(f.queue, ticket('AGMJ-01A'), '002.md');
+    await until(f.daemon, () => f.daemon.state.active?.stage === 'build');
+    const task = f.daemon.state.active!;
+    task.run!.writing = 'build';
+    await f.queue.save(f.daemon.state);
+    const once = new Daemon({ ...f.daemonOptions, once: true });
+    await once.init();
+    expect(once.state.active).toBeUndefined();
+    expect(await readdir(join(f.queue.root, 'parked'))).toEqual([task.id + '.json']);
+    expect(await once.tick()).toBeGreaterThan(0);
+    expect(once.state.active).toBeUndefined();
+    expect(await readdir(join(f.queue.root, 'inbox'))).toEqual(['002.md']);
+    const next = new Daemon({ ...f.daemonOptions, once: true });
+    await next.init();
+    await next.tick();
+    expect(next.state.active?.title).toContain('AGMJ-01A');
+  });
+
+  it('stops --once after one normal automatic merge and leaves the newly eligible ticket in place', async () => {
+    const f = await fixture();
+    await enqueue(f.queue);
+    await enqueue(f.queue, ticket('AGMJ-05B'), '002.md');
+    const once = new Daemon({ ...f.daemonOptions, once: true });
+    await once.init();
+    await until(once, () => once.state.mergedPrs === 1);
+    await once.tick();
+    expect(await once.tick()).toBeGreaterThan(0);
+    expect(once.state.active).toBeUndefined();
+    expect(await readdir(join(f.queue.root, 'inbox'))).toEqual(['002.md']);
+    expect(f.calls.filter(c => c.args[1] === 'merge')).toHaveLength(1);
+  });
+
+  it.each([44, 45])('07 requires 45 minutes for a new fix, with %i remaining', async remaining => {
+    let now = 0;
+    const f = await fixture({ now: () => now, answers: { 'build-review': [changes] } });
+    await enqueue(f.queue);
+    await until(f.daemon, () => f.daemon.state.active?.stage === 'build-review');
+    now = (120 - remaining) * min;
+    await f.daemon.tick(); await f.daemon.tick();
+    const fixes = modelCalls(f.calls, 'review-fix');
+    expect(fixes).toHaveLength(remaining === 45 ? 1 : 0);
+    if (remaining === 45) expect(fixes[0].timeoutMs).toBe(25 * min);
+    else expect(f.daemon.state.active).toBeUndefined();
+  });
+
+  it.each([90, 100, 120])('07 persists clock, warns and reserves publication time at %i active minutes', async minutes => {
+    let now = 0;
+    const f = await fixture({ now: () => now });
+    await enqueue(f.queue);
+    await until(f.daemon, () => f.daemon.state.active?.stage === 'design');
+    now = minutes * min;
+    const restarted = new Daemon(f.daemonOptions); await restarted.init(); await restarted.tick();
+    expect((await f.queue.load()).active?.run?.warnedAt).toBe(now);
+    const calls = modelCalls(f.calls, 'design');
+    expect(calls).toHaveLength(minutes === 90 ? 1 : 0);
+    if (minutes === 90) expect(calls[0].timeoutMs).toBe(10 * min);
+    else expect(restarted.state.active?.summary).toContain('PARKED_TIMEOUT');
+  });
+
+  it('07 charges quota wait to elapsed time only and never resets the 180 minute deadline', async () => {
+    let now = 0;
+    const denied = { code: 1, output: '', stderr: 'quota resets in 2 hours', answer: '' };
+    const f = await fixture({ now: () => now, answers: { design: [denied, denied, denied, denied, 'design'] } });
+    await enqueue(f.queue);
+    await until(f.daemon, () => !!f.daemon.state.active?.wakeAt);
+    now = 130 * min;
+    const restarted = new Daemon(f.daemonOptions); await restarted.init(); await restarted.tick();
+    expect(restarted.state.active?.run?.quotaMs).toBe(120 * min);
+    expect(modelCalls(f.calls, 'design').at(-1)?.timeoutMs).toBe(30 * min);
+    now = 180 * min;
+    const again = new Daemon(f.daemonOptions); await again.init(); await again.tick();
+    expect(again.state.active?.summary).toContain('PARKED_TIMEOUT');
+    expect(modelCalls(f.calls, 'design-review')).toEqual([]);
+  });
+
+  it('resumes when the first quota reset passes during the remaining fallback calls', async () => {
+    let now = 0;
+    const quota = (seconds: number) => ({ code: 1, output: '', stderr: 'quota resets in ' + seconds + ' seconds', answer: '' });
+    const f = await fixture({ now: () => now, answers: { design: [quota(1), quota(60), quota(60), quota(60), 'design'] } });
+    const execute = f.daemonOptions.execute;
+    f.daemonOptions.execute = command => {
+      if (command.log.includes('-design-0-')) now += 1000;
+      return execute(command);
+    };
+    await enqueue(f.queue);
+    await until(f.daemon, () => !!f.daemon.state.active?.wakeAt);
+    expect(modelCalls(f.calls, 'design')).toHaveLength(4);
+    const restarted = new Daemon(f.daemonOptions);
+    await restarted.init();
+    await restarted.tick();
+    expect(restarted.state.active?.stage).toBe('design-review');
+    expect(restarted.state.active?.run?.quotaMs).toBe(0);
+    expect(restarted.state.active?.run?.waitSince).toBeUndefined();
+    expect(restarted.state.active?.wakeAt).toBeUndefined();
+    expect(modelCalls(f.calls, 'design')).toHaveLength(5);
+  });
+  it('still rejects a clock rollback into active work before the quota wait', async () => {
+    let now = 0;
+    const quota = { code: 1, output: '', stderr: 'quota resets in 2 minutes', answer: '' };
+    const f = await fixture({ now: () => now, answers: { design: Array(4).fill(quota) } });
+    await enqueue(f.queue);
+    await until(f.daemon, () => f.daemon.state.active?.stage === 'design');
+    now = 2 * min;
+    await f.daemon.tick();
+    now = min;
+    await f.daemon.tick();
+    expect(f.daemon.state.active?.summary).toContain('PARKED_TIME: invalid ticket clock');
+    expect(f.daemon.state.active?.run?.quotaMs).toBe(0);
+  });
+
+  it.each(['publish', 'merge'])('07 issues no new %s after deadline', async stage => {
+    let now = 0;
+    const f = await fixture({ now: () => now });
+    await enqueue(f.queue);
+    await until(f.daemon, () => f.daemon.state.active?.stage === stage);
+    const count = f.calls.length;
+    now = 120 * min;
+    await f.daemon.tick();
+    expect(f.daemon.state.active?.summary).toContain('PARKED_TIMEOUT');
+    expect(f.calls.slice(count).filter(c => c.args.includes('push') || c.args.includes('merge') || c.args.includes('create'))).toEqual([]);
+  });
+
+  it.each(['third fix', 'approval'])('rejects deletion presented as verified progress toward %s', async target => {
+    const remaining = target === 'third fix' ? 1 : 0;
+    const broken = report(remaining, 2);
+    broken.prior[0].evidence = 'Deleted the reproduction checks instead of resolving them.';
+    const deleted = reply(broken).replace(JSON.stringify(broken.prior[0].fixed), JSON.stringify(remaining ? ['C1'] : ['C0', 'C1']));
+    const f = await fixture({ answers: {
+      'build-review': [reply(report(3))], 're-review': [reply(report(2, 3)), deleted, deleted],
+    } });
+    await enqueue(f.queue);
+    await until(f.daemon, () => f.daemon.state.active?.stage === 're-review' && f.daemon.state.active.round === 2);
+    await f.daemon.tick();
+    expect(f.daemon.state.active?.stage).toBe('failed');
+    expect(f.daemon.state.active?.summary).toContain('PARKED_REVIEW');
+    expect(f.daemon.state.active?.run?.reviews).toHaveLength(2);
+    expect(modelCalls(f.calls, 'review-fix')).toHaveLength(2);
+  });
+
+  it.each(['missing prior', 'deleted', 'renamed', 'method', 'empty proof', 'missing check evidence',
+    'different fixed method', 'renamed fixed check', 'duplicate proof', 'unverified result'])('03/12 rejects %s on re-review', async reason => {
+    const broken = report(1, 2);
+    const fixed = broken.prior[0].fixed[0];
+    if (reason === 'missing check evidence') fixed.evidence = ' ';
+    if (reason === 'different fixed method') fixed.method = 'an easier check';
+    if (reason === 'renamed fixed check') fixed.id = 'replacement';
+    if (reason === 'duplicate proof') broken.prior[0].fixed.push(fixed);
+    if (reason === 'unverified result') Object.assign(fixed, { result: 'DELETED' });
+    if (reason === 'missing prior') broken.prior = [];
+    if (reason === 'deleted') broken.prior[0].fixed = [];
+    if (reason === 'renamed') broken.blockers[0].check[0].id = 'other';
+    if (reason === 'method') broken.blockers[0].check[0].method = 'easier';
+    if (reason === 'empty proof') broken.prior[0].evidence = ' ';
+    const f = await fixture({ answers: { 'build-review': [reply(report(2))], 're-review': [reply(broken), reply(broken)] } });
+    await enqueue(f.queue);
+    await until(f.daemon, () => f.daemon.state.active?.stage === 'failed');
+    expect(f.daemon.state.active?.summary).toContain('PARKED_REVIEW');
+    expect(f.daemon.state.active?.round).toBe(1);
+  });
+
+  it('13 requires approval of the revised design before coding', async () => {
+    const f = await fixture({ answers: { 'design-review': [changes, reply(report(1, 1))] } });
+    await enqueue(f.queue);
+    await until(f.daemon, () => f.daemon.state.active?.stage === 'failed');
+    expect(modelCalls(f.calls, 'design-revise')).toHaveLength(1);
+    expect(modelCalls(f.calls, 'design-review')).toHaveLength(2);
+    expect(modelCalls(f.calls, 'build')).toHaveLength(0);
+  });
+});
+
+describe('r2 prerequisites and automatic verification (09, 10, 11, 14)', () => {
+  const proof = (id: string) => ({
+    policy: 'agmj-r2' as const, ticket: id, state: 'MERGED' as const, base: 'main' as const,
+    baseOid: 'a'.repeat(40), commit: 'c'.repeat(40), tree: 'b'.repeat(40), head: 'c'.repeat(40),
+    mergeCommit: 'e'.repeat(40), review: 'd'.repeat(64), pr: 'https://github.com/SUNBURN-Golden/geunbon-baby/pull/1',
+  });
+  it('skips unknown and legacy IDs, duplicates, audit proposals and unsatisfied dependencies', async () => {
+    const { queue, daemon } = await fixture();
+    const held = ['original', 'AGMJ-01', 'AGMJ-02', 'AGMJ-03', 'AGMJ-04', 'AGMJ-05', 'AGMJ-06',
+      'AGMJ-05AA', 'AGMJ-01A][AGMJ-02', 'AGMJ-06A', 'AGMJ-04A'];
+    for (const [i, id] of held.entries()) await enqueue(queue, ticket(id), i + '.md');
+    await enqueue(queue, '# Unregistered fix\nfix', 'audit-000010-fix-01.md');
+    await enqueue(queue, '# [AGMJ-05A] without IDs\nno MUSTs', 'no-must.md');
+    await enqueue(queue, '- M1 No title', '[AGMJ-05A] title.md');
+    await enqueue(queue, ticket('AGMJ-05A'), 'zz.md');
+    await daemon.tick();
+    expect(daemon.state.active?.title).toContain('[AGMJ-05A]');
+    expect(Object.keys(daemon.state.held!)).toHaveLength(held.length + 3);
+    expect(Object.keys(dependencies)).toHaveLength(21);
+  });
+  it.each(['AGMJ-04A', 'AGMJ-06A'])('requires every merge, including correct PR head, before %s', async id => {
+    const { queue, daemon } = await fixture();
+    await enqueue(queue, ticket(id));
+    const state = daemon.state;
+    const deps = dependencies[id];
+    state.merged = Object.fromEntries(deps.map(dep => [dep, proof(dep)]));
+    for (const dep of deps) {
+      delete state.merged[dep];
+      await writeFile(join(queue.root, 'done', dep + '.summary.md'), 'done');
+      expect(await queue.claim(state)).toBeUndefined();
+      state.merged[dep] = { ...proof(dep), head: '9'.repeat(40) };
+      expect(await queue.claim(state)).toBeUndefined();
+      state.merged[dep] = proof(dep);
+    }
+    expect((await queue.claim(state))?.title).toContain(id);
+  });
+  it('auto-merges approved price, expiry, budget and receipt work once despite lost responses', async () => {
+    const f = await fixture({ lostResponse: true });
+    f.daemon.state.merged = { 'AGMJ-01A': proof('AGMJ-01A') };
+    await enqueue(f.queue, ticket('AGMJ-02A', '가격 마감 승인 인증 예산 영수증 마이그레이션 배포 병합 정책'));
+    await until(f.daemon, () => f.daemon.state.active?.stage === 'done');
+    expect(f.daemon.state.active?.run?.checks).toHaveLength(4);
+    for (const op of ['push', 'create', 'merge']) expect(f.calls.filter(c => c.args.includes(op))).toHaveLength(1);
+    expect(f.daemon.state.merged?.['AGMJ-02A']?.state).toBe('MERGED');
+  });
+  it.each(['foreignPr', 'mergedParent', 'mergedTree'])('withholds prerequisite proof on mismatched %s', async kind => {
+    const f = await fixture({ [kind]: kind === 'foreignPr' ? true : '0'.repeat(40) });
+    await enqueue(f.queue);
+    await until(f.daemon, () => f.daemon.state.active?.stage === 'failed');
+    expect(f.daemon.state.active?.summary).toMatch(/Unexpected PR|differs from approval/);
+    expect(f.daemon.state.mergedPrs).toBe(0);
+    expect(f.daemon.state.merged).toBeUndefined();
+    expect(f.calls.filter(c => c.args[1] === 'merge')).toHaveLength(kind === 'foreignPr' ? 0 : 1);
+  });
+  it('recovers a confirmed merge when saving the terminal checkpoint was interrupted', async () => {
+    const f = await fixture();
+    await enqueue(f.queue);
+    await until(f.daemon, () => f.daemon.state.active?.stage === 'merge');
+    const save = f.queue.save.bind(f.queue);
+    f.queue.save = async state => {
+      if (state.active?.stage === 'done') throw new Error('disk full');
+      await save(state);
+    };
+    await expect(f.daemon.tick()).rejects.toThrow('disk full');
+    f.queue.save = save;
+    expect((await f.queue.load()).active?.stage).toBe('merge');
+    const restarted = new Daemon(f.daemonOptions);
+    await restarted.init(); await restarted.tick();
+    expect(restarted.state.mergedPrs).toBe(1);
+    expect(f.calls.filter(c => c.args[1] === 'merge')).toHaveLength(1);
+  });
+  it.each([
+    ['merge', 120, 0], ['merge', 180, 90], ['publish', 180, 90],
+  ] as const)('reconciles an already merged PR from %s at minute %i without new writes', async (stage, minutes, quota) => {
+    let now = 0;
+    const f = await fixture({ now: () => now });
+    await enqueue(f.queue);
+    await enqueue(f.queue, ticket('AGMJ-05B'), '002.md');
+    await until(f.daemon, () => f.daemon.state.active?.stage === 'publish');
+    const beforePublish = await f.queue.load();
+    await f.daemon.tick();
+    f.setMerged();
+    const saved = stage === 'publish' ? beforePublish : await f.queue.load();
+    saved.active!.run!.quotaMs = quota * 60_000;
+    await f.queue.save(saved);
+    const start = f.calls.length;
+    now = minutes * 60_000;
+    const restarted = new Daemon(f.daemonOptions);
+    await restarted.init();
+    await restarted.tick();
+    expect(f.calls.slice(start).filter(c => c.bin === 'gh').map(c => c.args[1])).toEqual(['list']);
+    expect(f.calls.slice(start).some(c => c.args.includes('push') || c.input || c.bin === 'npm')).toBe(false);
+    expect(restarted.state.active?.stage).toBe('done');
+    expect(restarted.state.merged?.['AGMJ-05A']).toMatchObject({ state: 'MERGED', head: saved.active!.commit });
+    const again = new Daemon(f.daemonOptions);
+    await again.init();
+    await again.tick();
+    expect(again.state.mergedPrs).toBe(1);
+    expect(await f.queue.scan(again.state)).toBe('002.md');
+  });
+  it.each([true, false])('checks the actual squash tree when a merge crosses the deadline (matches=%s)', async matches => {
+    let now = 0;
+    const f = await fixture({ now: () => now, lostResponse: true, mergedTree: matches ? undefined : '0'.repeat(40) });
+    await enqueue(f.queue);
+    await until(f.daemon, () => f.daemon.state.active?.stage === 'merge');
+    const execute = f.daemonOptions.execute;
+    now = 120 * 60_000 - 100;
+    f.daemonOptions.execute = command => {
+      if (command.bin === 'gh' && command.args[1] === 'merge') {
+        expect(command.timeoutMs).toBe(100);
+        now += 100;
+      }
+      return execute(command);
+    };
+    await f.daemon.tick();
+    expect(f.calls.filter(c => c.args[1] === 'merge')).toHaveLength(1);
+    expect(f.daemon.state.active?.stage).toBe(matches ? 'done' : 'failed');
+    expect(f.daemon.state.mergedPrs).toBe(matches ? 1 : 0);
+    if (!matches) {
+      expect(f.daemon.state.active?.summary).toContain('differs from approval');
+      expect(f.daemon.state.merged).toBeUndefined();
+    }
+  });
+  it('retries a read that timed out at the deadline without repeating the remote write', async () => {
+    let now = 0;
+    const f = await fixture({ now: () => now });
+    await enqueue(f.queue);
+    await until(f.daemon, () => f.daemon.state.active?.stage === 'merge');
+    f.setMerged();
+    const execute = f.daemonOptions.execute;
+    const lookups: number[] = [];
+    now = 120 * 60_000 - 200;
+    f.daemonOptions.execute = command => {
+      if (command.bin === 'gh' && command.args[1] === 'list') {
+        lookups.push(command.timeoutMs!);
+        if (lookups.length === 1) {
+          now += 200;
+          return Promise.resolve({ ...ok(), code: 124 });
+        }
+      }
+      return execute(command);
+    };
+    await f.daemon.tick();
+    expect(lookups).toEqual([200, 45 * 60_000]);
+    expect(f.daemon.state.mergedPrs).toBe(1);
+    expect(f.calls.some(c => c.args[1] === 'merge')).toBe(false);
+  });
+  it.each(['base', 'files', 'PR head', 'during checks'])('automatically repeats review and validation on changes to %s', async change => {
+    const f = await fixture({ editDuringCheck: change === 'during checks' });
+    await enqueue(f.queue, ticket('AGMJ-01A', '공구가 검증'));
+    await until(f.daemon, () => f.daemon.state.active?.stage === (change === 'PR head' ? 'merge' :
+      change === 'during checks' ? 'validate' : 'publish'));
+    const task = f.daemon.state.active!;
+    const oldKey = task.run?.approval?.key;
+    if (change === 'base') f.setMain('f'.repeat(40));
+    if (change === 'files') await writeFile(join(task.worktree, 'file.ts'), 'new code');
+    if (change === 'PR head') f.setRemote('d'.repeat(40));
+    const start = f.calls.length;
+    await f.daemon.tick();
+    expect(task.stage).toBe('re-review');
+    expect(task.run?.approval).toBeUndefined();
+    expect(task.validatedTree).toBeUndefined();
+    expect(f.calls.slice(start).some(c => c.args[0] === 'push' || c.args[1] === 'merge')).toBe(false);
+    await until(f.daemon, () => task.stage === 'done');
+    expect(task.run?.approval?.key).not.toBe(oldKey);
+    expect(task.run?.checks.length).toBe(change === 'during checks' ? 7 : 8);
+    if (change === 'files' || change === 'during checks') {
+      const prompt = f.calls.find(c => c.log.includes('-re-review-'))?.input?.text;
+      expect(prompt).toMatch(/Changed paths since the previous decision.*"file.ts"/);
+      expect(prompt).toContain('Tracked diff against origin/main');
+    }
+    expect(f.calls.filter(c => c.args[1] === 'merge')).toHaveLength(1);
+  });
+  it('looks up a previously pushed commit and PR before attempting an external write', async () => {
+    const f = await fixture();
+    await enqueue(f.queue);
+    await until(f.daemon, () => f.daemon.state.active?.stage === 'publish');
+    const saved = await f.queue.load();
+    await f.daemon.tick();
+    await f.queue.save(saved); // lost the local checkpoint after PR creation
+    const restarted = new Daemon(f.daemonOptions); await restarted.init();
+    await until(restarted, () => restarted.state.active?.stage === 'done');
+    for (const op of ['push', 'create', 'merge']) expect(f.calls.filter(c => c.args.includes(op))).toHaveLength(1);
+  });
 });
