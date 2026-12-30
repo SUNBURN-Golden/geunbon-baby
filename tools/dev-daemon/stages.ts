@@ -1,8 +1,8 @@
 import type { Choice, Stage } from './types';
 
-const design: Choice[] = [{ model: 'astra63', effort: 'medium' }, { model: 'astra6', effort: 'medium' }, { model: 'astra63', effort: 'medium' }, { model: 'swe2' }];
-const build: Choice[] = [{ model: 'astra63', effort: 'medium' }, { model: 'sol61', effort: 'high' }, { model: 'astra63', effort: 'medium' }, { model: 'swe2' }];
-const review: Choice[] = [{ model: 'astra63', effort: 'medium' }, { model: 'astra63', effort: 'medium' }];
+const design: Choice[] = [{ model: 'astra63', effort: 'low' }, { model: 'astra6', effort: 'low' }, { model: 'astra63', effort: 'low' }, { model: 'swe2' }];
+const build: Choice[] = [{ model: 'astra63', effort: 'low' }, { model: 'sol61', effort: 'high' }, { model: 'astra63', effort: 'low' }, { model: 'swe2' }];
+const review: Choice[] = [{ model: 'astra63', effort: 'low' }, { model: 'astra63', effort: 'low' }];
 export const chains: Partial<Record<Stage, Choice[]>> = {
   design,
   'design-review': review,

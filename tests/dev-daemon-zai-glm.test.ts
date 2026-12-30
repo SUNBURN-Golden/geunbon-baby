@@ -105,7 +105,7 @@ it('uses the evidence for GLM after Codex fails and records approval without cal
     return { code: 1, answer: '', output: '', stderr: 'permission denied' };
   });
   const result = await fallback({
-    config: models, choices: [{ model: 'astra63', effort: 'medium' }, { model: 'glm-review' }], prompt: 'Generic prompt', cwd: dir,
+    config: models, choices: [{ model: 'astra63', effort: 'low' }, { model: 'glm-review' }], prompt: 'Generic prompt', cwd: dir,
     logPath: () => log, readOnly: true, execute, review: { scope, evidence, progress, save: async () => {} },
   });
   expect(execute.mock.calls.map(([cmd]) => cmd.bin)).toEqual(['codex', 'zai-api']);

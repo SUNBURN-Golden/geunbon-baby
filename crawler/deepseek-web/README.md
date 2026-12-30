@@ -16,12 +16,12 @@
 
 | 환경 변수 | 기본값 | 적용 범위 |
 | --- | --- | --- |
-| `EXTRACTION_PROVIDER` | `codex` | `gpt-6.3-astra`의 추출 추론 수준은 `medium`로 고정합니다. 기존 `auto`와 `deepseek`도 같은 CLI를 사용합니다. |
-| `VERIFICATION_PROVIDER_CHAIN` | `qwen,codex` | 모두 Astra `medium`을 사용합니다. `deepseek`과 `codex`는 같은 항목으로 처리하며, 첫 시도가 불가능하면 다음 항목에서 새 세션을 엽니다. |
-| `VERIFICATION_CODEX_REASONING_EFFORT` | `medium` | 기존 설정값의 유효성만 확인합니다. 각 항목의 추론 수준은 고정입니다. |
+| `EXTRACTION_PROVIDER` | `codex` | `gpt-6.3-astra`의 추출 추론 수준은 `low`로 고정합니다. 기존 `auto`와 `deepseek`도 같은 CLI를 사용합니다. |
+| `VERIFICATION_PROVIDER_CHAIN` | `qwen,codex` | 모두 Astra `low`을 사용합니다. `deepseek`과 `codex`는 같은 항목으로 처리하며, 첫 시도가 불가능하면 다음 항목에서 새 세션을 엽니다. |
+| `VERIFICATION_CODEX_REASONING_EFFORT` | `low` | 기존 설정값의 유효성만 확인합니다. 각 항목의 추론 수준은 고정입니다. |
 | `CODEX_OFFER_BINARY` | PATH의 `codex` | 모든 수집기 Codex 호출에 적용합니다. Linux 실행 계정에 인증이 필요합니다. |
 
-- 별도 가격 판독과 판매자 이력도 두 개의 독립된 `medium` 세션에서 확인합니다. `QWEN_MODEL`, `QWEN_OFFER_ENDPOINT`, `QWEN_API_KEY`는 사용하지 않습니다.
+- 별도 가격 판독과 판매자 이력도 두 개의 독립된 `low` 세션에서 확인합니다. `QWEN_MODEL`, `QWEN_OFFER_ENDPOINT`, `QWEN_API_KEY`는 사용하지 않습니다.
 - `DEEPSEEK_API_KEY`와 `DEEPSEEK_OFFER_ENDPOINT`는 사용하지 않습니다. `DEEPSEEK_MODEL`은 생략할 수 있으며 `flash`, `deepseek-flash`, `astra63`, `gpt-6.3-astra`는 모두 Astra로 연결합니다.
 - Codex는 검색과 셸을 끄고 읽기 전용으로 실행합니다. 공구 데몬은 Codex 호출을 직렬화하며 호출당 10분이 지나거나 작업이 취소되면 자식 프로세스를 종료합니다.
 - 해당 사이클에서 사용 불가로 확인된 검증기는 다음 상품에서 건너뜁니다. 단, 사용할 수 있는 검증기가 하나도 남지 않으면 `codex_exit`로 종료된 검증기는 같은 사이클에서도 다음 상품에 다시 시도합니다. `fallback_reason`에 사유를, `provider`에 모델 ID를, `reasoning_effort`에 추론 수준을 기록합니다. 원문별 판독 근거에도 모델과 추론 수준이 남습니다. 모델 ID만 담은 이전 근거는 원래 형식으로 읽습니다.
@@ -224,7 +224,7 @@ Safe validators are transmitted unchanged only for a reusable result and its exa
 
 ### Model profile migration and stable prefix
 
-The legacy web runner uses the `astra63` profile in `config.json` with `gpt-6.3-astra`, `medium` and an 8,192-token completion limit. An unsupported `DEEPSEEK_MODEL` value such as `deepseek-chat` fails before any request. The cache contract includes the provider, profile, effort and JSON schema. Changing the reader invalidates cached extractions without deleting review history.
+The legacy web runner uses the `astra63` profile in `config.json` with `gpt-6.3-astra`, `low` and an 8,192-token completion limit. An unsupported `DEEPSEEK_MODEL` value such as `deepseek-chat` fails before any request. The cache contract includes the provider, profile, effort and JSON schema. Changing the reader invalidates cached extractions without deleting review history.
 
 Each request contains the system instructions, schema rules, canonical URL and the filtered text in `untrusted_source_data`. The local result cache prevents repeat calls after a valid result has been acknowledged. The legacy `deepseek_*` accounting fields stay readable across restarts.
 
@@ -330,7 +330,7 @@ owns execution of these suites and repository validation/build checks.
 
 ## Verified deal prices
 
-With `DEAL_PRICE_VERIFICATION=1`, the legacy web runner verifies prices alongside metadata delivery. It captures the product region once, filters it for privacy, then sends the same bounded text independently to two separate Codex `gpt-6.3-astra` sessions at `medium` effort. Price, deadline precision, and configuration must be present in the corresponding labeled source spans. The regular list price requires a separate authorized product page and two independent readings of that page. Usage settlement covers every attempted completion, including unusable output after a successful response. The workflow retains fixed outcomes and filtered evidence.
+With `DEAL_PRICE_VERIFICATION=1`, the legacy web runner verifies prices alongside metadata delivery. It captures the product region once, filters it for privacy, then sends the same bounded text independently to two separate Codex `gpt-6.3-astra` sessions at `low` effort. Price, deadline precision, and configuration must be present in the corresponding labeled source spans. The regular list price requires a separate authorized product page and two independent readings of that page. Usage settlement covers every attempted completion, including unusable output after a successful response. The workflow retains fixed outcomes and filtered evidence.
 
 An official comparison requires one matching `price_variants` entry for an enabled product page. Each entry has a variant ID, catalog ID, exact configuration and optional source-visible SKUs. The catalog supplies brand and model aliases. Selected option rows and product headings must support the configuration and the whole-item price. Match the actual product path against the manufacturer/importer registry rules and approve the `official_msrp` field for that scope and expiry. The configured standalone beech and oak Tripp Trapp variants require current registry approval before use. Authorization is checked before every comparison fetch and every redirected request. Cache reuse requires a current authorized fetch and matching approval, verifier, model IDs, reasoning efforts, and source URLs and hashes.
 

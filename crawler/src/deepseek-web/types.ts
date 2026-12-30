@@ -1,3 +1,5 @@
+import type { PriceReader, StoredReader } from '../../../shared/deal-price-evidence';
+
 export const UNKNOWN = '정보 없음' as const;
 
 export const BUNDLE_ITEMS_VERSION = 'bundle-items@1' as const;
@@ -275,7 +277,7 @@ export type RunReport = {
   run_id: string;
   at: string;
   model: string;
-  reasoning_effort?: 'medium' | 'xhigh';
+  reasoning_effort?: StoredReader['reasoning_effort'];
   mode: 'once' | 'dry_run' | 'daemon_tick';
   cycle_token_spent: number;
   cycle_requests_spent: number;
@@ -300,7 +302,7 @@ export type RunReport = {
   pid: number;
 };
 
-export type ModelProfile = { id: string; provider_model: string; aliases: string[]; reasoning_effort: 'medium'; max_completion_tokens: number };
+export type ModelProfile = { id: string; provider_model: string; aliases: string[]; reasoning_effort: PriceReader['reasoning_effort']; max_completion_tokens: number };
 
 export type DeepSeekUsage = { prompt_cache_hit_tokens?: number | null; prompt_cache_miss_tokens?: number | null; prompt_tokens: number | null; completion_tokens: number | null; total_tokens: number | null; total_source?: 'reported' | 'derived' | 'unknown' };
 

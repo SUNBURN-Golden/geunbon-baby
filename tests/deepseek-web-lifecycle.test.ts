@@ -88,21 +88,21 @@ test('402 → 402 → 429 → success persists capped backoff and once returns w
   expect(backoffDelay(1000000)).toBe(6 * 3600000);
 });
 
-test.each([402, 429])('Astra medium verification success cannot clear the primary reader’s %i cooldown', async status => {
+test.each([402, 429])('Astra low verification success cannot clear the primary reader’s %i cooldown', async status => {
   const dir = await temp(), store = db();
   const now = Date.parse('2026-11-10T00:00:00Z');
   const complete = vi.fn().mockRejectedValue(new DeepSeekHttpError(status));
-  const medium = { complete: vi.fn().mockResolvedValue({ ...completion(), model: 'gpt-6.3-astra', reasoning_effort: 'medium' }) };
+  const low = { complete: vi.fn().mockResolvedValue({ ...completion(), model: 'gpt-6.3-astra', reasoning_effort: 'low' }) };
   const options = { mode: 'once' as const, stateDir: dir, store, now: () => now, client: { complete } };
   const input = { system: 'fixture', user: 'fixture' };
   const report = await cycleLifecycle(options, async ctx => {
     await expect(ctx.complete(input, 100)).rejects.toMatchObject({ status });
-    await expect(ctx.complete(input, 100, undefined, medium, 'verification')).resolves.toMatchObject({ model: 'gpt-6.3-astra', reasoning_effort: 'medium' });
+    await expect(ctx.complete(input, 100, undefined, low, 'verification')).resolves.toMatchObject({ model: 'gpt-6.3-astra', reasoning_effort: 'low' });
     await expect(ctx.complete(input, 100)).rejects.toMatchObject({ status });
   });
   expect(complete).toHaveBeenCalledTimes(1);
-  expect(medium.complete).toHaveBeenCalledTimes(1);
-  expect(report).toMatchObject({ reasoning_effort: 'medium', outcome: 'backoff', backoff: { status, failures: 1, state: 'scheduled' } });
+  expect(low.complete).toHaveBeenCalledTimes(1);
+  expect(report).toMatchObject({ reasoning_effort: 'low', outcome: 'backoff', backoff: { status, failures: 1, state: 'scheduled' } });
   expect(readBackoff(dir)).toMatchObject({ status, failures: 1 });
 });
 

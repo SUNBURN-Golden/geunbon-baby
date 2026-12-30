@@ -46,17 +46,17 @@ Preparation runs under the queue lock. External Git operations and GitHub PR cre
 
 IDs live in [models.json](models.json). Startup requires all eleven entries, including `glm-review` with provider `zai-api` and `astra63` with provider `codex` and ID `gpt-6.3-astra`. Check any `DEV_DAEMON_MODELS` override before switching. [stages.ts](stages.ts) controls the order of attempts.
 
-Every Astra 6.3 and Astra 6 invocation uses `medium`, including retries and clarifications. The runner enforces this by model ID even when an override omits or changes the effort. Repeated Astra entries start independent sessions. GLM, DeepSeek, Neon, Claude and Grok are outside the active chains. The unused model definitions and adapters remain available for compatibility and offline tests.
+Every Astra 6.3 and Astra 6 invocation uses `low`, including retries and clarifications. The runner enforces this by model ID even when an override omits or changes the effort. Repeated Astra entries start independent sessions. GLM, DeepSeek, Neon, Claude and Grok are outside the active chains. The unused model definitions and adapters remain available for compatibility and offline tests.
 
 | Stage | Fallback chain |
 | --- | --- |
-| Design / Design revise / Blueprint audit | Astra 6.3 medium → Astra 6 medium → Astra 6.3 medium → swe-2 |
-| Build / Review fix | Astra 6.3 medium → Sol 6.1 high → Astra 6.3 medium → swe-2 |
-| Design review / Build review / Re-review | Astra 6.3 medium → Astra 6.3 medium |
+| Design / Design revise / Blueprint audit | Astra 6.3 low → Astra 6 low → Astra 6.3 low → swe-2 |
+| Build / Review fix | Astra 6.3 low → Sol 6.1 high → Astra 6.3 low → swe-2 |
+| Design review / Build review / Re-review | Astra 6.3 low → Astra 6.3 low |
 
 ### Read-only reviews
 
-Each choice starts a fresh Codex session with `-c model_reasoning_effort=medium`, `-s read-only`, `-c 'approval_policy="never"'` and `--ephemeral`. Codex receives the workspace prompt on stdin and can inspect the worktree directly, including changes omitted from the bounded diff. Only the file written by `--output-last-message` supplies its verdict. A missing or empty file never lets an echoed prompt or tool transcript decide the review. The daemon runs its own validation after build approval.
+Each choice starts a fresh Codex session with `-c model_reasoning_effort=low`, `-s read-only`, `-c 'approval_policy="never"'` and `--ephemeral`. Codex receives the workspace prompt on stdin and can inspect the worktree directly, including changes omitted from the bounded diff. Only the file written by `--output-last-message` supplies its verdict. A missing or empty file never lets an echoed prompt or tool transcript decide the review. The daemon runs its own validation after build approval.
 
 ### Historical headless review incidents
 
@@ -167,7 +167,7 @@ npm test
 npm run build
 ```
 
-Run these checks under Node 22 in both the task checkout and the proposed runtime. The tests check Astra 6.3 and Astra 6 at medium effort, stdin delivery, stage permissions and the exact fallback order. They cover quota pauses across all four generation choices, read-only review verdicts from the Codex final-answer file, and incomplete evidence handling for both inactive API adapters.
+Run these checks under Node 22 in both the task checkout and the proposed runtime. The tests check Astra 6.3 and Astra 6 at low effort, stdin delivery, stage permissions and the exact fallback order. They cover quota pauses across all four generation choices, read-only review verdicts from the Codex final-answer file, and incomplete evidence handling for both inactive API adapters.
 
 Use the separate configuration for preparation changes because root `npm test` collects only `tests/**/*.test.ts` and does not include `tools/dev-daemon/prepare-worktree.test.ts`. The new suite uses temporary local origin/clone repositories and real Git commands, with `gh`, npm and model calls mocked, and shares `tests/setup.ts` network blocking. It covers absent branches (no preparation `gh`), unique stale commit preservation, occupied/locked/missing/main worktrees, PRs to any base, lookup/parsing/Git/fetch failures, stale-name collisions/exhaustion, state changes before rename/add, failed creation, interruption/restart, existing worktree ownership, audits, redacted logs/summaries and failed checkpoint/archival behavior. It never touches the live repository or queue and adds no dependencies.
 

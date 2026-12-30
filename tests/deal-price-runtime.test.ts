@@ -157,7 +157,7 @@ test('routine web verification binds option prices and refreshes active and arch
     const evidence = (await adminDeal(site.db, chair))?.price_review;
     expect(evidence?.evidence.official_approval?.variant?.id, JSON.stringify({ report, readings, requests, evidence })).toBe('chair');
     expect(evidence?.result.facts).toMatchObject({ deal_price_krw: 390000, list_price_krw: 430000, ends_at: deadline, list_price_source_url: official, orders_open: true });
-    expect(readings).toEqual(['medium:offer', 'medium:offer', 'medium:official', 'medium:official']);
+    expect(readings).toEqual(['low:offer', 'low:offer', 'low:official', 'low:official']);
     expect(await activeDealCount(site.db, now)).toBe(0);
     await apply(chair);
     const first = (await activeDealPreview(site.db, now))[0];

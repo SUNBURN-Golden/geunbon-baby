@@ -5,7 +5,7 @@ import { expect, test, vi } from 'vitest';
 import { createPriceVerifier, productText, type PriceCompletion } from '../crawler/src/deal-prices/verify';
 import { backfillApi, runPriceBackfill, type BackfillApi } from '../crawler/src/deal-prices/backfill';
 import { collectThreadsPost, fetchThreadsPost } from '../crawler/src/deal-prices/threads';
-import { assessPriceEvidence, digest, metadataStart, offerDeadlinePrecision, parsePriceEvidence, LEGACY_XHIGH_READER, LEGACY_ASTRA_PRICE_MODELS, LEGACY_PRICE_MODELS, PRICE_READERS, PRICE_VERIFIER,
+import { assessPriceEvidence, digest, metadataStart, offerDeadlinePrecision, parsePriceEvidence, LEGACY_MEDIUM_READER, LEGACY_XHIGH_READER, LEGACY_ASTRA_PRICE_MODELS, LEGACY_PRICE_MODELS, PRICE_READERS, PRICE_VERIFIER,
   readRetailConfiguration, type Configuration, type PriceEvidence, type Reading } from '../shared/deal-price-evidence';
 import { checkedAt, endsAt, exampleEvidence, mockReading, offerHtml, officialHtml, officialUrl, officialScope } from './helpers/verified-deal-prices';
 import { preparePage } from '../crawler/src/deepseek-web/page-content';
@@ -56,10 +56,15 @@ test('both blind providers receive byte-identical privacy-filtered HTML captures
   expect(official).toHaveBeenCalledTimes(2);
 });
 
-test('historical xhigh evidence cannot supply cached medium readings', async () => {
+test.each([
+  [LEGACY_XHIGH_READER, LEGACY_MEDIUM_READER],
+  [LEGACY_MEDIUM_READER, LEGACY_MEDIUM_READER],
+  [LEGACY_MEDIUM_READER, PRICE_READERS[1]],
+  [PRICE_READERS[0], LEGACY_MEDIUM_READER],
+] as const)('stored pair %# remains valid but cannot supply cached low readings', async (first, second) => {
   const source = productText(offerHtml, offer);
   const prior = await setup().verify(offer, source, at);
-  const legacy = { ...prior, verifier: PRICE_VERIFIER, models: [LEGACY_XHIGH_READER, PRICE_READERS[1]] } as const;
+  const legacy = { ...prior, verifier: PRICE_VERIFIER, models: [first, second] } as const;
   expect(await parsePriceEvidence(legacy)).toEqual(legacy);
   const { verify, complete } = setup();
   expect((await verify(offer, source, at, legacy)).models).toEqual(PRICE_READERS);
