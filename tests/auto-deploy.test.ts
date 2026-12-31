@@ -1,5 +1,5 @@
 import {
-  appendFileSync, chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, readdirSync, rmSync, symlinkSync, writeFileSync,
+  appendFileSync, chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync,
 } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { basename, join } from 'node:path';
@@ -581,7 +581,7 @@ test('install dry run needs neither a repository nor a reachable PM2', () => {
   expect(existsSync(join(root, 'side-effect'))).toBe(false);
 });
 
-test('reinstalling the same healthy controller preserves its PID and still saves PM2', () => {
+function installerFixture() {
   const root = tmp(), bin = join(root, 'bin'), source = join(root, 'source');
   const state = join(root, 'auto-deploy'), archive = join(root, 'archive');
   const shellFiles = 'tools/auto-deploy';
@@ -625,15 +625,29 @@ case "$1" in
     printf '[{"name":"agamajung-auto-deploy","pid":4242,"pm2_env":{"pm_cwd":"%s","pm_exec_path":"%s/tools/auto-deploy/run.sh","status":"online"}}]\n' "$cwd" "$cwd" > "$HOME/jlist"
     ;;
   delete) rm "$HOME/jlist" ;;
-  save) ;;
+  save)
+    if flock -n "$HOME/auto-deploy/pm2.lock" true; then exit 98; fi
+    cp "$HOME/live" "$PM2_HOME/dump.pm2"
+    chmod 644 "$PM2_HOME/dump.pm2"
+    ;;
   *) exit 99 ;;
 esac
 `, { mode: 0o700 });
+  const pm2Home = join(root, 'pm2-home');
+  mkdirSync(pm2Home);
+  writeFileSync(join(root, 'live'), JSON.stringify([{ name: 'agamajung-auto-deploy', pid: 4242 }]));
   const install = () => spawnSync('/bin/bash', [script], {
-    env: { HOME: root, PATH: bin + ':/usr/bin:/bin', NODE_ENV: 'test' }, encoding: 'utf8',
+    env: { HOME: root, PM2_HOME: pm2Home, PATH: bin + ':/usr/bin:/bin', NODE_ENV: 'test' }, encoding: 'utf8',
   });
+  return { root, state, install, pm2Home, dump: join(pm2Home, 'dump.pm2') };
+}
+
+test('reinstalling the same healthy controller preserves its PID and still saves PM2', () => {
+  const { root, state, install, dump, pm2Home } = installerFixture();
   const firstRun = install();
   expect(firstRun.status, firstRun.stderr).toBe(0);
+  expect(JSON.parse(readFileSync(dump, 'utf8'))).toEqual([{ name: 'agamajung-auto-deploy', pid: 4242 }]);
+  expect(readdirSync(pm2Home)).toEqual(['dump.pm2']);
   const registration = readFileSync(join(root, 'jlist'), 'utf8');
   expect(JSON.parse(registration)[0]).toMatchObject({ pid: 4242, pm2_env: { pm_cwd: join(state, 'controllers', first) } });
   const secondRun = install();
@@ -641,4 +655,49 @@ esac
   expect(readFileSync(join(root, 'pm2-calls'), 'utf8').trim().split('\n')).toEqual(['jlist', 'start', 'jlist', 'save', 'jlist', 'save']);
   expect(readFileSync(join(root, 'jlist'), 'utf8')).toBe(registration);
   expect(readFileSync(join(root, 'npm-calls'), 'utf8')).toBe('ci\n');
+});
+
+const dumpSecret = 'private-dump-marker';
+test('install keeps offline processes and replaces the saved controller with its live record', () => {
+  const { install, pm2Home, dump } = installerFixture();
+  const offline = [
+    'agamajung-dev-daemon', 'agamajung-local-worker', 'agamajung-discover', 'agamajung-collect',
+    'agamajung-discover-sources', 'agamajung-backfill', 'agamajung-collector-catchup', 'agamajung-deepseek-web',
+    'glkg-litsched', 'glkg-seedhunter', 'glkg-timeliness', 'glkg-litwriter',
+  ].map(name => ({ name, env: { TOKEN: dumpSecret } }));
+  const original = JSON.stringify([...offline, { name: 'agamajung-auto-deploy', pid: 1 }]);
+  writeFileSync(dump, original);
+  writeFileSync(dump + '.bak', 'untouched');
+  const result = install();
+  expect(result.stdout + result.stderr).not.toContain(dumpSecret);
+  expect(result.status, result.stderr).toBe(0);
+  expect(JSON.parse(readFileSync(dump, 'utf8'))).toEqual([{ name: 'agamajung-auto-deploy', pid: 4242 }, ...offline]);
+  expect(statSync(dump).mode & 0o777).toBe(0o600);
+  const backups = readdirSync(pm2Home).filter(file => file.startsWith('dump.pm2.pre-install-'));
+  expect(backups).toHaveLength(1);
+  const backup = join(pm2Home, backups[0]);
+  expect(readFileSync(backup, 'utf8')).toBe(original);
+  expect(statSync(backup).mode & 0o777).toBe(0o600);
+  expect(readFileSync(dump + '.bak', 'utf8')).toBe('untouched');
+});
+
+test.each(['{', '{}', '[null]', '[{"name":1}]'])('install rejects invalid existing dump %s before saving', invalid => {
+  const { root, install, dump } = installerFixture();
+  writeFileSync(dump, invalid);
+  const result = install();
+  expect(result.status).toBe(1);
+  expect(readFileSync(dump, 'utf8')).toBe(invalid);
+  expect(readFileSync(join(root, 'pm2-calls'), 'utf8')).not.toContain('save');
+});
+
+test('install restores the private backup when PM2 writes a malformed dump', () => {
+  const { root, install, dump } = installerFixture();
+  const original = JSON.stringify([{ name: 'glkg-litwriter', env: { TOKEN: dumpSecret } }]);
+  writeFileSync(dump, original);
+  writeFileSync(join(root, 'live'), original.slice(0, -1));
+  const result = install();
+  expect(result.status).toBe(1);
+  expect(result.stdout + result.stderr).not.toContain(dumpSecret);
+  expect(readFileSync(join(root, 'pm2-calls'), 'utf8')).toContain('save');
+  expect(readFileSync(dump, 'utf8')).toBe(original);
 });
