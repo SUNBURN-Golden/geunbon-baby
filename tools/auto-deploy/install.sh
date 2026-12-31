@@ -8,7 +8,7 @@ if [[ ${1:-} == --dry-run && $# == 1 ]]; then
 Verify the checked-out revision is on origin/main and select Node 22.
 Install its tracked files and locked dependencies in /workspace/agamajung/auto-deploy/controllers/<sha>.
 Start or refresh only agamajung-auto-deploy, leaving a healthy matching revision running.
-Verify its PM2 registration and run pm2 save.
+Verify its PM2 registration and run pm2 save, preserving saved processes absent from PM2.
 PLAN
   exit 0
 fi
@@ -70,7 +70,7 @@ fi
 [[ $(realpath -- "$installation") == "$installation" && $(<"$installation/.installed") == "$revision" ]] ||
   fail 'Controller installation identity invalid.'
 
-pm2_safe() { "${service_env[@]}" pm2 "$@" 8>&-; }
+pm2_safe() { "${service_env[@]}" pm2 "$@" 8>&- 9>&-; }
 registration() {
   pm2_safe jlist 2>/dev/null | "${service_env[@]}" "$bootstrap" -e '
     const fs = require("node:fs");
@@ -116,5 +116,76 @@ if [[ $registered != "$installation|running" ]]; then
     fail 'Controller start could not be verified.'
   fi
 fi
-pm2_safe save >/dev/null 2>&1 || fail 'PM2 save failed.'
+# The private backup doubles as the snapshot. Only its generated suffix
+# crosses the shell boundary. Never expose parser errors or process data.
+pm2_home="${PM2_HOME:-$HOME/.pm2}"
+dump_step() {
+  "${service_env[@]}" "$bootstrap" - "$pm2_home" "$@" 2>/dev/null <<'NODE'
+const fs = require("node:fs");
+const { join } = require("node:path");
+const { randomUUID } = require("node:crypto");
+const [home, step, suffix] = process.argv.slice(2);
+const dump = join(home, "dump.pm2");
+const backup = id => dump + ".pre-install-" + id;
+
+function records(bytes) {
+  const items = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+  if (!Array.isArray(items) || !items.every(item => typeof item?.name === "string")) {
+    throw new Error("Invalid dump");
+  }
+  return items;
+}
+
+function writeFile(target, bytes, replace) {
+  const path = replace ? dump + ".tmp-" + randomUUID() : target;
+  const fd = fs.openSync(path, "wx", 0o600);
+  try {
+    try {
+      fs.writeFileSync(fd, bytes);
+      fs.fsyncSync(fd);
+      fs.fchmodSync(fd, 0o600);
+    } finally {
+      fs.closeSync(fd);
+    }
+    if (replace) fs.renameSync(path, target);
+  } catch (error) {
+    fs.unlinkSync(path);
+    throw error;
+  }
+  const dir = fs.openSync(home, "r");
+  try { fs.fsyncSync(dir); } finally { fs.closeSync(dir); }
+}
+
+if (step === "snapshot") {
+  try { fs.lstatSync(dump); } catch (error) {
+    if (error.code === "ENOENT") process.exit(0);
+    throw error;
+  }
+  const bytes = fs.readFileSync(dump);
+  records(bytes);
+  const id = new Date().toISOString() + "-" + randomUUID();
+  writeFile(backup(id), bytes, false);
+  process.stdout.write(id);
+} else if (step === "restore") {
+  writeFile(dump, fs.readFileSync(backup(suffix)), true);
+} else if (step === "merge") {
+  const live = records(fs.readFileSync(dump));
+  const old = suffix ? records(fs.readFileSync(backup(suffix))) : [];
+  const names = new Set(live.map(item => item.name));
+  const merged = live.concat(old.filter(item => !names.has(item.name)));
+  writeFile(dump, JSON.stringify(merged, null, 2), true);
+}
+NODE
+}
+
+exec 9>>"$root/pm2.lock"
+flock 9
+snapshot=$(dump_step snapshot) || fail 'Existing PM2 dump could not be validated or backed up.'
+if ! pm2_safe save >/dev/null 2>&1 || ! dump_step merge "$snapshot"; then
+  if [[ -n $snapshot ]]; then
+    dump_step restore "$snapshot" || fail 'PM2 save failed and the pre-install dump could not be restored.'
+  fi
+  fail 'PM2 save or dump merge failed.'
+fi
+exec 9>&-
 printf '%s\n' "agamajung-auto-deploy registered at $revision."
